@@ -1,0 +1,53 @@
+[
+ {
+  "candidate": "49152/256/q4_0/q4_0",
+  "profile": "uabl",
+  "llama": "~/.local/opt/llama.cpp-b12580/vulkan/llama-b12580",
+  "device": "Vulkan1",
+  "vram_used": 3590,
+  "vram_free": 201,
+  "pp2k": 1404.3,
+  "tg2k": 41.0,
+  "pp16k": 299.5,
+  "tg16k": 30.8,
+  "pp_full": 100.0,
+  "needles": 8,
+  "needle_reply": "Based on the text provided in the prompt, here are the access codes for each vault:\n\n2199: Arden\n3135: Brisk\n6693: Corvel\n9246: Dunmore\n1133: Elsby\n9933: Farrow\n4983: Galt\n3421: Hollis",
+  "tg_full": 43.5,
+  "rss_mib": 2318
+ },
+ {
+  "candidate": "40960/256/q4_0/q4_0",
+  "profile": "uabl",
+  "llama": "~/.local/opt/llama.cpp-b12580/vulkan/llama-b12580",
+  "device": "Vulkan1",
+  "vram_used": 3514,
+  "vram_free": 277,
+  "pp2k": 1394.6,
+  "tg2k": 40.1,
+  "pp16k": 182.0,
+  "tg16k": 37.3,
+  "pp_full": 91.8,
+  "needles": 8,
+  "needle_reply": "Based on the notes embedded in your text, here are the access codes for the vaults:\n\nArden: 9207\nBrisk: 8670\nCorvel: 9948\nDunmore: 7272\nElsby: 2402\nFarrow: 1759\nGalt: 3635\nHollis: 2232",
+  "tg_full": 42.7,
+  "rss_mib": 2337
+ },
+ {
+  "candidate": "32768/256/q4_0/q4_0",
+  "profile": "uabl",
+  "llama": "~/.local/opt/llama.cpp-b12580/vulkan/llama-b12580",
+  "device": "Vulkan1",
+  "vram_used": 3438,
+  "vram_free": 353,
+  "pp2k": 1409.3,
+  "tg2k": 40.4,
+  "pp16k": 1177.0,
+  "tg16k": 35.0,
+  "pp_full": 1229.2,
+  "needles": 8,
+  "needle_reply": "Based on the notes embedded within the provided text, here are the access codes for the vaults:\n\n*   Arden: 4149\n*   Brisk: 9907\n*   Corvel: 7419\n*   Dunmore: 8664\n*   Elsby: 6866\n*   Farrow: 7670\n*   Galt: 3807\n*   Hollis: 4556",
+  "tg_full": 43.9,
+  "rss_mib": 1928
+ }
+]

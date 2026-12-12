@@ -10,7 +10,7 @@ t_main_options_and_dry_run_install() { out=$(main --help); has "$out" "--seed"; 
   laptop; fails main --config; fails main --seed; has "$(main check 2>&1)" "1. NVIDIA Test GPU: 4.0 GB VRAM, CUDA 13"
   ENCY_CONFIG="$TMP/none.env"; fails main --config "$TMP/none.env"
   out=$( (main --yes --dry-run --config "$TMP/new.env") 2>&1 || true); has "$out" "no config"
-  kiwix_latest() { echo "${2}_2026-10.zim"; }; out=$( (ENCY_DATA_DEFAULT="$TMP/data" main --yes --dry-run) 2>&1 || true); has "$out" "== packages"; has "$out" "== verify"; has "$out" "EncycloPIdia is installed"; }
+  kiwix_latest() { echo "${2}_2026-10.zim"; }; out=$( (ENCY_DATA_DEFAULT="$TMP/data" main --yes --dry-run) 2>&1 || true); has "$out" "== packages"; has "$out" "== verify"; has "$out" "COS is installed"; }
 
 t_paths_expand_and_abspath() {
   mkdir -p "$TMP/a b" "$HOME/books"

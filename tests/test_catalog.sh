@@ -2,7 +2,7 @@ t_cat_rows_and_field() { [ "$(cat_rows | wc -l)" -ge 8 ]; eq "$(cat_field qwen35
   cat_rows | awk -F'\t' '{ if ($4 !~ /^[0-9]+$/ || $5 !~ /^[0-9]+$/ || $6 !~ /^[0-9]+$/) { print "bad row " $1; exit 1 } }'; }
 t_fit_and_label() { eq "$(fit 2777 3700 4096 16000)" gpu; eq "$(fit 5900 7600 4096 16000)" partial; eq "$(fit 5900 7600 0 16000)" cpu
   eq "$(fit 21000 24000 4096 16000)" no; for m in gpu partial cpu no; do [ -n "$(fit_label $m)" ]; done; eq "$(fit_label no)" "won't run"; }
-t_ngl_ctx() { eq "$(ngl_ctx 2777 3700 32 4096)" "999 24576"; eq "$(ngl_ctx 5900 7600 32 4096)" "16 8192"; eq "$(ngl_ctx 5900 7600 32 0)" "0 8192"; eq "$(ngl_ctx 100 7600 32 6000)" "32 8192"; }
+t_ngl_ctx() { eq "$(ngl_ctx 2777 3700 32 4096)" "999 24576"; eq "$(ngl_ctx 5900 7600 32 4096)" "16 16384"; eq "$(ngl_ctx 5900 7600 32 0)" "0 16384"; eq "$(ngl_ctx 100 7600 32 6000)" "32 16384"; }
 t_render_profile_tuned_reproduces_original() {   # golden: the 4 GB templates give back this machine's profiles
   for s in core fast abl uabl; do id=$(awk -F'\t' -v s="profiles/$s" '$10 == s { print $1; exit }' <(cat_rows))
     out=$(render_profile "$id" "$s" 4096 /home/u/.local/share/llm-models); has "$out" "model /home/u/.local/share/llm-models/"

@@ -1,13 +1,13 @@
 # Voice: dictation and a robot voice in Pi
 
-Voice is optional and off by default. The wizard's voice screen has two boxes:
-- **Dictation:** talk to the assistant in Pi.
-- **Spoken replies:** it reads its answers aloud in a classic speech-synthesizer voice.
+Voice is optional and off by default. The wizard asks two things:
+- **Voice on or off.** On gives both dictation and spoken replies. Off leaves Pi with no voice extension and no voice
+  keys.
+- **The default voice.** Every voice is installed; `/voice` in Pi switches between them.
 
-Tick either or both, then pick the voices to install and the default one. With neither ticked, Pi has no voice
-extension and no voice keys.
-- With only Spoken replies, whisper.cpp is not built, and alt+v says that dictation is not installed.
-- With only Dictation, replies stay silent until `/voice on`.
+An answers file can still choose dictation or spoken replies alone (`VOICE_DICTATION`, `VOICE_SPEAK`), the speech
+model (`VOICE_MODEL`, by default `base`, or `tiny` on a machine with under 4 cores or 4 GB RAM) and the dictation
+subjects (`VOICE_DOMAINS`).
 
 Everything runs on the CPU, so the GPU stays free for the model server. The voice follows Pi's message stream, not
 the model, so it works the same with every model in the `/model` picker (`tests/voice_models_live.sh` checks this).
@@ -18,7 +18,7 @@ the model, so it works the same with every model in the `/model` picker (`tests/
 | Speech recognition (alternative) | Superwhisper's `superwhisper transcribe FILE`, when chosen in the wizard or with `VOICE_STT=superwhisper` | system |
 | Voice | espeak-ng, plus sox effects for some presets | system packages (`manifests/voice-packages.tsv`) |
 | Recording | sox `rec`, split at pauses; `pw-record` or `arecord` when sox is missing (these record until alt+v) | system |
-| Engine | `bin/ency-voice` | `~/.local/bin` |
+| Engine | `bin/cos-voice` | `~/.local/bin` |
 | Pi extension | `pi-agent/extensions/voice/` | `~/.pi/agent/extensions/voice/` |
 
 ## Using it in Pi
@@ -44,23 +44,55 @@ the model, so it works the same with every model in the `/model` picker (`tests/
   - Units, symbols and hex are read out: "10 kΩ" becomes "10 kilohms", "±5%" becomes "plus or minus 5 percent",
     and "0x3FF4" becomes "hex 3 F F 4".
 
-`/voice` on its own shows what is on, each with the command that changes it. Tab completion lists every
-subcommand with a line on what it does. Settings marked saved last across sessions.
+### Settings
+`/voice` on its own opens a menu of every setting. Pick one to change it; each change is saved as the default in
+`~/.config/cos/voice.json` and lasts across sessions. Esc closes the menu. The menu also says when speech
+recognition or espeak-ng is missing.
 
-| Command | Effect |
+| Menu entry | Typed shortcut | Effect |
+|---|---|---|
+| Spoken replies | `/voice on`, `/voice off` | speak replies, or stop speaking them |
+| Voice | `/voice preset NAME` | the voice; `/voice preset` alone lists them and marks the current one |
+| Speed | `/voice speed WPM` | words per minute, 80 to 450; `/voice speed default` returns to the voice's own |
+| Long replies | `/voice brief` | speak only the first paragraph, then "Plus 3 more parts; see the screen." |
+| Dictated words | `/voice autosend` | send dictation straight away instead of putting it in the prompt box |
+| Dictation ends | `/voice until pause` | what ends dictation: `pause` (default), `phrase` or `key`; see below |
+| Wake word | `/voice wake` | listen for the assistant's name whenever Pi is idle; see below |
+| Name | `/voice name NAME`, `/name NAME` | rename the model in use; its name is also the wake word |
+| Check the voice setup | `/voice check` | speak a sentence and recognize it, which checks the whole voice setup |
+
+Other commands:
+- `/voice converse` toggles hands-free mode: listen, send, speak the reply, listen again. It ends with "stop
+  listening", alt+s, Esc, or 20 s with nothing said. The microphone is off while the voice speaks.
+- `/voice stop` stops speaking and cancels dictation, like alt+s.
+- `/say TEXT` says anything in the current voice.
+
+Tab completion lists the typed shortcuts with a line on what each does. To speak replies only for one session, start
+Pi with `pi-local --voice`.
+
+### Names and the wake word
+Each model in the `/model` picker has a name, and the assistant answers to the name of the model that is loaded:
+
+| Model | Name |
 |---|---|
-| `/voice on` / `/voice off` | speak replies, or stop speaking them (saved) |
-| `/voice stop` | stop speaking now and cancel dictation, like alt+s |
-| `/voice mute` / `/voice unmute` | silence for this session only; dictation still works |
-| `/voice preset NAME` | change the voice; `/voice preset` alone lists them and marks the current one (saved) |
-| `/voice speed WPM` | words per minute, 80 to 450; `/voice speed` alone shows it, `/voice speed default` returns to the preset's (saved) |
-| `/voice brief` | toggle: speak only the first paragraph, then "Plus 3 more parts; see the screen." `on` or `off` sets it (saved) |
-| `/voice autosend` | toggle: send dictation straight away instead of putting it in the prompt box (saved) |
-| `/voice until pause` | what ends dictation: `pause` (default), `phrase` or `key`; see below (saved) |
-| `/voice converse` | toggle hands-free mode: listen, send, speak the reply, listen again. Ends with "stop listening", alt+s, Esc, or 20 s with nothing said. The microphone is off while the voice speaks |
-| `/voice test` | hear the current voice |
-| `/voice check` | speak a sentence and recognize it, which checks the whole voice setup |
-| `/say TEXT` | say anything in the current voice |
+| Normal | R2D2 |
+| Normal (fast) | WALL-E |
+| Abliterated | COS |
+| Ultra-abliterated | Skynet |
+
+`/name NAME` (or `/voice name NAME`) renames the model in use; the names live in `~/.config/cos/agent.json`, and
+the picker shows a new name after the next install.
+
+With the wake word on (`/voice wake`), the microphone listens whenever Pi is idle; the status bar shows
+`👂 say "Skynet"` (the name of the model in use). A phrase that calls the assistant by name is a request:
+- "Skynet, what time is it?" or "What time is it, Skynet?" sends "what time is it?". "Hey" or "okay" may come first.
+- "Skynet" on its own plays the start beep and then listens for the request (8 s).
+- Anything said without the name, or with the name in the middle of a sentence, is ignored.
+
+While the model works and while the voice speaks, the microphone is off, so the assistant never hears itself; it
+listens again when the reply is finished. alt+v dictation and conversation mode take the microphone over and give it
+back afterwards. The name is in whisper's prompt, so it is spelled the way it was set, and it may be heard as two
+words ("Sky net"). Whisper runs only on stretches of sound, on the CPU.
 
 ### What ends dictation
 The recorder splits speech at every pause of 0.8 s (`VOICE_SEGMENT`) and transcribes each finished part while you
@@ -73,18 +105,17 @@ about a second later, however long you spoke. `/voice until` decides what ends t
 | `phrase` | a part ends with a stop phrase: "send it", "send that", "stop listening", "stop conversation", "goodbye", "scratch that". Pauses for thought do not end it |
 | `key` | only alt+v |
 
-alt+v, alt+s and Esc work with every setting. For every program that uses `ency-voice`, set it with `VOICE_STOP`
-in `~/.config/encyclopidia/env`. A noisy room keeps the recording open; raise
+alt+v, alt+s and Esc work with every setting. For other programs that use `cos-voice`, set it with `VOICE_STOP`
+in `~/.config/cos/env`. A noisy room keeps the recording open; raise
 `VOICE_LEVEL` (default 1%) so that the noise counts as quiet.
 
-To speak replies only for one session, start Pi with `pi-local --voice`. `/voice on` and `/voice off` are saved in
-`~/.config/encyclopidia/voice.json`. Until either is used, `VOICE_DEFAULT` in `~/.config/encyclopidia/env` decides:
-the installer sets it to `on` when Spoken replies is ticked.
+The installer writes the first `voice.json` (replies spoken, in the default voice) and never changes it afterwards:
+from then on, `/voice` is where the defaults are set.
 
 ## Presets
 The presets are defined in `manifests/voices.tsv`, with the columns `name espeak_voice speed pitch sox_fx
 description`. Add a line to make a new voice. `espeak-ng --voices=variant` lists the espeak variants, and
-`ency-voice presets --check` renders every preset to confirm it works.
+`cos-voice presets --check` renders every preset to confirm it works.
 
 The variants and effects were chosen by passing each candidate through whisper. A robot voice that whisper can
 follow is one a listener can follow too. Some espeak variants, such as the plain `robosoft`, were garbled, and
@@ -104,15 +135,15 @@ Presets with sox effects fall back to the plain espeak voice when sox is missing
 
 ## From the shell
 ```bash
-ency-voice say "Hello from the shell"          # or: echo text | ency-voice say --preset dalek
-ency-voice listen                              # prints what you said
-ency-voice transcribe recording.wav
-ency-voice status
-ency-voice log                                 # the last things it said
-ency-voice selftest                            # espeak speaks a sentence, whisper must hear 80% of the words
+cos-voice say "Hello from the shell"          # or: echo text | cos-voice say --preset dalek
+cos-voice listen                              # prints what you said
+cos-voice transcribe recording.wav
+cos-voice status
+cos-voice log                                 # the last things it said
+cos-voice selftest                            # espeak speaks a sentence, whisper must hear 80% of the words
 ```
 
-`ency-voice` reads these settings from `~/.config/encyclopidia/env` (the installer writes the first three):
+`cos-voice` reads these settings from `~/.config/cos/env` (the installer writes the first three):
 
 | Setting | Meaning |
 |---|---|
@@ -122,7 +153,7 @@ ency-voice selftest                            # espeak speaks a sentence, whisp
 | `VOICE_VAD` | the Silero VAD model (written by the installer; without it, whisper may hear words in silence) |
 | `VOICE_PRESET` | default voice |
 | `VOICE_SPEED` | words per minute; overrides the preset |
-| `VOICE_EARCONS=0` | no beeps |
+| `VOICE_EARCONS=0` | no beeps (the wake word listens without them) |
 | `VOICE_STOP` | what ends dictation: `pause`, `phrase` or `key` (`/voice until` in Pi) |
 | `VOICE_PAUSE` | seconds of quiet after speech that end a recording with the `pause` trigger (default 2) |
 | `VOICE_SEGMENT` | the pause that closes a part, which is then transcribed (default 0.8) |
@@ -136,20 +167,20 @@ ency-voice selftest                            # espeak speaks a sentence, whisp
 
 ## Dictation accuracy: the vocabulary
 Whisper spells a technical word correctly much more often when the word is in its prompt. The prompt only holds
-about 224 tokens, so `ency-voice` builds a new one for each recording.
+about 224 tokens, so `cos-voice` builds a new one for each recording.
 - **The vocabulary:** about 1,500 terms in `manifests/voice-vocab/`, one file per subject: astronomy, biology,
   chemistry, computing, earth, electronics, embedded, maths, medicine and physics. Each file starts with a
   `# name: description` line; the terms are comma-separated, most useful first.
 - **The conversation:** before each recording, Pi writes the recent messages and the prompt box to
-  `~/.local/state/ency-voice/context.txt`. Subjects whose terms appear there share the prompt, in proportion to how
+  `~/.local/state/cos-voice/context.txt`. Subjects whose terms appear there share the prompt, in proportion to how
   many of their terms appear. The terms that appear themselves come last, where whisper weighs them most.
 - **Your subjects:** with no hint from the conversation, the subjects ticked in the wizard share the prompt
   (`VOICE_DOMAINS`, by default `electronics embedded computing`).
 
-`ency-voice prompt` prints the prompt the next recording would use.
+`cos-voice prompt` prints the prompt the next recording would use.
 
 To add words, put them in one of the files, or in a new `manifests/voice-vocab/NAME.txt` added to `VOICE_DOMAINS`.
-Then re-run the installer, which copies the folder to `~/.local/share/ency-voice/vocab`.
+Then re-run the installer, which copies the folder to `~/.local/share/cos-voice/vocab`.
 
 `tests/dictation_bench.sh` measures the effect on `tests/data/dictation.tsv`: 48 sentences, each dense with
 scientific terms. For each model and prompt it reports the word error rate, the share of terms spelled exactly,
@@ -157,30 +188,32 @@ and the seconds per sentence. By default espeak-ng reads the sentences. With `--
 measures dictation with your voice and microphone.
 
 ## Turning voice on or off later
-1. Re-run the wizard, or edit `~/.config/encyclopidia/answers.env`:
-   - To turn voice on, set `VOICE=yes`, `VOICE_DICTATION=yes|no`, `VOICE_SPEAK=yes|no`, `VOICE_PRESETS="robot hal"`
-     (empty = all), `VOICE_PRESET=robot`, `VOICE_MODEL=base` and `VOICE_STT=auto`.
+1. Re-run the wizard, or edit `~/.config/cos/answers.env`:
+   - To turn voice on, set `VOICE=yes` and `VOICE_PRESET=robot`. Optional: `VOICE_DICTATION=yes|no`,
+     `VOICE_SPEAK=yes|no`, `VOICE_PRESETS="robot hal"` (empty = all), `VOICE_MODEL=base`, `VOICE_STT=auto`.
    - To turn it off, set `VOICE=no`.
-2. Run `./install.sh --config ~/.config/encyclopidia/answers.env`.
+2. Run `./install.sh --config ~/.config/cos/answers.env`.
 
 The steps involved record `VOICE`, so they run again by themselves when you change it; nothing in the state file
 needs deleting.
 - **Voice on:** the `packages` step installs espeak-ng and sox when they are missing (with sudo), `files` installs
-  the extension and `ency-voice`, and `voice` installs the presets and vocabulary and builds whisper.cpp if it is
+  the extension and `cos-voice`, and `voice` installs the presets and vocabulary and builds whisper.cpp if it is
   missing.
-- **Voice off:** the extension and `ency-voice` are removed, and the `VOICE_*` lines leave `env`. The whisper
+- **Voice off:** the extension and `cos-voice` are removed, and the `VOICE_*` lines leave `env`. The whisper
   build and models stay, ready for a later yes.
 
 ## When something goes wrong
-- `/voice` shows the recognizer in use and says when espeak-ng is missing; `ency-voice status` also lists sox.
-- `/voice check` in Pi, or `ency-voice selftest`, checks recognition and every preset without a microphone.
-- `ency-voice log` shows what was said.
+- `/voice` says when speech recognition or espeak-ng is missing; `cos-voice status` also lists sox.
+- `/voice check` in Pi, or `cos-voice selftest`, checks recognition and every preset without a microphone.
+- `cos-voice log` shows what was said.
 - A microphone that cannot be opened is reported as "recording failed …, check the microphone", not as silence.
 - Missing audio output is reported once, as "playback failed".
-- If a voice is stuck, `ency-voice stop` ends it. Pi's stop keys do the same.
+- If a voice is stuck, `cos-voice stop` ends it. Pi's stop keys do the same.
 
 ## Limits
 - Terminals report no key release, so push-to-talk is press-to-start and press-to-stop rather than hold-to-talk.
 - Dictation and the models are English only.
-- An always-listening wake word, or a voice-only device with no terminal, would need a separate program that
-  drives Pi through `pi --mode rpc` and uses `ency-voice` for audio.
+- The wake word listens only while Pi is open. A voice-only device with no terminal would need a separate program
+  that drives Pi through `pi --mode rpc` and uses `cos-voice` for audio.
+- A short or common name (one syllable, or an ordinary word) is heard by mistake more often; two or three syllables
+  work best.

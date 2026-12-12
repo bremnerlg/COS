@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Dictation benchmark: each sentence of tests/data/dictation.tsv is spoken (espeak-ng in a plain voice, or your own
-# voice with --record), transcribed through ency-voice with each model and prompt, and scored:
+# voice with --record), transcribed through cos-voice with each model and prompt, and scored:
 #   WER    word error rate against the sentence (lower is better)
 #   terms  share of the technical terms that came out exactly (higher is better)
-#   s/utt  seconds per sentence, on the threads ency-voice uses (half the cores)
+#   s/utt  seconds per sentence, on the threads cos-voice uses (half the cores)
 # Prompts: none (no prompt); default (the glossary with no conversation: VOICE_DOMAINS);
 #   context (the glossary when the conversation is the other sentences of the same domain); FILE (a fixed prompt).
 # Needs the installed whisper.cpp. Not part of tests/run.sh.
 # Usage: tests/dictation_bench.sh [--record] [--limit N] [--verbose] [MODEL_FILE...]   (default: the installed model)
 set -uo pipefail
 R=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-[ -f "$HOME/.config/encyclopidia/env" ] && . "$HOME/.config/encyclopidia/env"
+[ -f "$HOME/.config/cos/env" ] && . "$HOME/.config/cos/env"
 DATA="$R/tests/data/dictation.tsv"
 PROMPTS=${PROMPTS:-"none default context"}
 record=0 limit=0 verbose=0 models=()
@@ -19,7 +19,7 @@ while [ $# -gt 0 ]; do
 done
 [ ${#models[@]} -gt 0 ] || models=("${VOICE_MODEL:?no VOICE_MODEL: install voice with dictation, or pass a model file}")
 
-work=${BENCH_DIR:-$HOME/.cache/encyclopidia/dictation-bench}; mkdir -p "$work/audio-$([ $record = 1 ] && echo you || echo espeak)"
+work=${BENCH_DIR:-$HOME/.cache/cos/dictation-bench}; mkdir -p "$work/audio-$([ $record = 1 ] && echo you || echo espeak)"
 audio="$work/audio-$([ $record = 1 ] && echo you || echo espeak)"
 mapfile -t rows < <(grep -v '^#' "$DATA" | { if [ "$limit" -gt 0 ]; then head -n "$limit"; else cat; fi; })
 
@@ -50,7 +50,7 @@ for m in "${models[@]}"; do
         *) env+=(VOICE_PROMPT="$(cat "$p")") ;;
       esac
       t0=$(date +%s.%N)
-      heard=$(env "${env[@]}" "$R/bin/ency-voice" transcribe "$audio/$i.wav" 2>/dev/null | tr '\n' ' ')
+      heard=$(env "${env[@]}" "$R/bin/cos-voice" transcribe "$audio/$i.wav" 2>/dev/null | tr '\n' ' ')
       printf '%s\t%s\t%s\t%s\n' "$text" "$terms" "$heard" "$(awk -v a="$t0" -v b="$(date +%s.%N)" 'BEGIN { printf "%.2f", b - a }')" >>"$out"
     done
     python3 - "$out" "$m" "$p" "$verbose" <<'PY'

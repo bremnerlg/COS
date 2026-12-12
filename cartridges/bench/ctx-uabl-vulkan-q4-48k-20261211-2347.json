@@ -1,0 +1,19 @@
+[
+ {
+  "candidate": "49152/256/q4_0/q4_0",
+  "profile": "uabl",
+  "llama": "~/.local/opt/llama.cpp-b12580/vulkan/llama-b12580",
+  "device": "Vulkan1",
+  "vram_used": 3394,
+  "vram_free": 397,
+  "pp2k": 1444.7,
+  "tg2k": 44.2,
+  "pp16k": 1206.3,
+  "tg16k": 36.2,
+  "pp_full": 1128.6,
+  "needles": 0,
+  "needle_reply": "2199\n3135\n6693\n9246\n1133\n9933\n4983\n3421",
+  "tg_full": 29.5,
+  "rss_mib": 1824
+ }
+]

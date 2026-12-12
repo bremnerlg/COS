@@ -1,4 +1,4 @@
-# voice: installer pieces (wizard, step, env) and bin/ency-voice driven through PATH stubs (no audio hardware needed)
+# voice: installer pieces (wizard, step, env) and bin/cos-voice driven through PATH stubs (no audio hardware needed)
 setup_voice_cfg() { ENCY_CONFIG="$TMP/answers.env"; export ENCY_HOME="$HOME" ENCY_STATE="$TMP/state" ENCY_ENV="$TMP/env"
   for kv in "DATA_DIR=$TMP/data" VRAM_MIB=4096 BACKEND=cpu SLOT_core=qwen35-4b SLOT_fast=skip SLOT_abl=skip SLOT_uabl=skip KIWIX= \
     LOOKUP_BUILD=no VOICE=yes VOICE_MODEL=base VOICE_STT=auto; do kv_set "$ENCY_CONFIG" "${kv%%=*}" "${kv#*=}"; done; }
@@ -6,22 +6,25 @@ setup_voice_cfg() { ENCY_CONFIG="$TMP/answers.env"; export ENCY_HOME="$HOME" ENC
 # whisper-cli or superwhisper on this machine stay invisible), a private state folder and no earcons
 EV_TOOLS="bash env cat tr sed awk rm mkdir stat nproc grep timeout pgrep flock readlink dirname sleep head tail wc touch seq date printf"
 ev() { local t; if [ ! -d "$TMP/sys" ]; then mkdir -p "$TMP/sys"; for t in $EV_TOOLS; do ln -s "$(command -v "$t")" "$TMP/sys/$t"; done; fi
-  PATH="$TMP/bin:$TMP/sys" XDG_STATE_HOME="$TMP/state" VOICE_EARCONS=0 VOICE_DATA="$TMP/nodata" "$ENCY_REPO/bin/ency-voice" "$@"; }
+  PATH="$TMP/bin:$TMP/sys" XDG_STATE_HOME="$TMP/state" VOICE_EARCONS=0 VOICE_DATA="$TMP/nodata" "$ENCY_REPO/bin/cos-voice" "$@"; }
 unstub() { rm -f "$TMP/bin/$1"; }
 # fake_whisper TEXT: a whisper-cli and model that "hear" TEXT
 fake_whisper() { mkdir -p "$TMP/w"; printf '#!/usr/bin/env bash\nprintf "%%s\\n" "%s"\n' "$1" >"$TMP/w/whisper-cli"; chmod +x "$TMP/w/whisper-cli"
   : >"$TMP/w/model.bin"; export VOICE_WHISPER_DIR="$TMP/w" VOICE_MODEL="$TMP/w/model.bin"; }
 # fake_rec: records like sox with "silence ... newfile restart": SEGS (|-separated) are said one after another, each a
 # segment file of 20 kB that starts with its text (echo_whisper hears it); a new empty segment opens after each, with
-# GAP seconds (default 0.1) between them; then it records silence until SIGINT
+# GAP seconds (default 0.1) between them; then it records silence until SIGINT — or, with GROW=1, keeps filling the
+# open segment with room noise, as a microphone whose floor sits above the silence level does. The sentences are said
+# to the first recorder only: a restarted one hears what is said after it, not the past again.
 fake_rec() { stub rec 'for a; do case $a in *.wav) f=$a;; esac; done; b=${f%.wav}; i=1
-  trap '"'"'kill $s 2>/dev/null; exit 0'"'"' INT TERM
+  trap '"'"'kill $s ${g:-} 2>/dev/null; exit 0'"'"' INT TERM
   head -c 44 /dev/zero >"$(printf "%s%03d.wav" "$b" 1)"
-  IFS="|"; for t in ${SEGS:-}; do sleep "${GAP:-0.1}"; { printf "%s\n" "$t"; head -c 20000 /dev/zero; } >"$(printf "%s%03d.wav" "$b" $i)"
-    i=$((i + 1)); head -c 44 /dev/zero >"$(printf "%s%03d.wav" "$b" $i)"; done
+  case "$f" in *r001*) IFS="|"; for t in ${SEGS:-}; do sleep "${GAP:-0.1}"; { printf "%s\n" "$t"; head -c 20000 /dev/zero; } >"$(printf "%s%03d.wav" "$b" $i)"
+    i=$((i + 1)); head -c 44 /dev/zero >"$(printf "%s%03d.wav" "$b" $i)"; done;; esac
+  if [ "${GROW:-}" = 1 ]; then while :; do head -c 3200 /dev/zero >>"$(printf "%s%03d.wav" "$b" $i)"; sleep 0.1; done & g=$!; fi
   sleep 60 & s=$!; wait'; }
-# echo_whisper: a whisper-cli that hears the text a fake_rec segment starts with
-echo_whisper() { mkdir -p "$TMP/w"; printf '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do [ "$1" = -f ] && head -n1 "$2"; shift; done\n' >"$TMP/w/whisper-cli"
+# echo_whisper: a whisper-cli that hears the text a fake_rec segment starts with (a segment of pure noise hears nothing)
+echo_whisper() { mkdir -p "$TMP/w"; printf '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do [ "$1" = -f ] && head -n1 "$2" | tr -d "\\000"; shift; done\n' >"$TMP/w/whisper-cli"
   chmod +x "$TMP/w/whisper-cli"; : >"$TMP/w/model.bin"; export VOICE_WHISPER_DIR="$TMP/w" VOICE_MODEL="$TMP/w/model.bin"; }
 # timed VAR CMD...: run CMD, store its output in VAR and the seconds it took in SECS
 timed() { local _s; _s=$(date +%s.%N); printf -v "$1" '%s' "$("${@:2}")"; SECS=$(awk -v a="$_s" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }'); }
@@ -40,21 +43,21 @@ t_cpu_cores_and_voice_default_model() { fake_root arch; printf 'processor\t: 0\n
 
 t_ask_voice_answers() { ENCY_CONFIG="$TMP/a.env"; : >"$ENCY_CONFIG"; ENCY_YES=1; ask_voice; eq "$(cfg VOICE)" no
   ENCY_YES=0; ENCY_PLAIN=1; fake_root arch; printf 'processor\t: 0\n%.0s' 1 2 3 4 5 6 7 8 >"$ENCY_ROOT/proc/cpuinfo"; printf 'MemTotal: 16000000 kB\n' >"$ENCY_ROOT/proc/meminfo"
-  # both features, the default voice list (robot only), the default speech model
-  hide superwhisper; menu=$(printf 'y\ny\n\n\n\n\n\n\n\n%.0s' 1 | cat - <(printf '\n%.0s' 1 2 3 4 5 6 7 8 9 10 11) | ask_voice 2>&1 >/dev/null); eq "$(cfg VOICE)" yes
-  eq "$(cfg VOICE_DOMAINS)" "computing electronics embedded"; has "$menu" "chemistry"; has "$menu" "terms)"
-  eq "$(cfg VOICE_DICTATION)" yes; eq "$(cfg VOICE_SPEAK)" yes; eq "$(cfg VOICE_PRESETS)" robot; eq "$(cfg VOICE_PRESET)" robot
-  eq "$(cfg VOICE_MODEL)" base; eq "$(cfg VOICE_STT)" auto
-  has "$menu" "ggml-small.en-q8_0.bin"; has "$menu" "DECtalk"; case "$menu" in *silero*) echo "VAD offered as a speech model"; return 1 ;; esac
-  # dictation only, with Superwhisper
+  # voice on, the default voice: two questions; every voice, dictation and replies, the default model
+  hide superwhisper; menu=$(printf 'y\n\n' | ask_voice 2>&1 >/dev/null); eq "$(cfg VOICE)" yes
+  eq "$(cfg VOICE_DICTATION)" yes; eq "$(cfg VOICE_SPEAK)" yes; eq "$(cfg VOICE_PRESETS)" ""; eq "$(cfg VOICE_PRESET)" robot
+  eq "$(cfg VOICE_MODEL)" base; eq "$(cfg VOICE_STT)" auto; has "$menu" "DECtalk"
+  case "$menu" in *ggml-*|*"Subjects you dictate"*|*"Voices to install"*|*"Name your"*) echo "a question that was removed is still asked"; return 1 ;; esac
+  # the answers are the next defaults; another voice; Superwhisper is offered only when installed
   stub superwhisper 'exit 0'; have() { command -v "$1" >/dev/null 2>&1; }
-  printf 'y\nn\n\n\n\n\n\n\n\n\n\ny\n\n\n\n\n\n\n\nsmall\ny\n' | ask_voice 2>/dev/null; eq "$(cfg VOICE_SPEAK)" no; eq "$(cfg VOICE_MODEL)" small; eq "$(cfg VOICE_STT)" superwhisper
-  eq "$(cfg VOICE_DOMAINS)" "chemistry computing electronics embedded"
-  # spoken replies only, three voices, hal as the default; no speech model question
-  kv_set "$ENCY_CONFIG" VOICE_MODEL unset
-  printf 'n\ny\n\ny\nn\nn\ny\nn\nn\nhal\n' | ask_voice 2>/dev/null; eq "$(cfg VOICE_DICTATION)" no; eq "$(cfg VOICE_PRESETS)" "robot klatt hal"
-  eq "$(cfg VOICE_PRESET)" hal; eq "$(cfg VOICE_MODEL)" unset
-  printf 'n\nn\n' | ask_voice 2>/dev/null; eq "$(cfg VOICE)" no; }
+  printf 'y\nhal\ny\n' | ask_voice 2>/dev/null; eq "$(cfg VOICE_PRESET)" hal; eq "$(cfg VOICE_STT)" superwhisper
+  printf 'n\n' | ask_voice 2>/dev/null; eq "$(cfg VOICE)" no; }
+
+t_seed_voice_settings_only_once() { setup_voice_cfg; local a="$HOME/.config/cos"
+  kv_set "$ENCY_CONFIG" VOICE_PRESET hal; seed_voice_settings; eq "$(pi_json "$a/voice.json" '(d["speak"], d["preset"])')" "(True, 'hal')"
+  printf '{"speak": false, "preset": "dalek"}\n' >"$a/voice.json"; seed_voice_settings; eq "$(pi_json "$a/voice.json" 'd["preset"]')" dalek
+  rm "$a/voice.json"; ENCY_DRY_RUN=1; has "$(seed_voice_settings 2>&1)" "first voice settings"; [ ! -e "$a/voice.json" ]
+  kv_has "$ENCY_CONFIG" VOICE; fails kv_has "$ENCY_CONFIG" NOPE; }
 
 t_wizard_and_packages_include_voice() { ENCY_YES=1; ENCY_CONFIG="$TMP/a.env"; laptop
   wizard 2>/dev/null; eq "$(kv_get "$ENCY_CONFIG" VOICE)" no
@@ -79,8 +82,8 @@ t_step_stamp_reruns_voice_when_answers_change() { setup_voice_cfg; has "$(step_s
   kv_set "$ENCY_STATE" step_voice done; fails step_done voice; mark_done files; step_done files; }
 
 t_remove_voice_files_and_step_files_respect_voice_off() { setup_voice_cfg; step_files 2>/dev/null
-  [ -f "$HOME/.pi/agent/extensions/voice/index.ts" ]; [ -x "$HOME/.local/bin/ency-voice" ]
-  kv_set "$ENCY_CONFIG" VOICE no; step_files 2>/dev/null; [ ! -e "$HOME/.pi/agent/extensions/voice" ]; [ ! -e "$HOME/.local/bin/ency-voice" ]
+  [ -f "$HOME/.pi/agent/extensions/voice/index.ts" ]; [ -x "$HOME/.local/bin/cos-voice" ]
+  kv_set "$ENCY_CONFIG" VOICE no; step_files 2>/dev/null; [ ! -e "$HOME/.pi/agent/extensions/voice" ]; [ ! -e "$HOME/.local/bin/cos-voice" ]
   [ -x "$HOME/.local/bin/qwen-server" ]; remove_voice_files 2>/dev/null
   mkdir -p "$HOME/.pi/agent/extensions/voice"; ENCY_DRY_RUN=1; has "$(remove_voice_files 2>&1)" "rm -rf"; [ -d "$HOME/.pi/agent/extensions/voice" ]; }
 
@@ -90,8 +93,8 @@ t_step_voice_on_off_and_superwhisper() { setup_voice_cfg; kv_set "$ENCY_CONFIG" 
   # voice on, with superwhisper: extension and engine (step_files) and presets installed, whisper.cpp not built, env written
   ENCY_DRY_RUN=0; kv_set "$ENCY_CONFIG" VOICE_STT superwhisper; step_files 2>/dev/null; out=$(step_voice 2>&1)
   has "$out" "Superwhisper (whisper.cpp not built)"
-  [ -f "$HOME/.local/share/ency-voice/voices.tsv" ]; [ -f "$HOME/.local/share/ency-voice/vocab/chemistry.txt" ]
-  [ -f "$HOME/.pi/agent/extensions/voice/index.ts" ]; [ -f "$HOME/.pi/agent/extensions/voice/speech-text.ts" ]; [ -x "$HOME/.local/bin/ency-voice" ]
+  [ -f "$HOME/.local/share/cos-voice/voices.tsv" ]; [ -f "$HOME/.local/share/cos-voice/vocab/chemistry.txt" ]
+  [ -f "$HOME/.pi/agent/extensions/voice/index.ts" ]; [ -f "$HOME/.pi/agent/extensions/voice/speech-text.ts" ]; [ -x "$HOME/.local/bin/cos-voice" ]
   has "$(cat "$ENCY_ENV")" 'VOICE_STT="superwhisper"'
   # voice off again: everything Pi-facing goes, env loses the VOICE_* lines
   kv_set "$ENCY_CONFIG" VOICE no; has "$(step_voice 2>&1)" "no voice extension in Pi"; [ ! -e "$HOME/.pi/agent/extensions/voice" ]
@@ -104,12 +107,12 @@ t_step_voice_build_failure_and_model() { setup_voice_cfg; stub espeak-ng 'exit 0
   kv_set "$ENCY_CONFIG" VOICE_MODEL bogus; has "$(step_voice 2>&1 || true)" "unknown speech model"; fails step_voice
   kv_set "$ENCY_CONFIG" VOICE_MODEL vad; fails step_voice; }
 
-t_step_verify_runs_voice_selftest() { setup_voice_cfg; ENCY_DRY_RUN=1; has "$(step_verify 2>&1)" "ency-voice selftest"
+t_step_verify_runs_voice_selftest() { setup_voice_cfg; ENCY_DRY_RUN=1; has "$(step_verify 2>&1)" "cos-voice selftest"
   ENCY_DRY_RUN=0; mkdir -p "$HOME/.local/bin"; printf '#!/bin/sh\nexit 0\n' >"$HOME/.local/bin/qwen-server"; stub curl 'exit 0'
-  printf '#!/bin/sh\necho FAIL; exit 1\n' >"$HOME/.local/bin/ency-voice"; chmod +x "$HOME/.local/bin/"*
+  printf '#!/bin/sh\necho FAIL; exit 1\n' >"$HOME/.local/bin/cos-voice"; chmod +x "$HOME/.local/bin/"*
   has "$(step_verify 2>&1)" "voice selftest failed"; }
 
-t_ency_voice_usage_presets_status() { has "$(ev 2>&1 || true)" "ency-voice listen"; fails ev
+t_ency_voice_usage_presets_status() { has "$(ev 2>&1 || true)" "cos-voice listen"; fails ev
   out=$(ev presets); has "$out" "robot	classic"; has "$out" dalek; eq "$(ev presets | wc -l)" 7
   out=$(VOICE_STT=whisper ev status); has "$out" "stt=none"; fake_whisper hi; has "$(ev status)" "stt=whisper"
   unset VOICE_WHISPER_DIR VOICE_MODEL; stub superwhisper 'echo "  from superwhisper  "'
@@ -130,7 +133,7 @@ t_ency_voice_say_presets_and_effects() { stub espeak-ng 'echo "espeak $*" >>"$TM
 
 t_ency_voice_stop_kills_speech() { stub espeak-ng 'sleep 30'; unstub sox
   ev say "a long sentence" & local p=$!
-  for _ in $(seq 50); do [ -f "$TMP/state/ency-voice/say.pid" ] && pgrep -P "$(cat "$TMP/state/ency-voice/say.pid")" >/dev/null && break; sleep 0.1; done
+  for _ in $(seq 50); do [ -f "$TMP/state/cos-voice/say.pid" ] && pgrep -P "$(cat "$TMP/state/cos-voice/say.pid")" >/dev/null && break; sleep 0.1; done
   has "$(ev status)" "speaking=yes"; ev stop; wait "$p" || true
   has "$(ev status)" "speaking=no"; ! pgrep -f "sleep 30" -P "$p" >/dev/null
   # killed directly (as a parent process would): the player must not be orphaned
@@ -138,7 +141,7 @@ t_ency_voice_stop_kills_speech() { stub espeak-ng 'sleep 30'; unstub sox
   ev say "another sentence" & p=$!
   for _ in $(seq 50); do [ -s "$TMP/player.pid" ] && break; sleep 0.1; done
   local player; player=$(cat "$TMP/player.pid"); [ -n "$player" ]
-  kill "$(cat "$TMP/state/ency-voice/say.pid")"; wait "$p" || true      # the engine process, as Pi would kill it
+  kill "$(cat "$TMP/state/cos-voice/say.pid")"; wait "$p" || true      # the engine process, as Pi would kill it
   for _ in $(seq 20); do kill -0 "$player" 2>/dev/null || break; sleep 0.1; done
   if kill -0 "$player" 2>/dev/null; then kill "$player"; echo "player orphaned after kill"; return 1; fi; }
 
@@ -164,10 +167,36 @@ t_ency_voice_listen_finish_and_cancel() { echo_whisper; fake_rec; local p
     sleep 1.5; has "$(ev status)" "listening=yes"; fails ev listen
     ev finish; wait "$p"; eq "$(cat "$TMP/out")" "a stop listening"; done
   SEGS="hello" GAP=5 ev listen & p=$!
-  for _ in $(seq 50); do [ -f "$TMP/state/ency-voice/rec.pid" ] && break; sleep 0.1; done
+  for _ in $(seq 50); do [ -f "$TMP/state/cos-voice/rec.pid" ] && break; sleep 0.1; done
   ev stop; local rc=0; wait "$p" || rc=$?; eq "$rc" 130
   stub rec 'for a; do case $a in *.wav) : >"${a%.wav}001.wav";; esac; done'; eq "$(ev listen)" ""   # too short: nothing said
   fails ev listen --bogus; unset VOICE_WHISPER_DIR VOICE_MODEL; unstub superwhisper; fails ev listen; }
+
+t_ency_voice_listen_capped_segments_still_end() { echo_whisper; fake_rec; local out
+  export VOICE_SEGMENT=0.2 VOICE_PAUSE=0.8 VOICE_MAX_SEG=0.5
+  # phrase mode with a room louder than the level (sox hears no pause, no segment closes): the cap closes each
+  # segment and restarts the recorder, so a stop phrase is still honoured and --max still bounds the dictation
+  SEGS="hello there" GROW=1 timed out ev listen --stop phrase --max 3; eq "$out" "hello there"
+  awk -v s="$SECS" 'BEGIN { exit !(s < 6) }' || { echo "capped dictation took ${SECS}s"; return 1; }
+  SEGS="check the capacitor. stop listening." GROW=1 timed out ev listen --stop phrase --max 30
+  eq "$out" "check the capacitor. stop listening."
+  awk -v s="$SECS" 'BEGIN { exit !(s < 3) }' || { echo "stop phrase took ${SECS}s"; return 1; }
+  unset VOICE_SEGMENT VOICE_PAUSE VOICE_MAX_SEG; }
+
+t_ency_voice_segments_are_transcribed_with_vad() { fake_rec; mkdir -p "$TMP/w"; local out
+  printf '#!/usr/bin/env bash\necho "$*"\n' >"$TMP/w/whisper-cli"; chmod +x "$TMP/w/whisper-cli"; : >"$TMP/w/m.bin"; : >"$TMP/w/vad.bin"
+  export VOICE_SEGMENT=0.2
+  # the recognizer hears the room tone at the end of a segment as silence, not as invented words after a stop phrase
+  out=$(VOICE_WHISPER_DIR="$TMP/w" VOICE_MODEL="$TMP/w/m.bin" VOICE_VAD="$TMP/w/vad.bin" SEGS="a" ev listen)
+  has "$out" "--vad -vm $TMP/w/vad.bin"; has "$out" "--vad-speech-pad-ms 200"; unset VOICE_SEGMENT; }
+
+t_ency_voice_listen_records_at_the_set_level() { fake_whisper hi; local out
+  stub rec 'trap '"'"'kill $s 2>/dev/null; exit 0'"'"' INT TERM; echo "$*" >"$TMP/recargs"
+    head -c 44 /dev/zero >"$(printf "%s" "${1%.wav}")001.wav"; sleep 30 & s=$!; wait'
+  out=$(ev listen --wait 0.6); has "$(cat "$TMP/recargs")" "silence 1 0.1 1% 1 0.8 1%"
+  # a level set by hand is what the recorder gets, unchanged
+  VOICE_LEVEL=5%; export VOICE_LEVEL; out=$(ev listen --wait 0.6); has "$(cat "$TMP/recargs")" "silence 1 0.1 5% 1 0.8 5%"
+  unset VOICE_WHISPER_DIR VOICE_MODEL VOICE_LEVEL; }
 
 t_ency_voice_selftest() { stub espeak-ng 'for a; do [ "$p" = -w ] && printf RIFF >"$a"; p=$a; done'; unstub sox
   fake_whisper "The quick brown fox jumps over the lazy dog."
@@ -199,9 +228,9 @@ t_voice_features_presets_and_env() { setup_voice_cfg; eq "$(voice_feature dictat
   kv_set "$ENCY_CONFIG" VOICE_PRESETS "hal dalek"; eq "$(voice_default_preset)" hal; kv_set "$ENCY_CONFIG" VOICE_PRESET dalek; eq "$(voice_default_preset)" dalek
   voice_presets_file "$TMP/v.tsv"; eq "$(grep -v '^#' "$TMP/v.tsv" | cut -f1 | tr '\n' ' ')" "hal dalek "; grep -q '^#' "$TMP/v.tsv"
   kv_set "$ENCY_CONFIG" VOICE_DICTATION no; kv_set "$ENCY_CONFIG" VOICE_SPEAK yes; eq "$(voice_feature dictation)" no
-  write_env; . "$ENCY_ENV"; eq "$VOICE_STT" none; eq "$VOICE_DEFAULT" on; eq "$VOICE_PRESET" dalek; eq "$VOICE_DOMAINS" "electronics embedded computing"
+  write_env; . "$ENCY_ENV"; eq "$VOICE_STT" none; eq "${VOICE_DEFAULT:-unset}" unset; eq "$VOICE_PRESET" dalek; eq "$VOICE_DOMAINS" "electronics embedded computing"
   kv_set "$ENCY_CONFIG" VOICE_DOMAINS "maths physics"; eq "$(voice_domains)" "maths physics"
-  kv_set "$ENCY_CONFIG" VOICE_SPEAK no; kv_set "$ENCY_CONFIG" VOICE_DICTATION yes; write_env; . "$ENCY_ENV"; eq "$VOICE_STT" auto; eq "$VOICE_DEFAULT" off
+  kv_set "$ENCY_CONFIG" VOICE_SPEAK no; kv_set "$ENCY_CONFIG" VOICE_DICTATION yes; write_env; . "$ENCY_ENV"; eq "$VOICE_STT" auto
   ENCY_DRY_RUN=1; has "$(voice_presets_file "$TMP/w.tsv" 2>&1)" "voices: hal dalek"; [ ! -f "$TMP/w.tsv" ]; ENCY_DRY_RUN=0
   kv_set "$ENCY_CONFIG" VOICE no; eq "$(voice_feature speak)" no; }
 

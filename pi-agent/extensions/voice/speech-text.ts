@@ -5,6 +5,7 @@
  *    become one short description each ("Code block, 12 lines of C."); brief mode stops after the first paragraph.
  *  - speakable: one line of Markdown to plain words (units, symbols and hex read out).
  *  - spokenCommand: "... send it", "... stop listening" at the end of a dictated transcript; "scratch that" alone.
+ *  - addressed: whether a heard phrase calls the assistant by its name (the wake word), and the request in it.
  * Reasoning normally arrives as separate thinking deltas and is never passed in here. A model whose chat template
  * leaves <think>...</think> in the answer text is handled too: the chunker drops everything inside the tags, and a
  * lone </think> discards whatever it had not yet spoken.
@@ -38,9 +39,11 @@ function readHex(s: string): string {
     h.length > 8 ? "a long hex number" : `hex ${h.toUpperCase().split("").join(" ")}`);
 }
 
-/** One line of Markdown to plain spoken words. */
-export function speakable(line: string): string {
+/** One line of Markdown to plain spoken words. An all-capitals NAME (the assistant's, e.g. "AM") is read as a word,
+ * not spelled out or taken for a time of day. */
+export function speakable(line: string, name = ""): string {
   let s = line;
+  if (name && /^[\p{Lu}\d]{2,6}$/u.test(name)) s = s.replace(new RegExp(`\\b${name}\\b`, "g"), name.toLowerCase());
   s = s.replace(/<[^>]+>/g, " ");                                  // HTML tags
   s = s.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");                  // images
   s = s.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");                   // links -> their text
@@ -59,7 +62,7 @@ export function speakable(line: string): string {
   return s.replace(/\s+/g, " ").trim();
 }
 
-export type ChunkerOptions = { brief?: boolean };
+export type ChunkerOptions = { brief?: boolean; name?: string };
 
 /** Streamed Markdown -> spoken sentences. push() returns sentences that are complete; flush() the rest.
  * Brief mode speaks the first paragraph (headings before it included) and then only counts what follows. */
@@ -75,7 +78,9 @@ export class SentenceChunker {
   private thinking = false;        // inside <think>...</think> in the answer text
   private tagTail = "";            // a possible tag split across deltas, e.g. "</thi"
 
-  constructor(opts: ChunkerOptions = {}) { this.brief = !!opts.brief; }
+  private readonly name: string;
+
+  constructor(opts: ChunkerOptions = {}) { this.brief = !!opts.brief; this.name = opts.name ?? ""; }
 
   push(delta: string): string[] {
     const kept = this.dropThinking(delta);   // may clear this.buf (a lone </think>), so read buf after it
@@ -166,7 +171,7 @@ export class SentenceChunker {
   }
 
   private say(text: string, out: string[], heading = false): void {
-    const s = speakable(text);
+    const s = speakable(text, this.name);
     if (!/[\p{L}\d]/u.test(s)) return;
     if (this.brief && this.firstDone) {                             // brief: count what is left, say none of it
       if (!heading && !this.countedPara) { this.skipped++; this.countedPara = true; }
@@ -230,6 +235,29 @@ export function spokenCommand(transcript: string): SpokenCommand {
   const send = t.match(/^(.*?)[,.\s]*\b(send it|send that|send)[.!\s]*$/i);
   if (send) return { text: send[1].trim(), action: "send" };
   return { text: t, action: null };
+}
+
+const FILLER = new Set(["hey", "hi", "hello", "ok", "okay", "oh", "so", "um", "uh", "er", "well", "right", "excuse", "me", "dear"]);
+const fold = (w: string) => w.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]/gu, "");
+
+/** Is a heard phrase addressed to NAME? The name must open it (after words like "hey" or "okay") or close it, as one
+ * word or split in two ("Sky net"); a name in the middle of a sentence is only a mention. Returns the request without
+ * the name ("" when the name was said alone), or null when the phrase is not addressed to NAME. */
+export function addressed(transcript: string, name: string): string | null {
+  const want = fold(name);
+  if (!want) return null;
+  const words = transcript.trim().split(/\s+/).filter(Boolean);
+  const keys = words.map(fold);
+  const at = (i: number, n: number) => keys.slice(i, i + n).join("") === want;
+  const tidy = (ws: string[]) => ws.join(" ").replace(/^[\s,.;:!?-]+/, "").replace(/[\s,;:-]+$/, "").trim();
+  let i = 0;
+  while (i < keys.length && FILLER.has(keys[i]) && !at(i, 1)) i++;
+  for (const n of [1, 2]) if (i < keys.length && at(i, n)) return tidy(words.slice(i + n));
+  for (const n of [1, 2]) {
+    const j = keys.length - n;
+    if (j > 0 && at(j, n)) return tidy(words.slice(0, j)).replace(/[,;:]$/, "") + (/[?!.]$/.test(words.at(-1)!) ? words.at(-1)!.slice(-1) : "");
+  }
+  return null;
 }
 
 /** the visible text of a message: its text parts (a plain string as it is); thinking and tool calls are left out */

@@ -1,54 +1,56 @@
 #!/usr/bin/env bash
-# Voice for EncycloPIdia: dictation (whisper.cpp on the CPU, or Superwhisper) and a classic espeak-ng robot voice.
+# Voice for COS: dictation (whisper.cpp on the CPU, or Superwhisper) and a classic espeak-ng robot voice.
 # Everything runs on the CPU: the GPU stays free for the model server.
 #
-# Usage: ency-voice listen [--max SECS] [--wait SECS] [--stop pause|phrase|key]
+# Usage: cos-voice listen [--max SECS] [--wait SECS] [--stop pause|phrase|key]
 #                                                       record, then print the transcript (exit 130 if cancelled);
 #                                                       --wait: give up when nothing is said for SECS (default --max)
-#        ency-voice finish                              end the current recording and transcribe it
-#        ency-voice transcribe FILE.wav                 print the transcript of a recording
-#        ency-voice say [--preset NAME] [TEXT...]       speak TEXT (or stdin); one speaker at a time
-#        ency-voice stop                                stop speaking and cancel any recording
-#        ency-voice presets [--check]                   list voices: name<TAB>description (--check: render each)
-#        ency-voice beep start|stop|error               short earcon
-#        ency-voice log [N]                             the last N things said (default 20)
-#        ency-voice status | selftest
+#        cos-voice finish                              end the current recording and transcribe it
+#        cos-voice transcribe FILE.wav                 print the transcript of a recording
+#        cos-voice say [--preset NAME] [TEXT...]       speak TEXT (or stdin); one speaker at a time
+#        cos-voice stop                                stop speaking and cancel any recording
+#        cos-voice presets [--check]                   list voices: name<TAB>description (--check: render each)
+#        cos-voice beep start|stop|error               short earcon
+#        cos-voice log [N]                             the last N things said (default 20)
+#        cos-voice status | selftest
 #
-# Settings (environment or ~/.config/encyclopidia/env):
+# Settings (environment or ~/.config/cos/env):
 #   VOICE_STT=auto|whisper|superwhisper|none   auto = local whisper.cpp when installed, else Superwhisper; none = no dictation
 #   VOICE_WHISPER_DIR  folder with whisper-cli      VOICE_MODEL  ggml model file (e.g. ggml-base.en-q8_0.bin)
 #   VOICE_VAD  Silero VAD model: whisper skips silence and noise instead of inventing words for it
 #   VOICE_PRESET=robot  VOICE_SPEED (words/min, overrides the preset)  VOICE_EARCONS=1
-#   VOICE_STOP=pause|phrase|key  what ends a recording besides alt+v / ency-voice finish:
+#   VOICE_STOP=pause|phrase|key  what ends a recording besides alt+v / cos-voice finish:
 #     pause   a sentence followed by a long pause (VOICE_PAUSE seconds, default 2), or a stop phrase (default)
 #     phrase  only a stop phrase at the end of a sentence: "stop listening", "send it" (pauses are fine)
 #     key     only finish
 #   VOICE_SEGMENT=0.8 (the pause that closes a sentence; each sentence is transcribed while you go on talking)
+#   VOICE_MAX_SEG=10 (a segment longer than this many seconds is closed and transcribed even without a heard pause)
 #   VOICE_AUDIO_CTX=auto (whisper's audio window fits each clip: faster on short ones; 0 = always 30 s)
 #   VOICE_AUDIO_PAD=128 (frames of margin on a fitted window; more is slower and a little more accurate)
-#   VOICE_LEVEL=1% (what counts as quiet; raise for a noisy mic)
-#   VOICE_DATA  folder with voices.tsv and vocab/ (default ~/.local/share/ency-voice, else the repo manifests)
+#   VOICE_LEVEL=1% (what counts as quiet; raise it by hand if the room's floor keeps segments open)
+#   VOICE_DATA  folder with voices.tsv and vocab/ (default ~/.local/share/cos-voice, else the repo manifests)
 #   VOICE_CONTEXT  file with the conversation on screen (Pi writes it); its words steer the prompt (default: STATE/context.txt)
 #   VOICE_DOMAINS  vocabulary domains to prefer when the conversation gives no hint (default: electronics embedded computing)
 #   VOICE_PROMPT   a fixed whisper prompt instead of the built one ("none" = no prompt)
 set -euo pipefail
 
 # the env file gives the installed settings; VOICE_* set by the caller win over it
-if [ -f "$HOME/.config/encyclopidia/env" ]; then
+if [ -f "$HOME/.config/cos/env" ]; then
   _given=$(env | grep '^VOICE_' || true)
-  . "$HOME/.config/encyclopidia/env"
+  . "$HOME/.config/cos/env"
   while IFS= read -r _kv; do [ -z "$_kv" ] || export "${_kv?}"; done <<<"$_given"
 fi
-STATE="${XDG_STATE_HOME:-$HOME/.local/state}/ency-voice"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/cos-voice"
 REPO_MANIFESTS="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)/manifests"
-VOICE_DATA="${VOICE_DATA:-$HOME/.local/share/ency-voice}"
+VOICE_DATA="${VOICE_DATA:-$HOME/.local/share/cos-voice}"
 VOICE_STT="${VOICE_STT:-auto}"; VOICE_PRESET="${VOICE_PRESET:-robot}"; VOICE_EARCONS="${VOICE_EARCONS:-1}"
 VOICE_STOP="${VOICE_STOP:-pause}"; VOICE_PAUSE="${VOICE_PAUSE:-2}"; VOICE_SEGMENT="${VOICE_SEGMENT:-0.8}"; VOICE_LEVEL="${VOICE_LEVEL:-1%}"
+VOICE_MAX_SEG="${VOICE_MAX_SEG:-10}"
 SELFTEST_TEXT="the quick brown fox jumps over the lazy dog"
 mkdir -p "$STATE"
 
 have() { command -v "$1" >/dev/null 2>&1; }
-err()  { printf 'ency-voice: %s\n' "$*" >&2; }
+err()  { printf 'cos-voice: %s\n' "$*" >&2; }
 alive() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
 
 # data_file NAME: installed copy first, then the repo manifest (voices.tsv; vocab -> the voice-vocab folder)
@@ -104,7 +106,7 @@ build_prompt() {
 # preset NAME: "voice<TAB>speed<TAB>pitch<TAB>fx" from voices.tsv (fx "-" = none); fails for an unknown name
 preset() {
   local row; row=$(awk -F'\t' -v n="$1" '!/^#/ && $1 == n { print $2 "\t" $3 "\t" $4 "\t" $5; exit }' "$(data_file voices.tsv)")
-  [ -n "$row" ] || { err "unknown preset '$1' (see: ency-voice presets)"; return 1; }
+  [ -n "$row" ] || { err "unknown preset '$1' (see: cos-voice presets)"; return 1; }
   printf '%s\n' "$row"
 }
 
@@ -152,7 +154,8 @@ transcribe() {
       vocab=$(build_prompt)
       threads=${VOICE_THREADS:-$(( $(nproc 2>/dev/null || echo 2) / 2 ))}; [ "$threads" -ge 1 ] || threads=1   # half the cores: Pi stays responsive
       [ -n "$vocab" ] && args+=(--prompt "$vocab")
-      [ -f "${VOICE_VAD:-}" ] && args+=(--vad -vm "$VOICE_VAD")
+      # the pad keeps VAD from trimming the start of the first word (unpadded it hears "Stop" as "top")
+      [ -f "${VOICE_VAD:-}" ] && args+=(--vad -vm "$VOICE_VAD" --vad-speech-pad-ms 200)
       args+=(-ac "$(audio_ctx "$wav")")
       [ "${VOICE_DECODE:-beam}" = greedy ] && args+=(-bs 1 -bo 1)
       out=$("$(whisper_cli)" -m "$VOICE_MODEL" -f "$wav" -l en -nt -np -sns -t "$threads" "${args[@]}" 2>"$STATE/stt.err") || rc=$?
@@ -208,43 +211,57 @@ MIN_SPEECH=9644
 
 # listen_segments MAX WAIT MODE: record with sox, which closes a segment at each pause of VOICE_SEGMENT seconds and
 # goes on recording into the next. Each finished segment is transcribed while the speaker goes on, so when the
-# recording ends only the last, short segment is left. MODE says what ends it (see VOICE_STOP); finish, MAX seconds,
-# and WAIT seconds with nothing said always do. Prints the transcript.
+# recording ends only the last, short segment is left. MODE says what ends it (see VOICE_STOP); finish, MAX seconds
+# in total, and WAIT seconds with nothing said always do. Prints the transcript. A segment that runs past
+# VOICE_MAX_SEG seconds without sox hearing a pause (the room is louder than the level) is closed and the recorder
+# restarted, so the stop phrase keeps being looked for.
 listen_segments() {
-  local max=$1 wait=$2 mode=$3 dir="$STATE/seg" k=1 cur next rpid rrc=0 text="" t heard=0 start gap="" sz
-  local log="$STATE/rec.err" wait_us hold_us
+  local max=$1 wait=$2 mode=$3 dir="$STATE/seg" run=0 k=1 cur next rpid rrc=0 text="" t heard=0 start gap="" sz capped=0
+  local log="$STATE/rec.err" wait_us hold_us cap_bytes first
   wait_us=$(usecs "$wait"); hold_us=$(usecs "$VOICE_PAUSE" "$VOICE_SEGMENT")
-  rm -rf "$dir"; mkdir -p "$dir"
-  timeout -s INT "$max" rec -q -c 1 -r 16000 -b 16 "$dir/s.wav" \
-    silence 1 0.1 "$VOICE_LEVEL" 1 "$VOICE_SEGMENT" "$VOICE_LEVEL" : newfile : restart 2>"$log" &
-  rpid=$!; echo "$rpid" >"$STATE/rec.pid"; start=${EPOCHREALTIME//[!0-9]/}
+  cap_bytes=$(awk -v s="$VOICE_MAX_SEG" 'BEGIN { printf "%d", s * 32000 }')
+  rm -rf "$dir"; mkdir -p "$dir"; : >"$log"
+  first="$dir/r001/s001.wav"
+  start_rec() {
+    local rdir; run=$((run + 1)); k=1; rec_ended=""; capped=0; gap=""
+    rdir="$dir/r$(printf '%03d' "$run")"; mkdir -p "$rdir"
+    timeout -s INT "$max" rec -q -c 1 -r 16000 -b 16 "$rdir/s.wav" \
+      silence 1 0.1 "$VOICE_LEVEL" 1 "$VOICE_SEGMENT" "$VOICE_LEVEL" : newfile : restart 2>>"$log" &
+    rpid=$!; echo "$rpid" >"$STATE/rec.pid"
+  }
+  start_rec; start=${EPOCHREALTIME//[!0-9]/}
   while :; do
-    printf -v cur '%s/s%03d.wav' "$dir" "$k"; printf -v next '%s/s%03d.wav' "$dir" $((k + 1))
+    printf -v cur '%s/r%03d/s%03d.wav' "$dir" "$run" "$k"; printf -v next '%s/r%03d/s%03d.wav' "$dir" "$run" $((k + 1))
     if [ -e "$next" ] || ! kill -0 "$rpid" 2>/dev/null; then          # segment k is complete
       gap=${EPOCHREALTIME//[!0-9]/}                                      # the pause began VOICE_SEGMENT ago
       [ ! -f "$STATE/cancel" ] || break
       if ! kill -0 "$rpid" 2>/dev/null; then rec_done; fi
       if [ "$(size_of "$cur")" -ge "$MIN_SPEECH" ]; then
-        t=$(VOICE_VAD="" transcribe "$cur") || { stop_rec; return 1; }   # sox already trimmed the silence
+        t=$(transcribe "$cur") || { stop_rec; return 1; }               # VAD trims the room tone sox's level missed
         [ -z "$t" ] || { text="${text:+$text }$t"; heard=1; }
         if [ "$mode" != key ] && [ -n "$t" ] && ends_with_stop "$t"; then break; fi
       fi
-      kill -0 "$rpid" 2>/dev/null || break
+      if ! kill -0 "$rpid" 2>/dev/null; then                            # finish, --max, or a capped segment
+        if [ "$capped" != 1 ] || elapsed "$start" "$(usecs "$max")"; then break; fi
+        start_rec; continue
+      fi
       k=$((k + 1)); continue
     fi
     sz=$(size_of "$cur")
     if [ "$sz" -le 44 ]; then                                            # nothing in the current segment yet
       if [ "$heard" = 0 ] && elapsed "$start" "$wait_us"; then break; fi
       if [ "$mode" = pause ] && [ "$heard" = 1 ] && [ -n "$gap" ] && elapsed "$gap" "$hold_us"; then break; fi
+    elif [ "$sz" -ge "$cap_bytes" ]; then                                # no pause heard for too long: close it
+      capped=1; stop_rec
     fi
     sleep 0.05
   done
   stop_rec
-  if [ "$heard" = 0 ] && [ ! -s "$dir/s001.wav" ] && rec_failed "$rrc" "$log"; then return 3; fi
+  if [ "$heard" = 0 ] && [ ! -s "$first" ] && rec_failed "$rrc" "$log"; then return 3; fi
   [ -z "$text" ] || printf '%s\n' "$text"
 }
 # helpers of listen_segments (they share its variables)
-rec_done() { [ -z "${rec_ended:-}" ] || return 0; rec_ended=1; wait "$rpid" 2>/dev/null || rrc=$?; rm -f "$STATE/rec.pid"; [ -f "$STATE/cancel" ] || beep stop >&2; }
+rec_done() { [ -z "${rec_ended:-}" ] || return 0; rec_ended=1; wait "$rpid" 2>/dev/null || rrc=$?; rm -f "$STATE/rec.pid"; [ -f "$STATE/cancel" ] || [ "${capped:-}" = 1 ] || beep stop >&2; }
 stop_rec() { kill -0 "$rpid" 2>/dev/null && kill -INT "$rpid" 2>/dev/null; rec_done; }
 # usecs A [B]: A - B seconds, in whole microseconds
 usecs() { awk -v a="$1" -v b="${2:-0}" 'BEGIN { printf "%d\n", (a - b) * 1000000 }'; }
@@ -264,7 +281,7 @@ listen() {
   done
   case "$mode" in pause|phrase|key) ;; *) err "listen: --stop must be pause, phrase or key"; return 2 ;; esac
   [ "$(stt_backend)" != none ] || { err "$(no_stt)"; return 2; }
-  if alive "$STATE/listen.pid"; then err "already listening (ency-voice finish to stop)"; return 4; fi
+  if alive "$STATE/listen.pid"; then err "already listening (cos-voice finish to stop)"; return 4; fi
   echo $$ >"$STATE/listen.pid"; rm -f "$STATE/cancel"
   trap 'rm -f "$STATE/listen.pid" "$STATE/rec.pid"' EXIT
   beep start
@@ -325,7 +342,7 @@ say() {
   speed=${VOICE_SPEED:-$speed}
   local rc=0
   exec 8>"$STATE/say.lock"
-  flock -w 30 8 || { err "another voice has been speaking for 30 s; run ency-voice stop"; return 5; }
+  flock -w 30 8 || { err "another voice has been speaking for 30 s; run cos-voice stop"; return 5; }
   echo $$ >"$STATE/say.pid"
   # killed directly (not through stop): take espeak-ng and play down too, or the sentence plays on
   trap 'rm -f "$STATE/say.pid"; for c in $(pgrep -P $$); do kill_tree "$c"; done; exit 143' TERM INT HUP
@@ -382,7 +399,7 @@ case "${1:-}" in
   listen) shift; listen "$@" ;;
   finish) finish ;;
   prompt) build_prompt ;;
-  transcribe) [ $# -ge 2 ] || { err "usage: ency-voice transcribe FILE.wav"; exit 2; }; transcribe "$2" ;;
+  transcribe) [ $# -ge 2 ] || { err "usage: cos-voice transcribe FILE.wav"; exit 2; }; transcribe "$2" ;;
   say) shift; say "$@" ;;
   stop) stop ;;
   presets) presets "${2:-}" ;;

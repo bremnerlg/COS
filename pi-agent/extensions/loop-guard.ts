@@ -114,6 +114,7 @@ export async function proposeQueries(prompt, tool, earlier, signal) {
           },
         ],
         chat_template_kwargs: { enable_thinking: false },
+        cache_prompt: false, // one-off: keep the server's prompt cache for the conversation
         response_format: {
           type: "json_schema",
           json_schema: {

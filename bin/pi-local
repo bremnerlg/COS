@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Start the local Qwen3.5-4B server if needed, then run Pi with any arguments.
 set -euo pipefail
-[ -f "$HOME/.config/encyclopidia/env" ] && . "$HOME/.config/encyclopidia/env"
+[ -f "$HOME/.config/cos/env" ] && . "$HOME/.config/cos/env"
 export PATH="$HOME/.local/share/cartridges/bin:$HOME/.local/npm-global/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 qwen-server start >/dev/null
 exec pi "$@"

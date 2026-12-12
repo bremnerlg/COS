@@ -1,0 +1,64 @@
+[
+ {
+  "candidate": "24576/512/q8_0/q8_0",
+  "profile": "uabl",
+  "llama": "~/.local/opt/llama.cpp-b12580/cuda13/llama-b12580",
+  "device": "CUDA0",
+  "vram_used": 3535,
+  "vram_free": 256,
+  "pp2k": 1713.8,
+  "tg2k": 50.1,
+  "pp16k": 1700.7,
+  "tg16k": 43.2,
+  "pp_full": 1648.9,
+  "needles": 8,
+  "tg_full": 66.7,
+  "rss_mib": 1905
+ },
+ {
+  "candidate": "32768/256/q8_0/q8_0",
+  "profile": "uabl",
+  "llama": "~/.local/opt/llama.cpp-b12580/cuda13/llama-b12580",
+  "device": "CUDA0",
+  "vram_used": 3665,
+  "vram_free": 126,
+  "pp2k": 1691.8,
+  "tg2k": 50.2,
+  "pp16k": 1616.4,
+  "tg16k": 43.3,
+  "pp_full": 1492.7,
+  "needles": 8,
+  "tg_full": 39.3,
+  "rss_mib": 1837
+ },
+ {
+  "candidate": "40960/256/q8_0/q8_0",
+  "profile": "uabl",
+  "llama": "~/.local/opt/llama.cpp-b12580/cuda13/llama-b12580",
+  "device": "CUDA0",
+  "error": "did not start (out of memory?)"
+ },
+ {
+  "candidate": "49152/256/q4_0/q4_0",
+  "profile": "uabl",
+  "llama": "~/.local/opt/llama.cpp-b12580/cuda13/llama-b12580",
+  "device": "CUDA0",
+  "vram_used": 3625,
+  "vram_free": 166,
+  "pp2k": 1716.8,
+  "tg2k": 50.1,
+  "pp16k": 1621.7,
+  "tg16k": 42.8,
+  "pp_full": 1361.0,
+  "needles": 0,
+  "tg_full": 34.4,
+  "rss_mib": 1780
+ },
+ {
+  "candidate": "65536/256/q4_0/q4_0",
+  "profile": "uabl",
+  "llama": "~/.local/opt/llama.cpp-b12580/cuda13/llama-b12580",
+  "device": "CUDA0",
+  "error": "did not start (out of memory?)"
+ }
+]

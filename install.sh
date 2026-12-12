@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# EncycloPIdia installer: a setup wizard (or --config FILE for unattended installs) for the local Pi AI system.
+# COS installer: a setup wizard (or --config FILE for unattended installs) for the local Pi AI system.
 #   ./install.sh                 wizard
 #   ./install.sh --yes           accept every default (no questions)
 #   ./install.sh --config F      install from a saved answers file (written by the wizard)
@@ -8,7 +8,7 @@
 #   ./install.sh check           hardware report only
 #   The wizard can reuse an existing Kiwix folder and index chosen books instead of downloading everything,
 #   and can add voice: push-to-talk dictation and a robot voice for replies (docs/VOICE.md).
-if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@" 2>/dev/null || { echo "EncycloPIdia needs bash (e.g. apk add bash)"; exit 1; }; fi
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@" 2>/dev/null || { echo "COS needs bash (e.g. apk add bash)"; exit 1; }; fi
 set -Eeuo pipefail
 ENCY_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 for _ency_lib in core sys ui fetch catalog steps; do . "$ENCY_REPO/lib/$_ency_lib.sh"; done
@@ -38,7 +38,7 @@ gpu_memory_label() {
 # wizard: ask everything, write the answers file. Five screens: hardware, assistants, library, voice, options.
 wizard() {
   : >"$ENCY_CONFIG"
-  ui_msg "Welcome to EncycloPIdia: a local AI assistant with offline Wikipedia, Stack Exchange and checked tools.
+  ui_msg "Welcome to COS, the Central Operating System: a local AI assistant with offline Wikipedia, Stack Exchange and checked tools.
 
 $(hw_report)"
   ask_hardware || return 1
@@ -124,7 +124,7 @@ ask_library() {
   books_dir=$(pick_dir "Folder with your books to index (PDF/EPUB/Markdown; empty = skip)" "$books_def") || return 1
   kv_set "$ENCY_CONFIG" BOOKS_DIR "$books_dir"
   if [ -n "$books_dir" ]; then pick_books "$books_dir" "$ENCY_CONFIG.books"; fi
-  data=$(ui_input "Folder for downloads and search indexes (needs lots of space)" "${ENCY_DATA_DEFAULT:-$HOME/encyclopidia-data}")
+  data=$(ui_input "Folder for downloads and search indexes (needs lots of space)" "${ENCY_DATA_DEFAULT:-$HOME/cos-data}")
   kv_set "$ENCY_CONFIG" DATA_DIR "$(abspath "$data")"
 
   reuse=$(zim_found "$kiwix_dir")
@@ -145,41 +145,23 @@ $(while IFS=$'\t' read -r rk rp; do printf '  %s: %s\n' "$rk" "$(basename "$rp")
   fi
 }
 
-# ask_voice: dictation and spoken replies, each optional and off unless ticked; speech runs on the CPU
+# ask_voice: voice on or off (dictation and spoken replies together, both on the CPU) and the default voice. Every voice is installed (each is
+# a few espeak-ng settings); the dictation subjects and the speech model keep their defaults, which an answers file
+# can still set (VOICE_DOMAINS, VOICE_MODEL, VOICE_DICTATION, VOICE_SPEAK). Superwhisper is offered when installed.
 ask_voice() {
-  local feats args=() id file size note stt=auto name _ desc presets def
-  feats=$(ui_checklist "Voice (optional; runs on the CPU, so the GPU stays free for the model)" \
-    dictation "Dictation: alt+v in Pi, then speak (whisper.cpp)" off \
-    speak "Spoken replies in a classic robot voice (espeak-ng)" off) || return 1
-  if [ -z "${feats// /}" ]; then kv_set "$ENCY_CONFIG" VOICE no; return 0; fi
+  local args=() n desc def stt=auto
+  if ! ui_yesno "Voice? Talk to the assistant (alt+v, or say its name) and hear its replies. It runs on the CPU, so the GPU stays free for the model." n; then
+    kv_set "$ENCY_CONFIG" VOICE no; return 0
+  fi
   kv_set "$ENCY_CONFIG" VOICE yes
-  kv_set "$ENCY_CONFIG" VOICE_DICTATION "$(ticked "$feats" dictation && echo yes || echo no)"
-  kv_set "$ENCY_CONFIG" VOICE_SPEAK "$(ticked "$feats" speak && echo yes || echo no)"
-  while IFS=$'\t' read -r name _ _ _ _ desc; do args+=("$name" "$desc" "$([ "$name" = robot ] && echo on || echo off)"); done \
-    < <(grep -v '^#' "$ENCY_REPO/manifests/voices.tsv")
-  presets=$(ui_checklist "Voices to install (/voice preset switches between them)" "${args[@]}") || return 1
-  presets=$(echo $presets); presets=${presets:-robot}
-  kv_set "$ENCY_CONFIG" VOICE_PRESETS "$presets"
-  def=${presets%% *}
-  if [ "$def" != "$presets" ]; then
-    args=(); for name in $presets; do args+=("$name" "$(awk -F'\t' -v n="$name" '$1 == n { print $6 }' "$ENCY_REPO/manifests/voices.tsv")"); done
-    def=$(ui_radio "Default voice" "$def" "${args[@]}") || return 1
-  fi
+  kv_set "$ENCY_CONFIG" VOICE_DICTATION yes
+  kv_set "$ENCY_CONFIG" VOICE_SPEAK yes
+  kv_set "$ENCY_CONFIG" VOICE_PRESETS ""
+  while IFS=$'\t' read -r n _ _ _ _ desc; do args+=("$n" "$desc"); done < <(grep -v '^#' "$ENCY_REPO/manifests/voices.tsv")
+  def=$(ui_radio "Default voice (/voice in Pi changes it)" "$(voice_default_preset)" "${args[@]}") || return 1
   kv_set "$ENCY_CONFIG" VOICE_PRESET "$def"
-  if [ "$(cfg VOICE_DICTATION)" = yes ]; then
-    args=()
-    for file in "$ENCY_REPO"/manifests/voice-vocab/*.txt; do
-      name=$(basename "$file" .txt); desc=$(sed -n '1s/^# *[^:]*: *//p' "$file")
-      args+=("$name" "${desc:-$name} ($(grep -v '^#' "$file" | tr ',' '\n' | grep -c '[[:alpha:]]') terms)" \
-        "$(ticked "$(voice_domains)" "$name" && echo on || echo off)")
-    done
-    kv_set "$ENCY_CONFIG" VOICE_DOMAINS "$(echo $(ui_checklist "Subjects you dictate about: their terms are spelled right first" "${args[@]}"))"
-    args=()
-    while IFS=$'\t' read -r id file _ _ size note; do [ "$id" = vad ] || args+=("$id" "$file [$(human "$size")]: $note"); done \
-      < <(grep -v '^#' "$ENCY_REPO/manifests/voice-models.tsv")
-    kv_set "$ENCY_CONFIG" VOICE_MODEL "$(ui_radio "Speech recognition model (whisper.cpp, English)" "$(voice_default_model)" "${args[@]}")"
-    if have superwhisper && ui_yesno "Superwhisper is installed. Use it for dictation instead of whisper.cpp?" n; then stt=superwhisper; fi
-  fi
+  [ -n "$(cfg VOICE_MODEL)" ] || kv_set "$ENCY_CONFIG" VOICE_MODEL "$(voice_default_model)"
+  if have superwhisper && ui_yesno "Superwhisper is installed. Use it for dictation instead of whisper.cpp?" n; then stt=superwhisper; fi
   kv_set "$ENCY_CONFIG" VOICE_STT "$stt"
 }
 
@@ -196,7 +178,7 @@ answers_summary() {
   local slot id a="" v pk
   for slot in core fast abl uabl; do id=$(slot_model "$slot"); [ -n "$id" ] && a="$a
   $(slot_name "$slot"): $(cat_field "$id" 3)"; done
-  v=no; [ "$(cfg VOICE)" = yes ] && v="dictation $(voice_feature dictation), spoken replies $(voice_feature speak), voices: $(cfg VOICE_PRESETS) (default $(voice_default_preset))"
+  v=no; [ "$(cfg VOICE)" = yes ] && v="dictation $(voice_feature dictation), spoken replies $(voice_feature speak), default voice $(voice_default_preset)"
   # shellcheck disable=SC2046
   pk=$(pkg_missing "$(os_family)" $(system_packages) | paste -sd' ' -)
   printf 'Model runs on: %s (%s, %s for the model)\nAssistants:%s\nData folder: %s\nKiwix folder: %s\nDownloads: %s\nBooks: %s\nVoice: %s\nSystem packages to install with sudo: %s\nSearch indexes now: %s' \
@@ -444,7 +426,7 @@ stage_library() {
 }
 
 main() {
-  ENCY_CONFIG=${ENCY_CONFIG:-$HOME/.config/encyclopidia/answers.env}; local cmd=wizard given="" idx sidecar
+  ENCY_CONFIG=${ENCY_CONFIG:-$HOME/.config/cos/answers.env}; local cmd=wizard given="" idx sidecar
   while [ $# -gt 0 ]; do
     case "$1" in
       --yes|-y) ENCY_YES=1 ;; --dry-run|-n) ENCY_DRY_RUN=1 ;; --plain) ENCY_PLAIN=1 ;;
@@ -455,7 +437,8 @@ main() {
     esac; shift
   done
   export ENCY_YES ENCY_DRY_RUN ENCY_PLAIN ENCY_SEED_DIR
-  ENCY_LOG=$HOME/.local/state/encyclopidia/install.log; mkdir -p "$(dirname "$ENCY_LOG")" "$(dirname "$ENCY_CONFIG")"
+  migrate_old_names                                       # before anything is created under the new names
+  ENCY_LOG=$HOME/.local/state/cos/install.log; mkdir -p "$(dirname "$ENCY_LOG")" "$(dirname "$ENCY_CONFIG")"
   need awk sed grep tar uname df
   have curl || have wget || die "need curl or wget"
   case "$cmd" in

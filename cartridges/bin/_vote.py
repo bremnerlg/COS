@@ -25,7 +25,8 @@ POT_SYS = ("Solve the problem by writing ONE short Python 3 program that uses sy
 def ask(system, user, temperature, max_tokens=2048, think=True, budget=1024):
     body = {"model": MODEL, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "temperature": temperature, "top_p": 0.95, "top_k": 20, "max_tokens": max_tokens,
-            "chat_template_kwargs": {"enable_thinking": think}, "thinking_budget_tokens": budget}
+            "chat_template_kwargs": {"enable_thinking": think}, "thinking_budget_tokens": budget,
+            "cache_prompt": False}       # one-off samples: keep the server's prompt cache for the Pi conversation
     req = urllib.request.Request(f"{SERVER}/v1/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     r = json.load(urllib.request.urlopen(req, timeout=900))

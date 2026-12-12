@@ -5,7 +5,6 @@ executing==2.3.0
 flexcache==0.3
 flexparser==0.4
 fonttools==4.68.0
-importlib==1.0.4
 ipython==9.18.1
 ipython_pygments_lexers==1.1.1
 jedi==0.20.1

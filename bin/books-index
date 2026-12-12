@@ -1,36 +1,119 @@
-#!/usr/bin/env bash
-# Build/refresh plain-text copies of the books for grep-based lookup by Pi.
-# PDFs keep page breaks as form feeds (\f) so book-search can report page numbers.
-set -uo pipefail
-SRC="$HOME/Documents/notes/Books"
-OUT="$HOME/.local/share/llm-models/books-text"
-mkdir -p "$OUT"
-trap 'find "$OUT" -maxdepth 1 -name "*.tmp" -delete' EXIT
-find "$SRC/Pdfs" -type f -iname '*.pdf' -print0 | while IFS= read -r -d '' f; do
-  t="$OUT/$(basename "${f%.*}").txt"
-  [[ -s "$t" && "$t" -nt "$f" ]] && continue
-  timeout 300 pdftotext -layout "$f" "$t.tmp" 2>/dev/null && mv -f "$t.tmp" "$t" || rm -f "$t.tmp"
-done
-find "$SRC/Epubs" -type f -iname '*.epub' -print0 | while IFS= read -r -d '' f; do
-  t="$OUT/$(basename "${f%.*}").txt"
-  [[ -s "$t" && "$t" -nt "$f" ]] && continue
-  python3 -I - "$f" "$t" <<'PY'
-import sys, zipfile, re, html
-src, dst = sys.argv[1], sys.argv[2]
-try:
-    z = zipfile.ZipFile(src)
-    parts = sorted(n for n in z.namelist() if n.lower().endswith(('.xhtml', '.html', '.htm')))
-    out = []
-    for n in parts:
-        s = z.read(n).decode('utf-8', 'ignore')
-        s = re.sub(r'(?is)<(script|style).*?</\1>', '', s)
-        s = re.sub(r'(?i)<br\s*/?>|</(p|div|h\d|li|tr)>', '\n', s)
-        s = html.unescape(re.sub(r'<[^>]+>', '', s))
-        out.append(re.sub(r'\n\s*\n+', '\n\n', s))
-    open(dst + '.tmp', 'w').write('\f'.join(out))  # one "page" per chapter file
-    import os; os.replace(dst + '.tmp', dst)
-except Exception as e:
-    print(f"skip {src}: {e}", file=sys.stderr)
-PY
-done
-echo "indexed $(ls "$OUT" | wc -l) books in $OUT"
+#!/usr/bin/env python3
+"""books-index: index the user's books for Pi. Every book under the books folder (all subfolders) becomes a text copy
+with its pages separated by form feeds, and Pi's kb_search / kb_page index is brought up to date (kb build).
+
+  books-index [BOOKS_DIR] [--force] [--jobs N]
+
+BOOKS_DIR: by default LOOKUP_BOOKS from ~/.config/cos/env (the folder chosen in the installer).
+Formats: PDF, EPUB, HTML, XML (FictionBook, DocBook, TEI…), plain text, Markdown, reStructuredText, LaTeX, Org,
+AsciiDoc, DOCX, ODT and RTF; DjVu with djvulibre installed; MOBI, AZW3, CHM, LIT, PDB and LRF with calibre installed.
+Kiwix archives and the search indexes inside the books folder are skipped, and so are the glob patterns listed in
+BOOKS_DIR/.cosignore. Only new or changed books are read again (--force reads all); the copy of a book that was
+removed is removed too. The library lookup (lookup's "bk" source) has its own, slower index: refresh it with
+`lookup-build pass bk` when the library changed. Everything works offline.
+"""
+import concurrent.futures as cf, os, re, subprocess, sys
+
+HOME = os.path.expanduser("~")
+OUT = os.path.join(HOME, ".local/share/llm-models/books-text")
+MANIFEST = os.path.join(OUT, ".sources.tsv")          # text name, source path, size, mtime
+for d in (os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "cartridges", "bin"),   # the repo
+          os.path.join(HOME, ".local/share/cartridges/bin")):                                       # installed
+    if os.path.exists(os.path.join(d, "_bookfmt.py")): sys.path.insert(0, os.path.abspath(d)); break
+import _bookfmt as bf  # noqa: E402
+
+
+def books_dir(args):
+    pos = [a for i, a in enumerate(args) if not a.startswith("--") and (i == 0 or args[i - 1] != "--jobs")]
+    if pos: return os.path.expanduser(pos[0])
+    if os.environ.get("LOOKUP_BOOKS"): return os.environ["LOOKUP_BOOKS"]
+    try:
+        for line in open(os.path.join(HOME, ".config/cos/env")):
+            m = re.match(r'^LOOKUP_BOOKS="?([^"]*)"?$', line.strip())
+            if m: return m[1]
+    except OSError:
+        pass
+    return os.path.join(HOME, "Documents/notes/Books")
+
+
+def text_names(files, books):
+    """a text file name per book: its file name, or with its folder in front when two books share a name"""
+    stems = {}
+    for f in files: stems.setdefault(os.path.splitext(os.path.basename(f))[0].lower(), []).append(f)
+    out = {}
+    for f in files:
+        stem = os.path.splitext(os.path.basename(f))[0]
+        if len(stems[stem.lower()]) > 1:
+            stem = os.path.splitext(os.path.relpath(f, books))[0].replace(os.sep, " - ")
+        out[f] = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", stem)[:200] + ".txt"
+    return out
+
+
+def convert(job):
+    src, dst = job
+    try:
+        pages = bf.pages(src)
+        text = "\f".join(pages)
+        if not text.strip():
+            scanned = os.path.splitext(src)[1].lower() in (".pdf", ".djvu", ".djv")
+            return src, "no text layer (scanned: run OCR on it first, e.g. ocrmypdf)" if scanned else "no text in it"
+        with open(dst + ".tmp", "w", encoding="utf8") as f: f.write(text)
+        os.replace(dst + ".tmp", dst)
+        return src, None
+    except Exception as e:                                        # noqa: BLE001 - reported in the summary
+        if os.path.exists(dst + ".tmp"): os.remove(dst + ".tmp")
+        return src, f"{type(e).__name__}: {e}"[:200]
+
+
+def main(args):
+    if "-h" in args or "--help" in args: print(__doc__); return 0
+    books = books_dir(args)
+    if not os.path.isdir(books): print(f"books-index: no books folder at {books}", file=sys.stderr); return 1
+    jobs_n = int(args[args.index("--jobs") + 1]) if "--jobs" in args else max(1, (os.cpu_count() or 2) - 1)
+    os.makedirs(OUT, exist_ok=True)
+    files, missing = bf.scan(books)
+    names = text_names(files, books)
+    old = {}
+    try:
+        for line in open(MANIFEST, encoding="utf8"):
+            n, src, size, mtime = line.rstrip("\n").split("\t")
+            old[n] = (src, int(size), float(mtime))
+    except (OSError, ValueError):
+        pass
+    todo, manifest = [], {}
+    for f in files:
+        n, st = names[f], os.stat(f)
+        manifest[n] = (f, st.st_size, st.st_mtime)
+        if "--force" in args or old.get(n) != manifest[n] or not os.path.exists(os.path.join(OUT, n)):
+            todo.append((f, os.path.join(OUT, n)))
+    removed = [n for n in old if n not in manifest]
+    for n in removed:
+        if os.path.exists(os.path.join(OUT, n)): os.remove(os.path.join(OUT, n))
+    failed = {}
+    with cf.ProcessPoolExecutor(jobs_n) as ex:
+        for i, (src, err) in enumerate(ex.map(convert, todo, chunksize=1), 1):
+            print(f"\r{i}/{len(todo)} books read", end="", file=sys.stderr, flush=True)
+            if err: failed[src] = err
+    if todo: print(file=sys.stderr)
+    with open(MANIFEST + ".tmp", "w", encoding="utf8") as m:
+        for n, (src, size, mtime) in sorted(manifest.items()):
+            if src not in failed: m.write(f"{n}\t{src}\t{size}\t{mtime}\n")
+    os.replace(MANIFEST + ".tmp", MANIFEST)
+    print(f"{len(files) - len(failed)} books indexed in {OUT} ({len(todo) - len([s for s, _ in todo if s in failed])} new or changed, {len(removed)} removed)")
+    for src, err in sorted(failed.items()): print(f"  not read: {os.path.relpath(src, books)}: {err}")
+    if missing:
+        tools = sorted({bf.NEEDS_TOOL[os.path.splitext(f)[1].lower()] for f in missing})
+        print(f"  {len(missing)} books need a converter that is not installed: {', '.join(tools)} "
+              f"(djvutxt: package djvulibre; ebook-convert: calibre)")
+    kb = next((p for p in (os.path.join(HOME, ".local/share/cartridges/bin/kb"),
+                           os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "cartridges", "bin", "kb")) if os.path.exists(p)), None)
+    if kb and "--no-kb" not in args:
+        r = subprocess.run([kb, "build"], capture_output=True, text=True)
+        print((r.stdout.strip().splitlines() or ["kb build: done"])[-1] if r.returncode == 0 else f"kb build failed: {r.stderr.strip()[-300:]}")
+    if todo or removed:
+        print("the library lookup has its own index: run `lookup-build pass bk` to bring it up to date")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

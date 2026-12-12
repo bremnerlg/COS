@@ -1,7 +1,82 @@
-# key	kind	archive file prefix	language	label
+# key	kind	archive file prefix	language	label   (lookup sources; kind wp = article archives, se = Stack Exchange, bk = the books; manifests/kiwix.tsv downloads the archives)
 wp	wp	wikipedia_en_all	en	Wikipedia
+wmed	wp	wikipedia_en_medicine	en	Wikipedia: medicine (WikiMed)
+wphy	wp	wikipedia_en_physics	en	Wikipedia: physics
+wchem	wp	wikipedia_en_chemistry	en	Wikipedia: chemistry
+wmath	wp	wikipedia_en_mathematics	en	Wikipedia: mathematics
+wcomp	wp	wikipedia_en_computer	en	Wikipedia: computing
+whist	wp	wikipedia_en_history	en	Wikipedia: history
+wgeo	wp	wikipedia_en_geography	en	Wikipedia: geography
+wikt	wp	wiktionary_en_all	en	Wiktionary
+wb	wp	wikibooks_en_all	en	Wikibooks (open textbooks)
+wu	wp	wikiversity_en_all	en	Wikiversity (courses)
+ws	wp	wikisource_en_all	en	Wikisource (source texts)
+wq	wp	wikiquote_en_all	en	Wikiquote
+wv	wp	wikivoyage_en_all	en	Wikivoyage (travel)
 so	se	stackoverflow.com_	en	Stack Overflow
 ee	se	electronics.stackexchange.com_	en	Electronics SE
+su	se	superuser.com_	en	Super User
+au	se	askubuntu.com_	en	Ask Ubuntu
+sf	se	serverfault.com_	en	Server Fault
+ux	se	unix.stackexchange.com_	en	Unix & Linux SE
+mse	se	math.stackexchange.com_	en	Mathematics SE
+mo	se	mathoverflow.net_	en	MathOverflow
+ph	se	physics.stackexchange.com_	en	Physics SE
+ch	se	chemistry.stackexchange.com_	en	Chemistry SE
+bio	se	biology.stackexchange.com_	en	Biology SE
+ast	se	astronomy.stackexchange.com_	en	Astronomy SE
+earth	se	earthscience.stackexchange.com_	en	Earth Science SE
+eng	se	engineering.stackexchange.com_	en	Engineering SE
+mech	se	mechanics.stackexchange.com_	en	Motor Vehicle SE
+dsp	se	dsp.stackexchange.com_	en	Signal Processing SE
+ard	se	arduino.stackexchange.com_	en	Arduino SE
+rpi	se	raspberrypi.stackexchange.com_	en	Raspberry Pi SE
+rob	se	robotics.stackexchange.com_	en	Robotics SE
+ham	se	ham.stackexchange.com_	en	Amateur Radio SE
+pr3d	se	3dprinting.stackexchange.com_	en	3D Printing SE
+ret	se	retrocomputing.stackexchange.com_	en	Retrocomputing SE
+rev	se	reverseengineering.stackexchange.com_	en	Reverse Engineering SE
+cs	se	cs.stackexchange.com_	en	Computer Science SE
+cst	se	cstheory.stackexchange.com_	en	Theoretical CS SE
+cr	se	codereview.stackexchange.com_	en	Code Review SE
+swe	se	softwareengineering.stackexchange.com_	en	Software Engineering SE
+sec	se	security.stackexchange.com_	en	Information Security SE
+cry	se	crypto.stackexchange.com_	en	Cryptography SE
+ne	se	networkengineering.stackexchange.com_	en	Network Engineering SE
+dba	se	dba.stackexchange.com_	en	Database Administrators SE
+stats	se	stats.stackexchange.com_	en	Cross Validated (statistics)
+ds	se	datascience.stackexchange.com_	en	Data Science SE
+ai	se	ai.stackexchange.com_	en	Artificial Intelligence SE
+sci	se	scicomp.stackexchange.com_	en	Computational Science SE
+tex	se	tex.stackexchange.com_	en	TeX - LaTeX SE
+vi	se	vi.stackexchange.com_	en	Vi and Vim SE
+emacs	se	emacs.stackexchange.com_	en	Emacs SE
+gis	se	gis.stackexchange.com_	en	GIS SE
+diy	se	diy.stackexchange.com_	en	Home Improvement SE
+cook	se	cooking.stackexchange.com_	en	Seasoned Advice (cooking)
+hist	se	history.stackexchange.com_	en	History SE
+phil	se	philosophy.stackexchange.com_	en	Philosophy SE
+engl	se	english.stackexchange.com_	en	English Language & Usage SE
+ell	se	ell.stackexchange.com_	en	English Language Learners SE
+ling	se	linguistics.stackexchange.com_	en	Linguistics SE
+econ	se	economics.stackexchange.com_	en	Economics SE
+skep	se	skeptics.stackexchange.com_	en	Skeptics SE
 de	se	german.stackexchange.com_	de	German SE
 es	se	spanish.stackexchange.com_	es	Spanish SE
+ddc	wp	devdocs_en_c_	en	DevDocs: C
+ddcpp	wp	devdocs_en_cpp_	en	DevDocs: C++
+ddpy	wp	devdocs_en_python_	en	DevDocs: Python
+ddrs	wp	devdocs_en_rust_	en	DevDocs: Rust
+ddsh	wp	devdocs_en_bash_	en	DevDocs: Bash
+ddgit	wp	devdocs_en_git_	en	DevDocs: Git
+ddgcc	wp	devdocs_en_gcc_	en	DevDocs: GCC
+ddcm	wp	devdocs_en_cmake_	en	DevDocs: CMake
+ltphys	wp	libretexts.org_en_phys_	en	LibreTexts: physics textbooks
+ltchem	wp	libretexts.org_en_chem_	en	LibreTexts: chemistry textbooks
+ltmath	wp	libretexts.org_en_math_	en	LibreTexts: mathematics textbooks
+lteng	wp	libretexts.org_en_eng_	en	LibreTexts: engineering textbooks
+ltbio	wp	libretexts.org_en_bio_	en	LibreTexts: biology textbooks
+ltmed	wp	libretexts.org_en_med_	en	LibreTexts: medicine textbooks
+ltstat	wp	libretexts.org_en_stats_	en	LibreTexts: statistics textbooks
+ifix	wp	ifixit_en_all_	en	iFixit repair guides
 bk	bk	books.xapian	multi	Books

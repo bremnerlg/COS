@@ -13,9 +13,11 @@ import { Type } from "typebox";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { installedSources } from "./sources.ts";
 
 const BIN = join(homedir(), ".local/share/cartridges/lookup/bin/lookup");
-const SCOPES = ["all", "wp", "so", "ee", "de", "es", "bk"] as const;
+const INSTALLED = installedSources();
+const SCOPES = ["all", ...INSTALLED.map(([k]) => k)];
 
 type Out = { code: number; out: string; err: string };
 
@@ -94,7 +96,7 @@ export default function (pi: ExtensionAPI) {
     ],
     parameters: Type.Object({
       question: Type.String({ description: "one self-contained question" }),
-      scope: Type.Optional(StringEnum(SCOPES)),
+      scope: Type.Optional(StringEnum(SCOPES, { description: INSTALLED.map(([k, l]) => `${k} = ${l}`).join(", ") })),
       steps: Type.Optional(Type.Boolean({ description: "true for questions that need several facts combined (compare, compute, chains like 'the capital of the country where X was born')" })),
     }),
     async execute(_id, p, signal, onUpdate) {
@@ -134,7 +136,7 @@ export default function (pi: ExtensionAPI) {
     pi.sendMessage({ customType: "lookup-card", content, display: true, details }, { triggerTurn: false });
 
   pi.registerCommand("ask", {
-    description: "Answer from the library with checked quotes, without the model rewriting it: /ask [scope:wp|so|ee|de|es|bk] QUESTION",
+    description: `Answer from the library with checked quotes, without the model rewriting it: /ask [scope:${INSTALLED.map(([k]) => k).join("|") || "KEY"}] QUESTION`,
     handler: async (args, ctx) => {
       let q = (args ?? "").trim();
       let scope: string[] = [];

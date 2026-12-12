@@ -2,9 +2,22 @@
 """Benchmark speculative-decoding configs for Qwen3.5-4B on this GPU. Starts a private llama-server per
 config on port 9940 (stop qwen-server first), sends 3 fixed prompts with ignore_eos so every run generates
 exactly N tokens, and records tok/s and draft acceptance. Usage: bench_spec.py [config-name ...]"""
-import json, os, subprocess, sys, time, urllib.request
+import json, os, re, subprocess, sys, time, urllib.request
 
-L = os.path.expanduser("~/.local/opt/llama.cpp-b12580/cuda/llama-b12580")
+
+def _env(key):
+    """a value from the installer's env file (~/.config/cos/env)"""
+    try:
+        for line in open(os.path.expanduser("~/.config/cos/env")):
+            m = re.match(rf'^{key}="?([^"]*)"?$', line.strip())
+            if m: return m[1]
+    except OSError:
+        pass
+    return ""
+
+
+L = os.environ.get("LLAMA_DIR") or _env("LLAMA_DIR")
+DEVICE = os.environ.get("LLAMA_DEVICE") or _env("LLAMA_DEVICE")
 M = os.path.expanduser("~/.local/share/llm-models")
 BASE = f"{M}/Qwen3.5-4B-UD-Q4_K_XL.gguf"
 MTP = f"{M}/qwen3.5-4b-mtp/Qwen3.5-4B-UD-Q4_K_XL.gguf"
@@ -76,7 +89,7 @@ def run(name):
     model, extra = cfg[0], cfg[1]
     common = cfg[2] if len(cfg) > 2 else COMMON
     log = open(f"/tmp/bench-{os.getpid()}-{name}.log", "w")
-    p = subprocess.Popen([f"{L}/llama-server", "-m", model, *common, *extra], stdout=log, stderr=subprocess.STDOUT,
+    p = subprocess.Popen([f"{L}/llama-server", "-m", model, *common, *extra, *(["--device", DEVICE] if DEVICE else [])], stdout=log, stderr=subprocess.STDOUT,
                          env={**os.environ, "LD_LIBRARY_PATH": L})
     res = {"config": name}
     try:

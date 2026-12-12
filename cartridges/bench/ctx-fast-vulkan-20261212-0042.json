@@ -1,0 +1,53 @@
+[
+ {
+  "candidate": "49152/256/q4_0/q4_0",
+  "profile": "uabl",
+  "llama": "~/.local/opt/llama.cpp-b12580/vulkan/llama-b12580",
+  "device": "Vulkan1",
+  "vram_used": 3651,
+  "vram_free": 140,
+  "pp2k": 1177.1,
+  "tg2k": 46.3,
+  "pp16k": 1104.3,
+  "tg16k": 36.5,
+  "pp_full": 117.4,
+  "needles": 8,
+  "needle_reply": "Arden: 2199\nBrisk: 3135\nCorvel: 6693\nDunmore: 9246\nElsby: 1133\nFarrow: 9933\nGalt: 4983\nHollis: 3421",
+  "tg_full": 40.6,
+  "rss_mib": 2439
+ },
+ {
+  "candidate": "40960/256/q4_0/q4_0",
+  "profile": "uabl",
+  "llama": "~/.local/opt/llama.cpp-b12580/vulkan/llama-b12580",
+  "device": "Vulkan1",
+  "vram_used": 3554,
+  "vram_free": 237,
+  "pp2k": 1171.5,
+  "tg2k": 44.7,
+  "pp16k": 89.3,
+  "tg16k": 6.2,
+  "pp_full": 67.9,
+  "needles": 8,
+  "needle_reply": "Arden: 9207\nBrisk: 8670\nCorvel: 9948\nDunmore: 7272\nElsby: 2402\nFarrow: 1759\nGalt: 3635\nHollis: 2232",
+  "tg_full": 9.5,
+  "rss_mib": 2524
+ },
+ {
+  "candidate": "32768/256/q4_0/q4_0",
+  "profile": "uabl",
+  "llama": "~/.local/opt/llama.cpp-b12580/vulkan/llama-b12580",
+  "device": "Vulkan1",
+  "vram_used": 3457,
+  "vram_free": 334,
+  "pp2k": 1177.8,
+  "tg2k": 46.3,
+  "pp16k": 69.7,
+  "tg16k": 6.2,
+  "pp_full": 66.6,
+  "needles": 8,
+  "needle_reply": "Arden: 4149\nBrisk: 9907\nCorvel: 7419\nDunmore: 8664\nElsby: 6866\nFarrow: 7670\nGalt: 3807\nHollis: 4556",
+  "tg_full": 6.1,
+  "rss_mib": 2531
+ }
+]

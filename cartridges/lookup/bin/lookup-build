@@ -14,7 +14,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 # the installer's settings (folders, llama.cpp build and GPU), where the caller has not set them
 _books=${LOOKUP_BOOKS:-}; _llama=${LLAMA_DIR:-}; _device=${LLAMA_DEVICE:-}
-if [ -f "$HOME/.config/encyclopidia/env" ]; then . "$HOME/.config/encyclopidia/env"; fi
+if [ -f "$HOME/.config/cos/env" ]; then . "$HOME/.config/cos/env"; fi
 BOOKS="${_books:-${LOOKUP_BOOKS:-$HOME/Documents/notes/Books}}"
 ZIMS="$BOOKS/kiwix"; INDEX="$BOOKS/index"
 BUILD="${LOOKUP_BUILD:-$HOME/.local/state/lookup/build}"

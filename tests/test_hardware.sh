@@ -63,7 +63,7 @@ t_llama_install_prebuilt_runtime_and_source_fallback() { export ENCY_HOME="$HOME
   llama_install cuda13 2>/dev/null; d=$(llama_dir cuda13); [ -x "$d/llama-server" ]; [ -f "$d/libcudart.so.13" ]; llama_runnable "$d"
   has "$(llama_install cuda13 2>&1)" "ok: llama.cpp"
   # a prebuilt build that cannot run here is replaced by a source build; CUDA needs nvcc for that
-  export SERVER_RC=127; rm -rf "$HOME/.cache/encyclopidia"; d=$(llama_dir cuda12)
+  export SERVER_RC=127; rm -rf "$HOME/.cache/cos"; d=$(llama_dir cuda12)
   out=$(llama_install cuda12 2>&1) && { echo "expected failure"; return 1; }
   has "$out" "cannot run here"; has "$out" "needs the CUDA toolkit"; fails llama_runnable "$d"; unset SERVER_RC
   ENCY_DRY_RUN=1; llama_asset() { return 1; }; out=$(llama_install vulkan 2>&1); has "$out" "git clone --depth 1 --branch $LLAMA_TAG"
@@ -101,8 +101,6 @@ t_gpu_packages_and_system_packages_for_vulkan() { eq "$(gpu_packages arch intel)
   kv_set "$ENCY_CONFIG" GPU_VENDOR amd; has "$(system_packages | paste -sd' ' -)" "libzim-dev"; step_packages 2>/dev/null; has "$(cat "$TMP/sudo")" "libzim-dev"; has "$(cat "$TMP/sudo")" mesa-vulkan-drivers
   kv_set "$ENCY_CONFIG" BACKEND cuda13; : >"$TMP/sudo"; step_packages 2>/dev/null; case "$(cat "$TMP/sudo")" in *vulkan*) echo "Vulkan packages for CUDA"; return 1 ;; esac; }
 
-# pi_json FILE EXPR: a value from a JSON file (python3 expression over d)
-pi_json() { python3 -c 'import json,sys; d = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$1" "$2"; }
 
 t_pi_models_lists_only_chosen_assistants() { setup_cfg; local a="$HOME/.pi/agent" p; p=$(models_dir)/profiles
   mkdir -p "$a" "$p"; cp "$ENCY_REPO/pi-agent/models.json" "$ENCY_REPO/pi-agent/settings.json" "$a/"
@@ -146,4 +144,20 @@ t_answers_summary_and_wizard_screens() { laptop; ENCY_YES=1; ENCY_CONFIG="$TMP/a
   has "$out" "Model runs on: NVIDIA Test GPU (CUDA 13, 4.0 GB for the model)"; has "$out" "Normal: Qwen3.5-4B UD-Q4_K_XL"; has "$out" "Voice: no"; has "$out" "Search indexes now: no"
   case "$(os_family)" in debian) has "$out" "to install with sudo: build-essential cmake" ;; arch) has "$out" "to install with sudo: cmake" ;; esac
   case "$out" in *Abliterated*) echo "unticked assistant in the summary"; return 1 ;; esac
-  kv_set "$ENCY_CONFIG" VOICE yes; kv_set "$ENCY_CONFIG" VOICE_PRESETS "robot hal"; has "$(answers_summary)" "voices: robot hal (default robot)"; }
+  kv_set "$ENCY_CONFIG" VOICE yes; kv_set "$ENCY_CONFIG" VOICE_PRESETS "robot hal"; has "$(answers_summary)" "default voice robot"; }
+t_pi_models_writes_compaction_budgets_per_window() { setup_cfg; local a="$HOME/.pi/agent" p; p=$(models_dir)/profiles
+  mkdir -p "$a" "$p"; cp "$ENCY_REPO/pi-agent/models.json" "$a/"; printf '{"theme": "dark", "defaultProvider": "local"}\n' >"$a/settings.json"
+  printf 'ctx-size 8192\n' >"$p/core.conf"; printf 'ctx-size 24576\n' >"$p/fast.conf"; printf 'ctx-size 32768\n' >"$p/abl.conf"; printf 'ctx-size 40960\n' >"$p/uabl.conf"
+  pi_models
+  local o='d["compaction"]["modelOverrides"]'
+  eq "$(pi_json "$a/settings.json" "' '.join('%s:%d:%d' % (k, v['reserveTokens'], v['keepRecentTokens']) for k, v in sorted($o.items()))")" \
+     "local/qwen3.5-4b:2730:1024 local/qwen3.5-4b-abl:10240:6144 local/qwen3.5-4b-fast:8192:3072 local/qwen3.5-4b-uabl:10240:9216"
+  eq "$(pi_json "$a/settings.json" 'd["theme"]')" dark                                    # the user's own settings stay
+  # what compaction keeps leaves the prompt, a summary and room for turns under the threshold
+  pi_json "$a/settings.json" "all(v['keepRecentTokens'] + $PI_PROMPT_TOKENS + 1500 < c - v['reserveTokens'] for c, v in zip([32768, 24576, 40960], [$o['local/qwen3.5-4b-abl'], $o['local/qwen3.5-4b-fast'], $o['local/qwen3.5-4b-uabl']]))" | grep -qx True
+  rm "$p/core.conf"; pi_models; eq "$(pi_json "$a/settings.json" "'local/qwen3.5-4b' in $o")" False; }
+t_pi_models_shows_each_models_name() { setup_cfg; local a="$HOME/.pi/agent" p; p=$(models_dir)/profiles
+  mkdir -p "$a" "$p" "$HOME/.config/cos"; cp "$ENCY_REPO/pi-agent/models.json" "$ENCY_REPO/pi-agent/settings.json" "$a/"
+  printf 'ctx-size 24576\n' >"$p/core.conf"; printf 'ctx-size 24576\n' >"$p/uabl.conf"
+  printf '{"names": {"qwen3.5-4b-uabl": "Mother"}}\n' >"$HOME/.config/cos/agent.json"; pi_models
+  eq "$(pi_json "$a/models.json" '" | ".join(m["name"] for m in d["providers"]["local"]["models"])')" "R2D2 (Normal) | Mother (Ultra-abliterated)"; }

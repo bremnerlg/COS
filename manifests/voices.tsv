@@ -1,5 +1,5 @@
 # name	espeak_voice	speed	pitch	sox_fx	description
-# espeak_voice: language+variant (espeak-ng --voices=variant lists variants); sox_fx "-" = none; ency-voice presets --check renders each.
+# espeak_voice: language+variant (espeak-ng --voices=variant lists variants); sox_fx "-" = none; cos-voice presets --check renders each.
 # Variants and effects were picked so that whisper (a stand-in for a listener) still understands them; "vol" leaves headroom against clipping.
 robot	en+robosoft8	165	40	-	classic speech synthesizer (default)
 klatt	en+klatt4	165	45	-	1980s formant synthesizer, DECtalk style

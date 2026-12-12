@@ -8,7 +8,7 @@ MAX = 4400                                                   # Pi's tools cut at
 
 def cite(p):
     s = conf.SOURCES[p["src"]]
-    if s["kind"] == "wp": return f"Wikipedia: {p['t']}" + (f", {p['h']}" if p["h"] and p["h"] != "(lead)" else "")
+    if s["kind"] == "wp": return f"{s['label']}: {p['t']}" + (f", {p['h']}" if p["h"] and p["h"] != "(lead)" else "")
     if s["kind"] == "bk": return f"{p['t']}" + (f", {p['h']}" if p["h"] else "")
     who = f"answer by votes {p.get('as', 0)}{', accepted' if p.get('aa') else ''}{', ' + p['ad'] if p.get('ad') else ''}" if p.get("g") else "question"
     return f"{s['label']} {p['p'].split('/')[-1]}: {p['t']} ({who})"

@@ -33,7 +33,7 @@ t_step_kiwix() { setup_cfg; ENCY_DRY_RUN=1; kiwix_latest() { echo "${2}_2026-10.
 t_kiwix_sha_reads_the_published_checksum() {
   stub curl 'case "$*" in *.sha256*) echo "$(printf %064d 7)  x.zim";; esac'; eq "$(kiwix_sha https://h/x.zim)" "$(printf %064d 7)"
   stub curl 'echo "<html>not found</html>"'; eq "$(kiwix_sha https://h/x.zim)" ""; }
-t_step_lookup_and_verify() { setup_cfg; ENCY_DRY_RUN=1; lookup_libs_ok() { :; }; out=$(step_lookup 2>&1); has "$out" "make -C"; has "$out" "index build deferred"
+t_step_lookup_and_verify() { setup_cfg; ENCY_DRY_RUN=1; lookup_libs_ok() { :; }; out=$(step_lookup 2>&1); has "$out" "make -C"; has "$out" "run 'cos-index' later"
   kv_set "$ENCY_CONFIG" LOOKUP_BUILD yes; has "$(step_lookup 2>&1)" lookup-build; has "$(step_verify 2>&1)" "qwen-server start"; }
 t_step_lookup_build_failure_is_fatal() { setup_cfg; local d="$HOME/.local/share/cartridges/lookup"; lookup_libs_ok() { :; }
   mkdir -p "$d/src" "$d/bin"; printf 'all:\n\t@false\n' >"$d/src/Makefile"; fails step_lookup
@@ -80,3 +80,42 @@ t_newest_zim_and_ticked() { local z="$TMP/z"; mkdir -p "$z/sub"
   eq "$(newest_zim "$z" wikipedia_en_all 2)" "$z/wikipedia_en_all_nopic_2026-06.zim"
   eq "$(newest_zim "$z" stackoverflow.com_)" ""; eq "$(newest_zim "$TMP/none" x)" ""
   ticked "dictation speak" speak; fails ticked "dictation speak" spea; fails ticked "" x; }
+t_install_pi_agent_keeps_user_settings_and_rules() { setup_cfg; local a="$HOME/.pi/agent"; mkdir -p "$a"
+  printf '{"defaultModel": "qwen3.5-4b-uabl", "theme": "dark"}\n' >"$a/settings.json"
+  { sed -n '1,4p' "$ENCY_REPO/pi-agent/AGENTS.md"; printf '\n# Personality\nAddress the user as Sir.\n\n'; sed -n '5,$p' "$ENCY_REPO/pi-agent/AGENTS.md"; } >"$a/AGENTS.md"
+  install_pi_agent 2>/dev/null
+  eq "$(pi_json "$a/settings.json" 'd["defaultModel"]')" qwen3.5-4b-uabl; eq "$(pi_json "$a/settings.json" 'd["theme"]')" dark
+  eq "$(pi_json "$a/settings.json" 'd["defaultThinkingLevel"]')" medium                  # the repo fills what is missing
+  ls "$a"/AGENTS.md.bak-* >/dev/null                                                       # the unmarked file was backed up
+  eq "$(sed -n '1p' "$a/AGENTS.md")" "<!-- cos:begin -->"
+  eq "$(sed -n '/<!-- cos:end -->/,$p' "$a/AGENTS.md" | grep -c 'Address the user as Sir')" 1
+  eq "$(sed -n '/cos:begin/,/cos:end/p' "$a/AGENTS.md" | grep -c 'Sir')" 0
+  # a second install keeps the user's text exactly, and this machine's library map
+  sed -i 's/^- lookup (checked answer.*/- lookup MAP OF THIS MACHINE/' "$a/AGENTS.md"; printf 'One more rule.\n' >>"$a/AGENTS.md"
+  install_pi_agent 2>/dev/null
+  has "$(cat "$a/AGENTS.md")" "MAP OF THIS MACHINE"; eq "$(tail -1 "$a/AGENTS.md")" "One more rule."
+  eq "$(grep -c 'Address the user as Sir' "$a/AGENTS.md")" 1; eq "$(ls "$a"/AGENTS.md.bak-* | wc -l)" 1
+  ENCY_DRY_RUN=1; has "$(install_pi_agent 2>&1)" "keep your settings"; }
+t_install_pi_agent_ignores_lines_of_older_repo_versions() { setup_cfg; local a="$HOME/.pi/agent" first; mkdir -p "$a"
+  first=$(git -C "$ENCY_REPO" log --reverse --format=%H -- pi-agent/AGENTS.md | head -1)
+  { git -C "$ENCY_REPO" show "$first:pi-agent/AGENTS.md"; printf '\nMy own rule.\n'; } >"$a/AGENTS.md"
+  install_pi_agent 2>/dev/null
+  eq "$(sed -n '/<!-- cos:end -->/,$p' "$a/AGENTS.md" | grep -v '^$' | tail -n +2)" "My own rule."; }
+t_migrate_old_names_moves_once_and_keeps_new() { setup_cfg; local h=$ENCY_HOME
+  mkdir -p "$h/.config/encyclopidia" "$h/.local/state/ency-voice" "$h/.local/bin"; echo old >"$h/.config/encyclopidia/answers.env"
+  printf 'VOICE_X="%s"\n' "$h/.local/share/ency-voice/vocab" >"$h/.config/encyclopidia/env"; : >"$h/.local/bin/ency-voice"
+  mkdir -p "$h/.local/state/cos"; echo new >"$h/.local/state/cos/state"; mkdir -p "$h/.local/state/encyclopidia"
+  migrate_old_names 2>/dev/null
+  eq "$(cat "$h/.config/cos/answers.env")" old; [ ! -e "$h/.config/encyclopidia" ]; [ -d "$h/.local/state/cos-voice" ]
+  has "$(cat "$h/.config/cos/env")" "/cos-voice/vocab"; [ ! -e "$h/.local/bin/ency-voice" ]
+  eq "$(cat "$h/.local/state/cos/state")" new; [ -d "$h/.local/state/encyclopidia" ]      # an existing new place is never overwritten
+  migrate_old_names 2>/dev/null; eq "$(cat "$h/.config/cos/answers.env")" old; }
+t_install_pi_agent_reads_the_old_markers() { setup_cfg; local a="$HOME/.pi/agent"; mkdir -p "$a"
+  printf '<!-- encyclopidia:begin -->\nold block\n<!-- encyclopidia:end -->\n\nMy rule.\n' >"$a/AGENTS.md"
+  install_pi_agent 2>/dev/null; eq "$(sed -n '1p' "$a/AGENTS.md")" "<!-- cos:begin -->"; eq "$(tail -1 "$a/AGENTS.md")" "My rule."
+  case "$(cat "$a/AGENTS.md")" in *encyclopidia*|*"old block"*) echo "old block kept"; return 1 ;; esac; ! ls "$a"/AGENTS.md.bak-* >/dev/null 2>&1; }
+t_step_books_indexes_the_data_folder() { setup_cfg; local b="$HOME/.local/bin"; mkdir -p "$b" "$TMP/data"
+  printf '#!/usr/bin/env bash\necho "$LOOKUP_BOOKS" >"%s"\n' "$TMP/seen" >"$b/books-index"; chmod +x "$b/books-index"
+  step_books 2>/dev/null; eq "$(cat "$TMP/seen")" "$TMP/data"
+  ENCY_DRY_RUN=1; has "$(step_books 2>&1)" "books-index"; ENCY_DRY_RUN=0
+  kv_set "$ENCY_CONFIG" DATA_DIR "$TMP/nothing"; has "$(step_books 2>&1)" "no books folder"; }

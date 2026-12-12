@@ -5,7 +5,7 @@ HOME = os.path.expanduser("~")
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 
-def env_file(path=f"{HOME}/.config/encyclopidia/env"):
+def env_file(path=f"{HOME}/.config/cos/env"):
     """KEY="value" lines of the installer's env file, so a plain shell gets the installed folders and device too."""
     found = {}
     try:

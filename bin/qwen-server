@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Local model server: llama-server on :9931 running one profile from ~/.local/share/llm-models/profiles, on the
-# llama.cpp build and device the installer chose (LLAMA_DIR, LLAMA_DEVICE in ~/.config/encyclopidia/env).
+# llama.cpp build and device the installer chose (LLAMA_DIR, LLAMA_DEVICE in ~/.config/cos/env).
 # (Direct llama-server instead of the router: the router keeps generating after a client disconnects,
 #  which blocked the GPU for minutes after every Esc/timeout; llama-server stops within ~1 s.)
 #
@@ -13,7 +13,7 @@
 #   # require-free-vram-mib N      # require-free-ram-mib N
 set -euo pipefail
 
-[ -f "$HOME/.config/encyclopidia/env" ] && . "$HOME/.config/encyclopidia/env"
+[ -f "$HOME/.config/cos/env" ] && . "$HOME/.config/cos/env"
 LLAMA_DIR="${LLAMA_DIR:-$HOME/.local/opt/llama.cpp-b12580/cuda/llama-b12580}"
 PROFILES="$HOME/.local/share/llm-models/profiles"
 PORT="${QWEN_PORT:-9931}"

@@ -18,7 +18,7 @@
       "models": [
         {
           "id": "qwen3.5-4b",
-          "name": "Normal",
+          "name": "R2D2 (Normal)",
           "reasoning": true,
           "thinkingLevelMap": {
             "off": "off",
@@ -42,7 +42,7 @@
         },
         {
           "id": "qwen3.5-4b-fast",
-          "name": "Normal (fast: 2× code/maths)",
+          "name": "WALL-E (Normal, fast: 2× code/maths)",
           "reasoning": true,
           "thinkingLevelMap": {
             "off": "off",
@@ -66,7 +66,7 @@
         },
         {
           "id": "qwen3.5-4b-abl",
-          "name": "Abliterated",
+          "name": "COS (Abliterated)",
           "reasoning": true,
           "thinkingLevelMap": {
             "off": "off",
@@ -90,7 +90,7 @@
         },
         {
           "id": "qwen3.5-4b-uabl",
-          "name": "Ultra-abliterated",
+          "name": "Skynet (Ultra-abliterated)",
           "reasoning": true,
           "thinkingLevelMap": {
             "off": "off",

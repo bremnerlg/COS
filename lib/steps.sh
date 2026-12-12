@@ -2,11 +2,13 @@
 # steps: each step_X is idempotent; install_all runs them in order and records progress in $ENCY_STATE.
 # Layout matches the original machine, so every script works unchanged:
 #   ~/.local/share/cartridges  ~/.pi/agent  ~/.local/bin  ~/.local/share/llm-models  ~/.local/opt/llama.cpp-TAG
-#   voice (optional): ~/.local/opt/whisper.cpp-TAG  ~/.local/share/llm-models/whisper  ~/.local/share/ency-voice
+#   voice (optional): ~/.local/opt/whisper.cpp-TAG  ~/.local/share/llm-models/whisper  ~/.local/share/cos-voice
 ENCY_HOME=${ENCY_HOME:-$HOME}
-ENCY_STATE=${ENCY_STATE:-$ENCY_HOME/.local/state/encyclopidia/state}
-ENCY_ENV=${ENCY_ENV:-$ENCY_HOME/.config/encyclopidia/env}
-STEPS="packages files llama models node_pi python kiwix lookup voice verify"
+ENCY_STATE=${ENCY_STATE:-$ENCY_HOME/.local/state/cos/state}
+ENCY_ENV=${ENCY_ENV:-$ENCY_HOME/.config/cos/env}
+# tokens of the fixed prompt Pi sends before any message (tool schemas, rules, AGENTS.md): compaction budgets leave room for it
+PI_PROMPT_TOKENS=8000
+STEPS="packages files llama models node_pi python books kiwix lookup voice verify"
 
 models_dir() { echo "$ENCY_HOME/.local/share/llm-models"; }
 llama_dir()  { echo "$ENCY_HOME/.local/opt/llama.cpp-$LLAMA_TAG/$1/llama-$LLAMA_TAG"; }
@@ -51,6 +53,7 @@ step_stamp() {
     models) echo "done:$(cfg VRAM_MIB):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl)" ;;
     voice) echo "done:$(cfg VOICE):$(cfg VOICE_DICTATION):$(cfg VOICE_SPEAK):$(cfg VOICE_PRESETS):$(cfg VOICE_PRESET):$(cfg VOICE_DOMAINS):$(cfg VOICE_MODEL):$(cfg VOICE_STT):$(tree_sum \
       "$ENCY_REPO"/manifests/voice*.tsv "$ENCY_REPO/manifests/voice-vocab")" ;;
+    books) echo "done:$(cfg DATA_DIR)" ;;
     lookup) echo "done:$(cfg LOOKUP_BUILD):$(lookup_tools_ok && echo built || echo missing):$(tree_sum "$ENCY_REPO/cartridges/lookup/src")" ;;
     files) echo "done:$(cfg VOICE):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl):$(tree_sum "$ENCY_REPO/cartridges" "$ENCY_REPO/pi-agent" "$ENCY_REPO/bin")" ;;
     *) echo done ;;
@@ -76,7 +79,7 @@ system_packages() {
 step_packages() {
   pkg_cmd "$(os_family)" >/dev/null || { warn "unknown distro: install the packages listed in manifests/packages.tsv yourself"; return 0; }
   # shellcheck disable=SC2046
-  pkg_ensure "EncycloPIdia" $(system_packages)
+  pkg_ensure "COS" $(system_packages)
 }
 
 # gpu_packages FAMILY VENDOR: the Vulkan loader and driver for that GPU (manifests/gpu-packages.tsv); the NVIDIA
@@ -93,16 +96,111 @@ copy_tree() {
 
 step_files() {
   copy_tree "$ENCY_REPO/cartridges" "$ENCY_HOME/.local/share/cartridges"
-  copy_tree "$ENCY_REPO/pi-agent" "$ENCY_HOME/.pi/agent"          # auth.json and sessions/ are never in the repo
+  install_pi_agent                                                # auth.json and sessions/ are never in the repo
   copy_tree "$ENCY_REPO/bin" "$ENCY_HOME/.local/bin"
   [ "$(cfg VOICE)" = yes ] || remove_voice_files
   pi_models
   write_env
 }
 
-# remove_voice_files: voice off means Pi has no voice extension (no voice keys) and there is no ency-voice
+# seed_voice_settings: the voice extension's first settings (~/.config/cos/voice.json): replies spoken when
+# chosen, in the default voice. Only when there are none: later choices are made in Pi (/voice) and kept.
+seed_voice_settings() {
+  local f="$ENCY_HOME/.config/cos/voice.json"
+  [ -e "$f" ] && return 0
+  [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] first voice settings in $f"; return 0; }
+  mkdir -p "$(dirname "$f")"
+  printf '{\n  "speak": %s,\n  "preset": "%s"\n}\n' "$([ "$(voice_feature speak)" = yes ] && echo true || echo false)" "$(voice_default_preset)" >"$f"
+}
+
+# migrate_old_names: the project was called EncycloPIdia; move what an install under that name left behind to the
+# new places, once (nothing is overwritten), and drop the old voice command
+migrate_old_names() {
+  local old new pair
+  for pair in ".config/encyclopidia:.config/cos" ".local/state/encyclopidia:.local/state/cos" ".cache/encyclopidia:.cache/cos" \
+              ".local/state/ency-voice:.local/state/cos-voice" ".local/share/ency-voice:.local/share/cos-voice"; do
+    old="$ENCY_HOME/${pair%%:*}"; new="$ENCY_HOME/${pair#*:}"
+    if [ -d "$old" ] && [ ! -e "$new" ]; then run mkdir -p "$(dirname "$new")" && run mv "$old" "$new" && log "moved $old to $new"; fi
+  done
+  if [ -f "$ENCY_HOME/.config/cos/env" ]; then run sed -i 's|/ency-voice|/cos-voice|g' "$ENCY_HOME/.config/cos/env"; fi
+  if [ -e "$ENCY_HOME/.local/bin/ency-voice" ]; then run rm -f "$ENCY_HOME/.local/bin/ency-voice"; fi
+  return 0
+}
+
+# install_pi_agent: copy pi-agent/ into ~/.pi/agent without losing what is the user's there. settings.json keeps the
+# user's values (the repo's fill only missing keys). AGENTS.md is the repo's text between the cos:begin and
+# cos:end markers, and the user's own text outside them, which is never replaced; this machine's generated
+# library map is kept. A file without the markers is backed up, and its lines that no version of the repo's copy
+# has (git history) are kept below the block.
+install_pi_agent() {
+  local dir="$ENCY_HOME/.pi/agent" save="$ENCY_HOME/.cache/cos/pi-agent-user" f
+  if [ "$ENCY_DRY_RUN" = 1 ]; then copy_tree "$ENCY_REPO/pi-agent" "$dir"; log "[dry-run] keep your settings and AGENTS.md rules"; return 0; fi
+  rm -rf "$save"; mkdir -p "$save"
+  for f in settings.json AGENTS.md; do [ ! -e "$dir/$f" ] || cp -L "$dir/$f" "$save/$f"; done   # -L: a linked file is read, not written
+  copy_tree "$ENCY_REPO/pi-agent" "$dir" || return 1
+  have python3 || { warn "python3 is missing, so ~/.pi/agent/settings.json and AGENTS.md were replaced by COS's"; return 0; }
+  python3 - "$ENCY_REPO/pi-agent" "$dir" "$save" <<'PY'
+import difflib, json, os, subprocess, sys, time
+repo, dest, save = sys.argv[1:]
+BEGIN, END = "<!-- cos:begin -->", "<!-- cos:end -->"
+LMB, LME = "<!-- library-map: generated by bin/library-map, do not edit -->", "<!-- /library-map -->"
+
+def merge(base, mine):
+    out = dict(base)
+    for k, v in mine.items():
+        out[k] = merge(base[k], v) if isinstance(v, dict) and isinstance(base.get(k), dict) else v
+    return out
+
+old = os.path.join(save, "settings.json")
+if os.path.exists(old):
+    try:
+        mine = json.load(open(old))
+    except ValueError:
+        mine = None
+    if isinstance(mine, dict):
+        new = os.path.join(dest, "settings.json")
+        json.dump(merge(json.load(open(new)), mine), open(new, "w"), indent=2); open(new, "a").write("\n")
+
+def lmap(t):
+    return t[t.index(LMB):t.index(LME) + len(LME)] if LMB in t and LME in t else ""
+
+def without_map(t):
+    m = lmap(t)
+    return t.replace(m, "") if m else t
+
+text = open(os.path.join(repo, "AGENTS.md")).read().strip("\n")
+prev = open(os.path.join(save, "AGENTS.md")).read() if os.path.exists(os.path.join(save, "AGENTS.md")) else ""
+prev = prev.replace("<!-- encyclopidia:begin -->", BEGIN).replace("<!-- encyclopidia:end -->", END)   # the earlier name
+if lmap(prev) and lmap(text):
+    text = text.replace(lmap(text), lmap(prev))
+before = after = ""
+if BEGIN in prev and END in prev:
+    before, after = prev[:prev.index(BEGIN)], prev[prev.index(END) + len(END):].strip("\n")
+elif prev.strip():
+    backup = os.path.join(dest, "AGENTS.md.bak-" + time.strftime("%Y%m%d-%H%M%S"))
+    open(backup, "w").write(prev)
+    known = set(text.split("\n"))                 # lines of any version of the repo's file are not the user's
+    try:
+        log = subprocess.run(["git", "-C", repo, "log", "--format=%H", "--", "AGENTS.md"], capture_output=True, text=True).stdout.split()
+        for h in log:
+            known.update(subprocess.run(["git", "-C", repo, "show", f"{h}:./AGENTS.md"], capture_output=True, text=True).stdout.split("\n"))
+    except OSError:
+        pass
+    r, o = without_map(text).split("\n"), without_map(prev).split("\n")
+    ops = difflib.SequenceMatcher(a=r, b=o, autojunk=False).get_opcodes()
+    mine = lambda lines: [l for l in lines if not l.strip() or l not in known]
+    kept = ["\n".join(mine(o[j1:j2])).strip("\n") for tag, _, _, j1, j2 in ops if tag in ("insert", "replace")]
+    after = "\n\n".join(k for k in kept if k.strip())
+    if after:
+        print(f"your own lines in AGENTS.md now sit below the COS block (old file: {backup})", file=sys.stderr)
+out = before + BEGIN + "\n" + text + "\n" + END + "\n" + ("\n" + after + "\n" if after else "")
+open(os.path.join(dest, "AGENTS.md"), "w").write(out)
+PY
+}
+
+# remove_voice_files: voice off means Pi has no voice extension (no voice keys) and there is no cos-voice
 remove_voice_files() {
-  local ext="$ENCY_HOME/.pi/agent/extensions/voice" bin="$ENCY_HOME/.local/bin/ency-voice"
+  local ext="$ENCY_HOME/.pi/agent/extensions/voice" bin="$ENCY_HOME/.local/bin/cos-voice"
   if [ -e "$ext" ] || [ -e "$bin" ]; then run rm -rf "$ext" "$bin" || return 1; log "voice is off: no voice extension in Pi"; fi
   return 0
 }
@@ -111,15 +209,15 @@ write_env() {
   [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] write $ENCY_ENV"; return 0; }
   mkdir -p "$(dirname "$ENCY_ENV")"
   {
-    printf '# written by EncycloPIdia install.sh\n'
+    printf '# written by COS install.sh\n'
     printf 'LLAMA_DIR="%s"\nLLAMA_DEVICE="%s"\nLOOKUP_BOOKS="%s"\nexport LLAMA_DIR LLAMA_DEVICE LOOKUP_BOOKS\n' \
       "$(llama_dir "$(llama_backend)")" "$(kv_get "$ENCY_STATE" llama_device)" "$(cfg DATA_DIR)"
     if [ "$(cfg VOICE)" = yes ]; then
       local stt; stt=$(cfg VOICE_STT); [ "$(voice_feature dictation)" = yes ] || stt=none
-      printf 'VOICE_STT="%s"\nVOICE_WHISPER_DIR="%s"\nVOICE_MODEL="%s"\nVOICE_VAD="%s"\nVOICE_PRESET="%s"\nVOICE_DEFAULT="%s"\nVOICE_DOMAINS="%s"\n' \
+      printf 'VOICE_STT="%s"\nVOICE_WHISPER_DIR="%s"\nVOICE_MODEL="%s"\nVOICE_VAD="%s"\nVOICE_PRESET="%s"\nVOICE_DOMAINS="%s"\n' \
         "${stt:-auto}" "$(whisper_dir)" "$(voice_model_path)" "$(models_dir)/whisper/$(voice_model_field vad 2)" \
-        "$(voice_default_preset)" "$([ "$(voice_feature speak)" = yes ] && echo on || echo off)" "$(voice_domains)"
-      printf 'export VOICE_STT VOICE_WHISPER_DIR VOICE_MODEL VOICE_VAD VOICE_PRESET VOICE_DEFAULT VOICE_DOMAINS\n'
+        "$(voice_default_preset)" "$(voice_domains)"
+      printf 'export VOICE_STT VOICE_WHISPER_DIR VOICE_MODEL VOICE_VAD VOICE_PRESET VOICE_DOMAINS\n'
     fi
   } >"$ENCY_ENV"
 }
@@ -186,7 +284,7 @@ llama_runnable() { LD_LIBRARY_PATH="$1" "$1/llama-server" --version >/dev/null 2
 # when there is one for this machine and it runs, else built from source
 llama_install() {
   local be=$1 dir tmp a file sha rt rtsha d
-  dir=$(llama_dir "$be"); tmp="$ENCY_HOME/.cache/encyclopidia"
+  dir=$(llama_dir "$be"); tmp="$ENCY_HOME/.cache/cos"
   if [ -x "$dir/llama-server" ] && llama_runnable "$dir"; then log "ok: llama.cpp $LLAMA_TAG ($be)"; return 0; fi
   run mkdir -p "$tmp" "$dir" || return 1
   if a=$(llama_asset "$be" "$(arch)"); then
@@ -211,7 +309,7 @@ llama_install() {
 
 # llama_build BACKEND DIR: build llama-server from source (CUDA needs nvcc; Vulkan needs the Vulkan headers and glslc)
 llama_build() {
-  local be=$1 dir=$2 src="$ENCY_HOME/.cache/encyclopidia/llama.cpp" flag=""
+  local be=$1 dir=$2 src="$ENCY_HOME/.cache/cos/llama.cpp" flag=""
   case "$be" in
     cuda*) have nvcc || { warn "building llama.cpp for CUDA needs the CUDA toolkit (nvcc)"; return 1; }; flag=-DGGML_CUDA=ON ;;
     vulkan) flag=-DGGML_VULKAN=ON ;;
@@ -278,7 +376,8 @@ step_models() {
 }
 
 # pi_models: Pi's /model picker lists only the assistants that have a model, each with its profile's context size, and
-# its default is the first of them. Leaves Pi's files alone until a profile exists.
+# its default is the first of them. Each also gets compaction budgets sized to its window (see pi_budget). Leaves Pi's
+# files alone until a profile exists.
 pi_models() {
   local md slot pairs=() ctx dir="$ENCY_HOME/.pi/agent"
   md=$(models_dir)
@@ -290,25 +389,45 @@ pi_models() {
   [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] Pi models: ${pairs[*]}"; return 0; }
   [ -f "$dir/models.json" ] || return 0
   have python3 || { warn "python3 is missing, so Pi lists every assistant, even ones without a model"; return 0; }
-  python3 - "$ENCY_REPO/pi-agent/models.json" "$dir/models.json" "$dir/settings.json" "${pairs[@]}" <<'PY'
-import json, sys
-src, out, settings, *pairs = sys.argv[1:]
+  COS_AGENT_FILE="$ENCY_HOME/.config/cos/agent.json" python3 - "$ENCY_REPO/pi-agent/models.json" "$dir/models.json" "$dir/settings.json" "$PI_PROMPT_TOKENS" "${pairs[@]}" <<'PY'
+import json, os, sys
+src, out, settings, prompt, *pairs = sys.argv[1:]
 ids = {"core": "qwen3.5-4b", "fast": "qwen3.5-4b-fast", "abl": "qwen3.5-4b-abl", "uabl": "qwen3.5-4b-uabl"}
 want = {ids[s]: int(c) for s, c in (p.split("=", 1) for p in pairs)}
 doc = json.load(open(src))
 local = doc["providers"]["local"]
 local["models"] = [m for m in local["models"] if m["id"] in want]
+try:                                              # names given with /name in Pi (~/.config/cos/agent.json)
+    names = json.load(open(os.path.expanduser(os.environ.get("COS_AGENT_FILE", "~/.config/cos/agent.json")))).get("names") or {}
+except (OSError, ValueError, AttributeError):
+    names = {}
 for m in local["models"]:
     m["contextWindow"] = want[m["id"]]
     m["maxTokens"] = min(m.get("maxTokens", 8192), want[m["id"]] // 2)
-json.dump(doc, open(out, "w"), indent=2); open(out, "a").write("\n")
+    if isinstance(names.get(m["id"]), str) and names[m["id"]].strip() and " (" in m["name"]:
+        m["name"] = names[m["id"]].strip() + m["name"][m["name"].index(" ("):]
+json.dump(doc, open(out, "w"), indent=2, ensure_ascii=False); open(out, "a").write("\n")
+
+def budget(ctx):
+    """Pi asks for at most contextWindow - input - 4096 output tokens and compacts when fewer than reserveTokens are
+    free: the reserve keeps up to 6144 tokens for an answer (thinking included) above that margin, and what a
+    compaction keeps leaves the prompt, the summary and some turns well under the threshold."""
+    reserve = max(2048, min(10240, ctx // 3))
+    keep = max(1024, int(0.45 * (ctx - reserve - int(prompt))) // 1024 * 1024)
+    return {"reserveTokens": reserve, "keepRecentTokens": keep}
+
 try:
     st = json.load(open(settings))
-    if st.get("defaultProvider") == "local" and st.get("defaultModel") not in want:
-        st["defaultModel"] = local["models"][0]["id"]
-        json.dump(st, open(settings, "w"), indent=2); open(settings, "a").write("\n")
 except FileNotFoundError:
-    pass
+    st = {}
+over = st.setdefault("compaction", {}).setdefault("modelOverrides", {})
+for k in [k for k in over if k.startswith("local/") and k[6:] not in want]:
+    del over[k]
+for i, c in want.items():
+    over[f"local/{i}"] = budget(c)
+if st.get("defaultProvider") == "local" and st.get("defaultModel") not in want:
+    st["defaultModel"] = local["models"][0]["id"]
+json.dump(st, open(settings, "w"), indent=2); open(settings, "a").write("\n")
 PY
 }
 
@@ -317,8 +436,8 @@ step_node_pi() {
   case "$(arch)" in x86_64) a=x64 ;; aarch64) a=arm64 ;; *) die "no Node build for $(arch)" ;; esac
   nd="${nd%-x64}-$a"
   if [ ! -x "$nd/bin/node" ]; then
-    fetch "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-$a.tar.xz" "$ENCY_HOME/.cache/encyclopidia/node.tar.xz"
-    run mkdir -p "$ENCY_HOME/.local/opt"; run tar -xJf "$ENCY_HOME/.cache/encyclopidia/node.tar.xz" -C "$ENCY_HOME/.local/opt"
+    fetch "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-$a.tar.xz" "$ENCY_HOME/.cache/cos/node.tar.xz"
+    run mkdir -p "$ENCY_HOME/.local/opt"; run tar -xJf "$ENCY_HOME/.cache/cos/node.tar.xz" -C "$ENCY_HOME/.local/opt"
   fi
   run mkdir -p "$ENCY_HOME/.local/bin"; run ln -sf "$nd/bin/node" "$ENCY_HOME/.local/bin/node"
   run env PATH="$nd/bin:$PATH" npm install -g --prefix "$ENCY_HOME/.local/npm-global" "$PI_PACKAGE@$PI_VERSION"
@@ -371,6 +490,16 @@ lookup_report() {
     || warn "lookup: no Wikipedia archive in $z: re-run the wizard and tick a Wikipedia download, or put a wikipedia_en_all_*.zim there"
 }
 
+# step_books: index the books in the data folder for Pi (kb_search, kb_page), every format books-index reads, offline;
+# then the library map in AGENTS.md lists them. Later runs read only new or changed books: run books-index after
+# adding books.
+step_books() {
+  local d; d=$(cfg DATA_DIR)
+  if [ -z "$d" ] || [ ! -d "$d" ]; then log "no books folder (${d:-none chosen}): run books-index after adding books"; return 0; fi
+  run env LOOKUP_BOOKS="$d" "$ENCY_HOME/.local/bin/books-index" || { warn "books-index failed; run it again later"; return 0; }
+  [ ! -x "$ENCY_HOME/.local/share/cartridges/bin/library-map" ] || run "$ENCY_HOME/.local/share/cartridges/bin/library-map" || true
+}
+
 step_lookup() {
   local c="$ENCY_HOME/.local/share/cartridges/lookup" libs
   if ! lookup_libs_ok; then
@@ -389,19 +518,20 @@ step_lookup() {
   # check the build result explicitly or a missing libzim/xapian goes unnoticed.
   run make -C "$c/src" || die "lookup tools failed to build (see the compiler output above)"
   [ "$ENCY_DRY_RUN" = 1 ] || lookup_tools_ok || die "lookup build incomplete: a tool is missing from $c/bin (run make -C $c/src)"
-  [ "$(cfg LOOKUP_BUILD)" = yes ] || { log "index build deferred: run 'LOOKUP_BOOKS=$(cfg DATA_DIR) $c/bin/lookup-build' later"; return 0; }
+  [ "$(cfg LOOKUP_BUILD)" = yes ] || { log "archive indexes not built yet: run 'cos-index' later (hours for Wikipedia)"; return 0; }
   run env LOOKUP_BOOKS="$(cfg DATA_DIR)" "$c/bin/lookup-build"
 }
 
-# step_voice: voice on = the presets and vocabulary in place (step_files installs the extension and ency-voice, and
+# step_voice: voice on = the presets and vocabulary in place (step_files installs the extension and cos-voice, and
 # step_packages espeak-ng and sox), whisper.cpp built for
 # the CPU (the GPU belongs to the model server) with its speech and VAD models, and the presets.
-# Voice off = the extension and ency-voice removed, so Pi has no voice keys; downloaded models stay for a later yes.
+# Voice off = the extension and cos-voice removed, so Pi has no voice keys; downloaded models stay for a later yes.
 step_voice() {
-  local share="$ENCY_HOME/.local/share/ency-voice" dir src id file
+  local share="$ENCY_HOME/.local/share/cos-voice" dir src id file
   write_env                                    # VOICE_* settings follow the answers
   if [ "$(cfg VOICE)" != yes ]; then log "skipping voice (VOICE != yes)"; remove_voice_files; return; fi
-  run mkdir -p "$share" || return 1              # the extension and ency-voice come with step_files
+  run mkdir -p "$share" || return 1              # the extension and cos-voice come with step_files
+  seed_voice_settings
   voice_presets_file "$share/voices.tsv" || return 1
   run rm -rf "$share/vocab" "$share/vocab.txt" || return 1
   run cp -a "$ENCY_REPO/manifests/voice-vocab" "$share/vocab" || return 1
@@ -410,7 +540,7 @@ step_voice() {
   dir=$(whisper_dir)
   if [ -x "$dir/whisper-cli" ]; then log "ok: whisper.cpp $WHISPER_TAG"
   else
-    src="$ENCY_HOME/.cache/encyclopidia/whisper.cpp-$WHISPER_TAG"
+    src="$ENCY_HOME/.cache/cos/whisper.cpp-$WHISPER_TAG"
     run mkdir -p "$(dirname "$src")" "$dir" || return 1
     [ -d "$src" ] || run git clone --depth 1 --branch "$WHISPER_TAG" https://github.com/ggml-org/whisper.cpp "$src" || return 1
     # static: one self-contained binary (a shared build would point back into the build folder)
@@ -437,8 +567,8 @@ step_verify() {
   run env HOME="$ENCY_HOME" "$ENCY_HOME/.local/bin/qwen-server" start
   run curl -fsS "http://127.0.0.1:${QWEN_PORT:-9931}/health"
   if [ "$(cfg VOICE)" = yes ]; then
-    run env HOME="$ENCY_HOME" "$ENCY_HOME/.local/bin/ency-voice" selftest \
-      || warn "voice selftest failed: check espeak-ng and sox, then run ency-voice selftest"
+    run env HOME="$ENCY_HOME" "$ENCY_HOME/.local/bin/cos-voice" selftest \
+      || warn "voice selftest failed: check espeak-ng and sox, then run cos-voice selftest"
   fi
 }
 
@@ -452,5 +582,5 @@ install_all() {
     log "== $_ency_step"; "step_$_ency_step" || die "step $_ency_step failed (re-run install.sh to resume)"; mark_done "$_ency_step"
   done
   lookup_report
-  log "EncycloPIdia is installed. Start it with: pi-local"
+  log "COS is installed. Start it with: pi-local"
 }

@@ -5,14 +5,16 @@ alias qwen3.5-4b
 no-mmproj
 n-gpu-layers 999
 ctx-size 24576
+# the MTP draft head leaves no room for more than 24K: at 32K with a q4_0 cache the model spills out of VRAM
+# (6 tok/s on the RTX 3050 4 GB, Vulkan)
 flash-attn on
 cache-type-k q8_0
 cache-type-v q8_0
 parallel 1
 jinja
 chat-template-kwargs {"preserve_thinking":true}
-ctx-checkpoints 32
-checkpoint-min-step 0
+ctx-checkpoints 8
+checkpoint-min-step 512
 temp 0.6
 top-p 0.95
 top-k 20
@@ -25,5 +27,7 @@ cache-type-k-draft q8_0
 cache-type-v-draft q8_0
 # guard against runaway thinking; cartridges send lower per-request budgets
 reasoning-budget 8192
-cache-ram 2048
+cache-ram 3072
+# every size above is set, so llama.cpp's automatic fitting would only print a misleading warning
+fit off
 sleep-idle-seconds 1800

@@ -7,7 +7,7 @@
 
 Re-run after `books-index && kb build` so the map lists the current books.
 """
-import os, re, subprocess, sys
+import glob, os, re, subprocess, sys
 
 HOME = os.path.expanduser("~")
 C = os.path.join(HOME, ".local/share/cartridges")
@@ -71,10 +71,7 @@ def build():
         for t in tags or ["_"]:
             (by_mod.setdefault(t, []) if t != "_" else other).append(short(title))
     src = []
-    for line in open(os.path.join(C, "lookup/sources.tsv")):
-        if line.startswith("#") or not line.strip():
-            continue
-        key, _kind, _f, lang, label = line.rstrip("\n").split("\t")[:5]
+    for key, lang, label in installed_sources():
         src.append(f"{key} = {label}" + (f" ({lang})" if lang not in ("en", "multi") else ""))
     out = [BEGIN, "# Library map (what you can look up; every source is always searchable)",
            "- lookup (checked answer with quotes): " + ", ".join(src) + ".",
@@ -97,6 +94,30 @@ def build():
     counts = [f"{n} ({len(groups[n])})" for n in [n for _, n in TOPICS] + ["Misc"] if groups.get(n)]
     out += join_titles("- Also: ", counts, max_lines=3)
     out.append(END)
+    return out
+
+
+def books_dir():
+    """the data folder (LOOKUP_BOOKS in ~/.config/cos/env)"""
+    if os.environ.get("LOOKUP_BOOKS"): return os.environ["LOOKUP_BOOKS"]
+    try:
+        for line in open(os.path.join(HOME, ".config/cos/env")):
+            m = re.match(r'^LOOKUP_BOOKS="?([^"]*)"?$', line.strip())
+            if m: return m[1]
+    except OSError:
+        pass
+    return os.path.join(HOME, "Documents/notes/Books")
+
+
+def installed_sources():
+    """(key, language, label) of the lookup sources this machine has: an archive in the kiwix folder or a built index,
+    and the books"""
+    books, out = books_dir(), []
+    for line in open(os.path.join(C, "lookup/sources.tsv")):
+        if line.startswith("#") or not line.strip(): continue
+        key, kind, prefix, lang, label = line.rstrip("\n").split("\t")[:5]
+        if kind == "bk" or glob.glob(os.path.join(books, "kiwix", glob.escape(prefix) + "*.zim")) or os.path.isdir(os.path.join(books, "index", key)):
+            out.append((key, lang, label))
     return out
 
 

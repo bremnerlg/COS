@@ -39,9 +39,10 @@ The detected topic's PROMPT.md is injected as a hidden message (CART_DOCTRINE=0 
 Model-written code always runs inside a bubblewrap sandbox: no network, home folder hidden, time/memory limits.
 
 ## Your books
-All books live in ~/Documents/notes/Books. After adding books:
-    books-index && kb build && library-map   # extract text, re-index (~15 s plus extraction), refresh the
-                                             # library map in ~/.pi/agent/AGENTS.md
+Books live under the data folder chosen in the installer (LOOKUP_BOOKS in ~/.config/cos/env), in any subfolder and
+any format docs/INSTALL.md lists (PDF, EPUB, HTML, XML, DOCX, ODT, RTF, text, DjVu, calibre formats). After adding books:
+    books-index && library-map   # extract new or changed books and re-index them for kb, then refresh the
+                                 # library map in ~/.pi/agent/AGENTS.md
 
 ## Where things are
 - Cartridges: ~/.local/share/cartridges/<id>/ (cartridge.json = triggers/tools/settings, PROMPT.md = procedure,

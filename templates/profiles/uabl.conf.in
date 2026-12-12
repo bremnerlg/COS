@@ -1,18 +1,24 @@
-# uabl: ultra-abliterated Qwen3.5-4B (Heretic multi-direction, coder3101/Qwen3.5-4B-heretic; card: KL 0.0406, refusals 4/100 vs 94/100)
-# converted locally (llama.cpp b12580 convert_hf_to_gguf.py, bf16 -> Q4_K_M), light-tested only; less accurate than abl/core
-model @MODELS@/ultra-abl/Qwen3.5-4B-heretic-coder3101-Q4_K_M.gguf
+# uabl: @LABEL@ (tuned 4 GB profile for any ultra-abliterated Qwen3.5-4B 4-bit GGUF)
+# heretic abliteration with several refusal directions: fewer refusals, a little less accurate than abl/core
+model @MODEL@
 alias qwen3.5-4b
 no-mmproj
 n-gpu-layers 999
-ctx-size 24576
+ctx-size 49152
+# 48K context, measured on the RTX 3050 4 GB (Vulkan, lookup's reranker loaded): 397 MiB VRAM free,
+# prompt 1206 / generation 36.2 tok/s at 16K filled, 8/8 facts recalled across a full window (cartridges/bench/ctx-*.json).
+# Qwen3.5-4B keeps a KV cache in 8 of its 32 layers: q4_0 costs +0.2% perplexity against q8_0 and halves its size;
+# a 256-token batch halves the 248K-vocabulary logits buffer. Together they leave room for 48K.
+# require-free-vram-mib 3231
+ubatch-size 256
 flash-attn on
-cache-type-k q8_0
-cache-type-v q8_0
+cache-type-k q4_0
+cache-type-v q4_0
 parallel 1
 jinja
 chat-template-kwargs {"preserve_thinking":true}
-ctx-checkpoints 32
-checkpoint-min-step 0
+ctx-checkpoints 8
+checkpoint-min-step 512
 temp 0.6
 top-p 0.95
 top-k 20
@@ -22,5 +28,7 @@ presence-penalty 0
 spec-type ngram-mod
 # guard against runaway thinking; cartridges send lower per-request budgets
 reasoning-budget 8192
-cache-ram 2048
+cache-ram 3072
+# every size above is set, so llama.cpp's automatic fitting would only print a misleading warning
+fit off
 sleep-idle-seconds 1800

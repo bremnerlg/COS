@@ -1,8 +1,83 @@
-# key	dir_url	prefix	label	default
-wp	https://download.kiwix.org/zim/wikipedia/	wikipedia_en_all_maxi	Wikipedia (English, full with images, ~110 GB)	off
-wpn	https://download.kiwix.org/zim/wikipedia/	wikipedia_en_all_nopic	Wikipedia (English, no images, ~50 GB)	on
-wpm	https://download.kiwix.org/zim/wikipedia/	wikipedia_en_all_mini	Wikipedia (English, intros only, ~12 GB)	off
-so	https://download.kiwix.org/zim/stack_exchange/	stackoverflow.com_en_all	Stack Overflow (~75 GB)	off
-ee	https://download.kiwix.org/zim/stack_exchange/	electronics.stackexchange.com_en_all	Electronics Stack Exchange (~4 GB)	on
-de	https://download.kiwix.org/zim/stack_exchange/	german.stackexchange.com_mul_all	German Stack Exchange	off
-es	https://download.kiwix.org/zim/stack_exchange/	spanish.stackexchange.com_mul_all	Spanish Stack Exchange	off
+# key	dir_url	prefix	label	default   (Kiwix archives the wizard offers; the latest dump of each prefix is downloaded; key = the lookup source in cartridges/lookup/sources.tsv)
+wp	https://download.kiwix.org/zim/wikipedia/	wikipedia_en_all_maxi	Wikipedia (English, full with images), ~120 GB	off
+wpn	https://download.kiwix.org/zim/wikipedia/	wikipedia_en_all_nopic	Wikipedia (English, full, no images), ~50 GB	on
+wpm	https://download.kiwix.org/zim/wikipedia/	wikipedia_en_all_mini	Wikipedia (English, introductions only), ~13 GB	off
+wmed	https://download.kiwix.org/zim/wikipedia/	wikipedia_en_medicine_nopic	Wikipedia: medicine (WikiMed), ~1 GB	off
+wphy	https://download.kiwix.org/zim/wikipedia/	wikipedia_en_physics_nopic	Wikipedia: physics, ~310 MB	off
+wchem	https://download.kiwix.org/zim/wikipedia/	wikipedia_en_chemistry_nopic	Wikipedia: chemistry, ~130 MB	off
+wmath	https://download.kiwix.org/zim/wikipedia/	wikipedia_en_mathematics_nopic	Wikipedia: mathematics, ~350 MB	off
+wcomp	https://download.kiwix.org/zim/wikipedia/	wikipedia_en_computer_nopic	Wikipedia: computing, ~490 MB	off
+whist	https://download.kiwix.org/zim/wikipedia/	wikipedia_en_history_nopic	Wikipedia: history, ~740 MB	off
+wgeo	https://download.kiwix.org/zim/wikipedia/	wikipedia_en_geography_nopic	Wikipedia: geography, ~590 MB	off
+wikt	https://download.kiwix.org/zim/wiktionary/	wiktionary_en_all_nopic	Wiktionary (English dictionary), ~14 GB	off
+wb	https://download.kiwix.org/zim/wikibooks/	wikibooks_en_all_nopic	Wikibooks (open textbooks), ~3.3 GB	off
+wu	https://download.kiwix.org/zim/wikiversity/	wikiversity_en_all_nopic	Wikiversity (courses), ~1.5 GB	off
+ws	https://download.kiwix.org/zim/wikisource/	wikisource_en_all_nopic	Wikisource (source texts), ~3.6 GB	off
+wq	https://download.kiwix.org/zim/wikiquote/	wikiquote_en_all_nopic	Wikiquote, ~380 MB	off
+wv	https://download.kiwix.org/zim/wikivoyage/	wikivoyage_en_all_nopic	Wikivoyage (travel), ~260 MB	off
+so	https://download.kiwix.org/zim/stack_exchange/	stackoverflow.com_en_all	Stack Overflow, ~107 GB	off
+ee	https://download.kiwix.org/zim/stack_exchange/	electronics.stackexchange.com_en_all	Electronics SE, ~4 GB	on
+su	https://download.kiwix.org/zim/stack_exchange/	superuser.com_en_all	Super User, ~3.7 GB	off
+au	https://download.kiwix.org/zim/stack_exchange/	askubuntu.com_en_all	Ask Ubuntu, ~2.6 GB	off
+sf	https://download.kiwix.org/zim/stack_exchange/	serverfault.com_en_all	Server Fault, ~1.5 GB	off
+ux	https://download.kiwix.org/zim/stack_exchange/	unix.stackexchange.com_en_all	Unix & Linux SE, ~1.2 GB	off
+mse	https://download.kiwix.org/zim/stack_exchange/	math.stackexchange.com_en_all	Mathematics SE, ~6.9 GB	off
+mo	https://download.kiwix.org/zim/stack_exchange/	mathoverflow.net_en_all	MathOverflow, ~820 MB	off
+ph	https://download.kiwix.org/zim/stack_exchange/	physics.stackexchange.com_en_all	Physics SE, ~1.7 GB	off
+ch	https://download.kiwix.org/zim/stack_exchange/	chemistry.stackexchange.com_en_all	Chemistry SE, ~400 MB	off
+bio	https://download.kiwix.org/zim/stack_exchange/	biology.stackexchange.com_en_all	Biology SE, ~400 MB	off
+ast	https://download.kiwix.org/zim/stack_exchange/	astronomy.stackexchange.com_en_all	Astronomy SE, ~190 MB	off
+earth	https://download.kiwix.org/zim/stack_exchange/	earthscience.stackexchange.com_en_all	Earth Science SE, ~130 MB	off
+eng	https://download.kiwix.org/zim/stack_exchange/	engineering.stackexchange.com_en_all	Engineering SE, ~250 MB	off
+mech	https://download.kiwix.org/zim/stack_exchange/	mechanics.stackexchange.com_en_all	Motor Vehicle SE, ~330 MB	off
+dsp	https://download.kiwix.org/zim/stack_exchange/	dsp.stackexchange.com_en_all	Signal Processing SE, ~360 MB	off
+ard	https://download.kiwix.org/zim/stack_exchange/	arduino.stackexchange.com_en_all	Arduino SE, ~250 MB	off
+rpi	https://download.kiwix.org/zim/stack_exchange/	raspberrypi.stackexchange.com_en_all	Raspberry Pi SE, ~290 MB	off
+rob	https://download.kiwix.org/zim/stack_exchange/	robotics.stackexchange.com_en_all	Robotics SE, ~230 MB	off
+ham	https://download.kiwix.org/zim/stack_exchange/	ham.stackexchange.com_en_all	Amateur Radio SE, ~75 MB	off
+pr3d	https://download.kiwix.org/zim/stack_exchange/	3dprinting.stackexchange.com_en_all	3D Printing SE, ~115 MB	off
+ret	https://download.kiwix.org/zim/stack_exchange/	retrocomputing.stackexchange.com_en_all	Retrocomputing SE, ~120 MB	off
+rev	https://download.kiwix.org/zim/stack_exchange/	reverseengineering.stackexchange.com_en_all	Reverse Engineering SE, ~110 MB	off
+cs	https://download.kiwix.org/zim/stack_exchange/	cs.stackexchange.com_en_all	Computer Science SE, ~260 MB	off
+cst	https://download.kiwix.org/zim/stack_exchange/	cstheory.stackexchange.com_en_all	Theoretical CS SE, ~70 MB	off
+cr	https://download.kiwix.org/zim/stack_exchange/	codereview.stackexchange.com_en_all	Code Review SE, ~530 MB	off
+swe	https://download.kiwix.org/zim/stack_exchange/	softwareengineering.stackexchange.com_en_all	Software Engineering SE, ~460 MB	off
+sec	https://download.kiwix.org/zim/stack_exchange/	security.stackexchange.com_en_all	Information Security SE, ~420 MB	off
+cry	https://download.kiwix.org/zim/stack_exchange/	crypto.stackexchange.com_en_all	Cryptography SE, ~180 MB	off
+ne	https://download.kiwix.org/zim/stack_exchange/	networkengineering.stackexchange.com_en_all	Network Engineering SE, ~125 MB	off
+dba	https://download.kiwix.org/zim/stack_exchange/	dba.stackexchange.com_en_all	Database Administrators SE, ~670 MB	off
+stats	https://download.kiwix.org/zim/stack_exchange/	stats.stackexchange.com_en_all	Cross Validated (statistics), ~1.5 GB	off
+ds	https://download.kiwix.org/zim/stack_exchange/	datascience.stackexchange.com_en_all	Data Science SE, ~260 MB	off
+ai	https://download.kiwix.org/zim/stack_exchange/	ai.stackexchange.com_en_all	Artificial Intelligence SE, ~100 MB	off
+sci	https://download.kiwix.org/zim/stack_exchange/	scicomp.stackexchange.com_en_all	Computational Science SE, ~95 MB	off
+tex	https://download.kiwix.org/zim/stack_exchange/	tex.stackexchange.com_en_all	TeX - LaTeX SE, ~4.2 GB	off
+vi	https://download.kiwix.org/zim/stack_exchange/	vi.stackexchange.com_en_all	Vi and Vim SE, ~90 MB	off
+emacs	https://download.kiwix.org/zim/stack_exchange/	emacs.stackexchange.com_en_all	Emacs SE, ~150 MB	off
+gis	https://download.kiwix.org/zim/stack_exchange/	gis.stackexchange.com_en_all	GIS SE, ~2 GB	off
+diy	https://download.kiwix.org/zim/stack_exchange/	diy.stackexchange.com_en_all	Home Improvement SE, ~1.9 GB	off
+cook	https://download.kiwix.org/zim/stack_exchange/	cooking.stackexchange.com_en_all	Seasoned Advice (cooking), ~230 MB	off
+hist	https://download.kiwix.org/zim/stack_exchange/	history.stackexchange.com_en_all	History SE, ~310 MB	off
+phil	https://download.kiwix.org/zim/stack_exchange/	philosophy.stackexchange.com_en_all	Philosophy SE, ~210 MB	off
+engl	https://download.kiwix.org/zim/stack_exchange/	english.stackexchange.com_en_all	English Language & Usage SE, ~740 MB	off
+ell	https://download.kiwix.org/zim/stack_exchange/	ell.stackexchange.com_en_all	English Language Learners SE, ~450 MB	off
+ling	https://download.kiwix.org/zim/stack_exchange/	linguistics.stackexchange.com_en_all	Linguistics SE, ~85 MB	off
+econ	https://download.kiwix.org/zim/stack_exchange/	economics.stackexchange.com_en_all	Economics SE, ~110 MB	off
+skep	https://download.kiwix.org/zim/stack_exchange/	skeptics.stackexchange.com_en_all	Skeptics SE, ~175 MB	off
+de	https://download.kiwix.org/zim/stack_exchange/	german.stackexchange.com_mul_all	German Language SE	off
+es	https://download.kiwix.org/zim/stack_exchange/	spanish.stackexchange.com_mul_all	Spanish Language SE	off
+ddc	https://download.kiwix.org/zim/devdocs/	devdocs_en_c	DevDocs: C, ~1 MB (experimental in the lookup)	off
+ddcpp	https://download.kiwix.org/zim/devdocs/	devdocs_en_cpp	DevDocs: C++, ~8 MB (experimental in the lookup)	off
+ddpy	https://download.kiwix.org/zim/devdocs/	devdocs_en_python	DevDocs: Python, ~5 MB (experimental in the lookup)	off
+ddrs	https://download.kiwix.org/zim/devdocs/	devdocs_en_rust	DevDocs: Rust, ~6 MB (experimental in the lookup)	off
+ddsh	https://download.kiwix.org/zim/devdocs/	devdocs_en_bash	DevDocs: Bash, ~1 MB (experimental in the lookup)	off
+ddgit	https://download.kiwix.org/zim/devdocs/	devdocs_en_git	DevDocs: Git, ~2 MB (experimental in the lookup)	off
+ddgcc	https://download.kiwix.org/zim/devdocs/	devdocs_en_gcc	DevDocs: GCC, ~2 MB (experimental in the lookup)	off
+ddcm	https://download.kiwix.org/zim/devdocs/	devdocs_en_cmake	DevDocs: CMake, ~3 MB (experimental in the lookup)	off
+ltphys	https://download.kiwix.org/zim/libretexts/	libretexts.org_en_phys	LibreTexts: physics textbooks, ~530 MB (experimental in the lookup)	off
+ltchem	https://download.kiwix.org/zim/libretexts/	libretexts.org_en_chem	LibreTexts: chemistry textbooks, ~2 GB (experimental in the lookup)	off
+ltmath	https://download.kiwix.org/zim/libretexts/	libretexts.org_en_math	LibreTexts: mathematics textbooks, ~790 MB (experimental in the lookup)	off
+lteng	https://download.kiwix.org/zim/libretexts/	libretexts.org_en_eng	LibreTexts: engineering textbooks, ~650 MB (experimental in the lookup)	off
+ltbio	https://download.kiwix.org/zim/libretexts/	libretexts.org_en_bio	LibreTexts: biology textbooks, ~2.1 GB (experimental in the lookup)	off
+ltmed	https://download.kiwix.org/zim/libretexts/	libretexts.org_en_med	LibreTexts: medicine textbooks, ~1.1 GB (experimental in the lookup)	off
+ltstat	https://download.kiwix.org/zim/libretexts/	libretexts.org_en_stats	LibreTexts: statistics textbooks, ~210 MB (experimental in the lookup)	off
+ifix	https://download.kiwix.org/zim/ifixit/	ifixit_en_all	iFixit repair guides, ~3.3 GB (experimental in the lookup)	off

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Dependency-free test runner: sources every tests/test_*.sh and runs each function named t_*.
-# Usage: tests/run.sh [FILTER]   Exit code = number of failures (0 = all passed). Also runs the coverage gate.
+# Usage: tests/run.sh [FILTER]   Exit code = number of failures (0 = all passed). Without a filter it also runs the
+# coverage gate and, with node installed, each tests/*.test.ts file (counted as one test).
 set -uo pipefail
 T=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); export ENCY_REPO=${T%/tests}
 pass=0; fail=0; failed=()
@@ -18,6 +19,11 @@ done
 if [ -z "${1:-}" ]; then   # coverage gate: every function defined in lib/ and install.sh must be named in a test
   for fn in $(grep -ohE '^[a-z_]+\(\)' "$ENCY_REPO"/lib/*.sh "$ENCY_REPO/install.sh" | tr -d '()' | sort -u); do
     grep -qw "$fn" "$T"/test_*.sh || { fail=$((fail + 1)); failed+=("coverage:$fn"); echo "  NO TEST for $fn"; }
+  done
+fi
+if [ -z "${1:-}" ] && command -v node >/dev/null; then   # the extensions' TypeScript tests (node strips the types)
+  for tf in "$T"/*.test.ts; do
+    if out=$(node --test "$tf" 2>&1); then pass=$((pass + 1)); else fail=$((fail + 1)); failed+=("$(basename "$tf")"); printf 'FAIL %s\n%s\n' "$tf" "$out" | sed 's/^/  /'; fi
   done
 fi
 echo "passed $pass, failed $fail ${failed[*]:-}"; exit "$fail"

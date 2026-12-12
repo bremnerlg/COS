@@ -17,7 +17,9 @@ def _stuck():
 
 def _chat(messages, **kw):
     """One request; if the server wedges (seen once: a task that never finished), restart it and retry once."""
-    body = {"messages": messages, "temperature": 0, "chat_template_kwargs": {"enable_thinking": False}, **kw}
+    # cache_prompt off: these one-off prompts must not fill the server's RAM cache, which holds the Pi conversation
+    # while the lookup runs (with them cached, the conversation is pushed out and processed again afterwards)
+    body = {"messages": messages, "temperature": 0, "cache_prompt": False, "chat_template_kwargs": {"enable_thinking": False}, **kw}
     limit = 75 if kw.get("max_tokens", 0) <= 8 else 180
     for attempt in (0, 1):
         t = time.time()

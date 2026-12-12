@@ -1,0 +1,19 @@
+[
+ {
+  "candidate": "49152/256/q4_0/q4_0",
+  "profile": "uabl",
+  "llama": "~/.local/opt/llama.cpp-b12580/vulkan/llama-b12580",
+  "device": "Vulkan1",
+  "vram_used": 3395,
+  "vram_free": 396,
+  "pp2k": 1458.0,
+  "tg2k": 44.7,
+  "pp16k": 1224.3,
+  "tg16k": 36.4,
+  "pp_full": 1146.8,
+  "needles": 8,
+  "needle_reply": "2199: Arden\n3135: Brisk\n6693: Corvel\n9246: Dunmore\n1133: Elsby\n9933: Farrow\n4983: Galt\n3421: Hollis",
+  "tg_full": 36.7,
+  "rss_mib": 1924
+ }
+]

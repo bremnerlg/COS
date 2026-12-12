@@ -2,7 +2,7 @@
  * cartridges: hot-swappable domain modules for the local 4B agent.
  *  - Loads ~/.local/share/cartridges/<id>/{cartridge.json, PROMPT.md} (c99, asm-x86, asm-riscv, asm-xtensa,
  *    electronics, math).
- *  - Classifies each user prompt with trigger regexes (sticky across follow-ups), invisibly: the topic only picks
+ *  - Classifies each user prompt with trigger regexes (domain cartridges are sticky across follow-ups), invisibly: the topic only picks
  *    the per-request sampling and thinking budget, the gates and the casebook. Every tool is always available.
  *    The topic's PROMPT.md is also injected once as a hidden message (re-injected after compaction);
  *    CART_DOCTRINE=0 turns that off, leaving only AGENTS.md (playbook, domain rules, library map).
@@ -10,6 +10,9 @@
  *  - Gates before a run settles (max 2 forced continuations): unverified files, math answers without a vote,
  *    hardware addresses in the answer that no tool returned.
  *  - Folds old tool output in large chunks when the context is filling up (keeps the cached prefix stable).
+ *  - Agent turns to the local server ask for the model's full output limit: Pi's own limit subtracts an estimate
+ *    of the prompt that runs high and cut replies to a few tokens near a full window; llama-server stops at its
+ *    real context size instead, and Pi's length recovery handles a window that is really full.
  *  - Saves verified solutions to a per-cartridge casebook indexed by kb (off when CART_NO_CASEBOOK=1).
  * Commands: /fast (skip the vote gate for the next prompt).
  */
@@ -22,6 +25,8 @@ const DATA = join(homedir(), ".local/share/cartridges");            // casebooks
 const ROOT = process.env.CART_ROOT || DATA;                         // cartridge definitions (snapshot in evals)
 const VERIFIABLE = new Set([".c", ".s", ".asm", ".py", ".cir", ".sp", ".net"]);
 const MAX_GATES = 2;
+const STICKLESS = new Set(["lookup"]);                             // cartridges that do not carry over to follow-ups
+const FOLD_AT = 0.6;                                               // share of the context window
 const DOCTRINE = process.env.CART_DOCTRINE !== "0";   // V1 (AGENTS.md only) lost 14/22 vs 17/22: keep it on
 // Pi model id -> qwen-server profile (models.json lists the ids; every profile serves the alias qwen3.5-4b,
 // and llama-server answers any model id, so requests need no rewriting)
@@ -152,7 +157,11 @@ export default function (pi: ExtensionAPI) {
     if (r.length) {
       active = [r[0].id];
       if (r[1] && r[1].score >= 2) active.push(r[1].id);
-    } // else: keep the previous cartridge (follow-up questions rarely repeat the domain words)
+    } else {
+      // a domain cartridge stays for follow-ups (they rarely repeat the domain words); general-knowledge lookup does
+      // not, or every later question (advice, small talk) would be pushed through the library first
+      active = active.filter((id) => !STICKLESS.has(id));
+    }
     const key = active.join("+");
     if (!DOCTRINE || !key || key === injectedKey) return undefined;
     injectedKey = key;
@@ -160,14 +169,21 @@ export default function (pi: ExtensionAPI) {
     return { message: { customType: "cartridge-doctrine", content: docs, display: false } };
   });
 
-  // per-request sampling and thinking budget for the local llama.cpp model
-  pi.on("before_provider_request", (event) => {
+  // per-request output limit, sampling and thinking budget for the local llama.cpp model
+  pi.on("before_provider_request", (event, ctx) => {
     const p = event.payload as Record<string, unknown> | undefined;
-    if (!p || !active.length || typeof p.model !== "string" || !/qwen/i.test(p.model)) return undefined;
-    const prim = byId(active[0]);
-    if (!prim) return undefined;
-    const budget = Math.max(...active.map((id) => byId(id)?.thinkingBudget ?? 0));
-    return { ...p, ...prim.sampling, ...(budget > 0 ? { thinking_budget_tokens: budget } : {}) };
+    if (!p || typeof p.model !== "string" || !/qwen/i.test(p.model)) return undefined;
+    const out: Record<string, unknown> = { ...p };
+    const limit = ctx?.model?.maxTokens;
+    // agent turns only (they carry tools); summaries and other one-off requests keep Pi's limit
+    if (Array.isArray(p.tools) && p.tools.length && typeof limit === "number" && typeof p.max_tokens === "number" && p.max_tokens < limit)
+      out.max_tokens = limit;
+    const prim = active.length ? byId(active[0]) : undefined;
+    if (prim) {
+      const budget = Math.max(...active.map((id) => byId(id)?.thinkingBudget ?? 0));
+      Object.assign(out, prim.sampling, budget > 0 ? { thinking_budget_tokens: budget } : {});
+    }
+    return out.max_tokens === p.max_tokens && !prim ? undefined : out;
   });
 
   pi.on("tool_result", async (event) => {
@@ -231,7 +247,7 @@ export default function (pi: ExtensionAPI) {
     }
     if (!issues.length) return undefined;
     run.gates += 1;
-    issues.push("After fixing this, restate your complete final answer (not just the check result), ending with the ANSWER: line if the question asked for one.");
+    issues.push("After fixing this, restate your complete final answer (not just the check result), with the ANSWER: line if the question asked for one.");
     return {
       entries: [...(event.entries ?? []), { type: "custom_message", customType: "cartridge-gate", content: issues.join("\n"), display: false }],
       continue: true,
@@ -255,11 +271,15 @@ export default function (pi: ExtensionAPI) {
   });
 
   // fold old tool output in chunks of 8 once the context is ~60% full; the fold point only moves every
-  // 8 tool results, so the cached prefix stays valid in between
-  pi.on("context", async (event) => {
+  // 8 tool results, so the cached prefix stays valid in between. The estimate is taken over the unfolded
+  // messages plus the system prompt, so folding never lowers it and a fold is never undone by the next request.
+  pi.on("context", async (event, ctx) => {
     const msgs = event.messages as Array<{ role?: string; toolName?: string; content?: unknown }>;
-    const est = msgs.reduce((n, m) => n + JSON.stringify(m.content ?? "").length, 0) / 3.5;
-    if (est < 14_000) return undefined;
+    const window = ctx?.model?.contextWindow ?? 24_576;
+    let prompt = 0;
+    try { prompt = ctx.getSystemPrompt().length; } catch { /* no prompt available: messages only */ }
+    const est = (prompt + msgs.reduce((n, m) => n + JSON.stringify(m.content ?? "").length, 0)) / 3.5;
+    if (est < FOLD_AT * window) return undefined;
     const idx = msgs.map((m, i) => (m.role === "toolResult" ? i : -1)).filter((i) => i >= 0);
     const cut = Math.floor((idx.length - 6) / 8) * 8;
     if (cut <= 0) return undefined;

@@ -2,7 +2,7 @@
 // (tests/test_voice.sh runs this file as part of tests/run.sh when node is installed.)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ConversationContext, SentenceChunker, describeCode, messageText, speakable, splitSentences, spokenCommand } from "../pi-agent/extensions/voice/speech-text.ts";
+import { ConversationContext, SentenceChunker, describeCode, messageText, speakable, splitSentences, spokenCommand, addressed } from "../pi-agent/extensions/voice/speech-text.ts";
 
 /** feed text in small random-ish pieces, like a token stream */
 function stream(text: string, opts = {}, step = 3): string[] {
@@ -58,6 +58,12 @@ test("units, symbols and hex are read out", () => {
   assert.equal(speakable("16 MHz clock, 25 °C"), "16 megahertz clock, 25 degrees C");
   // a unit letter inside a word is left alone
   assert.equal(speakable("2 Vectors"), "2 Vectors");
+  // an all-capitals assistant name is read as a word; other capitals are left alone
+  assert.equal(speakable("AM is ready", "AM"), "am is ready");
+  assert.equal(speakable("Hello AM, it is 9 AM", "AM"), "Hello am, it is 9 am");
+  assert.equal(speakable("AM is ready"), "AM is ready");
+  assert.equal(speakable("Skynet is ready", "Skynet"), "Skynet is ready");
+  assert.deepEqual(stream("HAL here. ", { name: "HAL" }), ["hal here."]);
 });
 
 test("brief mode speaks the first paragraph, then counts the rest", () => {
@@ -82,6 +88,20 @@ test("spoken commands at the end of a transcript", () => {
   assert.deepEqual(spokenCommand("Check the wiring. Stop conversation"), { text: "Check the wiring", action: "stop" });
   assert.deepEqual(spokenCommand("we stop listening to noise here"), { text: "we stop listening to noise here", action: null });
   assert.deepEqual(spokenCommand("explain the sending side"), { text: "explain the sending side", action: null });
+  assert.deepEqual(spokenCommand("AM"), { text: "AM", action: null });
+});
+
+test("a phrase is addressed to the assistant when its name opens or closes it", () => {
+  assert.equal(addressed("Skynet, what time is it?", "Skynet"), "what time is it?");
+  assert.equal(addressed("Hey Skynet. Open the pod bay doors.", "Skynet"), "Open the pod bay doors.");
+  assert.equal(addressed("Okay, sky net, read the log", "Skynet"), "read the log");
+  assert.equal(addressed("What time is it, Skynet?", "Skynet"), "What time is it?");
+  assert.equal(addressed("Skynet.", "Skynet"), "");
+  assert.equal(addressed("hey skynet", "Skynet"), "");
+  assert.equal(addressed("I watched a film about Skynet yesterday", "Skynet"), null);
+  assert.equal(addressed("What time is it?", "Skynet"), null);
+  assert.equal(addressed("Deep thought, compute the answer", "Deep Thought"), "compute the answer");
+  assert.equal(addressed("anything", ""), null);
 });
 
 test("<think> blocks in the answer text are never spoken, even split across deltas", () => {

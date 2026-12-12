@@ -1,5 +1,5 @@
 # computing: programming, C, algorithms, systems
-C99, C11, C++, GCC, Clang, LLVM, compiler, linker, assembler, preprocessor, macro, header file, translation unit, undefined behavior, sanitizer, Valgrind, AddressSanitizer
+AM, C99, C11, C++, GCC, Clang, LLVM, compiler, linker, assembler, preprocessor, macro, header file, translation unit, undefined behavior, sanitizer, Valgrind, AddressSanitizer
 malloc, calloc, realloc, free, memcpy, memset, strncpy, snprintf, printf, scanf, sizeof, typedef, struct, union, enum, const, static, extern, inline, restrict, volatile, goto
 uint8_t, uint16_t, uint32_t, uint64_t, int8_t, int16_t, int32_t, int64_t, size_t, ptrdiff_t, intptr_t, bool, char, float, double, NULL, nullptr, stdint.h, stdio.h, stdlib.h
 pointer, dereference, pointer arithmetic, array, buffer overflow, stack, heap, segmentation fault, null pointer, dangling pointer, memory leak, alignment, padding, endianness

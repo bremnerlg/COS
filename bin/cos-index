@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# cos-index: bring every index COS searches up to date, offline.
+#
+#   cos-index                 books, then every Kiwix archive (and the books' lookup index) that is new or changed
+#   cos-index books           the books only: text copies and Pi's kb index (books-index), then the library map
+#   cos-index archives [KEY]  the lookup indexes only, for all archives or the keys given (e.g. wpn ee ph)
+#   cos-index status          what is indexed and what needs building
+#
+# Books are read from the data folder chosen in the installer (LOOKUP_BOOKS in ~/.config/cos/env), Kiwix archives
+# from its kiwix/ subfolder; indexes are written to its index/ subfolder. Indexing an archive runs a full pass and
+# then embeds it on the GPU: minutes for a Stack Exchange site, hours for the whole of Wikipedia. Interrupted builds
+# resume. New archives: download them with the installer (./install.sh, Kiwix screen) or copy the .zim files into
+# kiwix/ yourself, then run cos-index.
+set -euo pipefail
+C="$HOME/.local/share/cartridges"
+BUILD="$C/lookup/bin/lookup-build"
+[ -f "$HOME/.config/cos/env" ] && . "$HOME/.config/cos/env"
+
+books() {
+  "$(dirname "$(readlink -f "$0")")/books-index" ${LOOKUP_BOOKS:+"$LOOKUP_BOOKS"}
+  if [ -x "$C/bin/library-map" ]; then "$C/bin/library-map"; fi
+}
+
+archives() {
+  if [ ! -x "$C/lookup/bin/lookupd" ]; then
+    echo "cos-index: the lookup tools are not built (they need libzim and Xapian): re-run the installer" >&2; return 1
+  fi
+  "$BUILD" all "$@"
+  if [ -x "$C/bin/library-map" ]; then "$C/bin/library-map"; fi
+}
+
+case "${1:-all}" in
+  books) books ;;
+  archives) shift; archives "$@" ;;
+  status) "$BUILD" status | grep -v ": no archive$" || true; n=$(find "$HOME/.local/share/llm-models/books-text" -maxdepth 1 -name '*.txt' 2>/dev/null | wc -l); echo "books for kb: $n" ;;
+  all) books; archives ;;
+  -h|--help) sed -n 2,14p "$0" ;;
+  *) echo "usage: cos-index [books|archives [KEY...]|status]" >&2; exit 2 ;;
+esac

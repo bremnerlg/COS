@@ -1,0 +1,50 @@
+[
+ {
+  "candidate": "49152/256/q4_0/q4_0",
+  "profile": "uabl",
+  "llama": "~/.local/opt/llama.cpp-b12580/vulkan/llama-b12580",
+  "device": "Vulkan1",
+  "vram_used": 3394,
+  "vram_free": 397,
+  "pp2k": 1444.5,
+  "tg2k": 43.0,
+  "pp16k": 1216.5,
+  "tg16k": 37.1,
+  "pp_full": 1134.0,
+  "needles": 0,
+  "tg_full": 66.4,
+  "rss_mib": 1902
+ },
+ {
+  "candidate": "65536/256/q4_0/q4_0",
+  "profile": "uabl",
+  "llama": "~/.local/opt/llama.cpp-b12580/vulkan/llama-b12580",
+  "device": "Vulkan1",
+  "vram_used": 3546,
+  "vram_free": 245,
+  "pp2k": 1434.1,
+  "tg2k": 42.7,
+  "pp16k": 1202.2,
+  "tg16k": 36.8,
+  "pp_full": 1018.6,
+  "needles": 8,
+  "tg_full": 30.0,
+  "rss_mib": 1801
+ },
+ {
+  "candidate": "32768/256/q8_0/q8_0",
+  "profile": "uabl",
+  "llama": "~/.local/opt/llama.cpp-b12580/vulkan/llama-b12580",
+  "device": "Vulkan1",
+  "vram_used": 3498,
+  "vram_free": 293,
+  "pp2k": 1433.7,
+  "tg2k": 44.0,
+  "pp16k": 1215.5,
+  "tg16k": 36.2,
+  "pp_full": 1279.3,
+  "needles": 8,
+  "tg_full": 34.2,
+  "rss_mib": 2252
+ }
+]

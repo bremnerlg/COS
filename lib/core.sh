@@ -44,6 +44,8 @@ human() { awk -v m="$1" 'BEGIN { if (m >= 1024) printf "%.1f GB", m / 1024; else
 
 # kv_get FILE KEY / kv_set FILE KEY VALUE: flat KEY=VALUE state and config files
 kv_get() { [ -f "$1" ] && sed -n "s/^$2=//p" "$1" | tail -n1; return 0; }
+# kv_has FILE KEY: the key is set in the file (even to an empty value)
+kv_has() { [ -f "$1" ] && grep -q "^$2=" "$1"; }
 kv_set() {
   local f=$1 k=$2 v=$3 tmp
   mkdir -p "$(dirname "$f")"; touch "$f"; tmp="$f.tmp.$$"

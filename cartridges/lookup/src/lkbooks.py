@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""lkbooks: turn the Books library (PDF, EPUB, Markdown) and the ESP-IDF docs into citable chunks.
+"""lkbooks: turn the Books library and the ESP-IDF docs into citable chunks. PDF, EPUB and Markdown have readers of
+their own here (tables, headings); every other format bin/_bookfmt.py reads (HTML, XML, DOCX, ODT, RTF, plain text,
+DjVu, calibre formats) is chunked from its pages. The whole folder is read, as books-index reads it.
 
   lkbooks.py BOOKS_DIR OUT_DIR [--idf DOCS_DIR] [--rules books-classes.tsv]
 
@@ -10,6 +12,9 @@ page numbers; EPUB "pages" are reading-order sections. Originals are only read.
 import concurrent.futures as cf, hashlib, html, os, posixpath, re, subprocess, sys, unicodedata, zipfile
 from collections import Counter
 from html.parser import HTMLParser
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "bin"))
+import _bookfmt as bookfmt  # noqa: E402  (shared with books-index)
 
 SIZE, HARD = 900, 1500
 LANGS = {"es": "el la los las de que en por una para con se del como pero más este está son al lo su".split(),
@@ -225,12 +230,21 @@ def rst_chunks(path):
     return chunks, len(secs)
 
 
+def text_chunks(path):
+    """any other format: its pages from bookfmt, packed in paragraphs"""
+    pages = bookfmt.pages(path)
+    chunks = []
+    for pg, t in enumerate(pages, 1):
+        for k, c in enumerate(pack([b for b in re.split(r"\n\s*\n", tidy(t)) if b.strip()], "\n")): chunks.append((pg, k, "p", "", c))
+    return chunks, len(pages)
+
+
 # --------------------------------------------------------------------------------------------------- driver
 
 def work(job):
     kind, path, title = job
     try:
-        ch, pages = {"pdf": pdf_chunks, "epub": epub_chunks, "md": md_chunks, "idf": rst_chunks}[kind](path)
+        ch, pages = {"pdf": pdf_chunks, "epub": epub_chunks, "md": md_chunks, "idf": rst_chunks}.get(kind, text_chunks)(path)
         return job, ch, pages, None
     except Exception as e:                                        # noqa: BLE001 - reported in the summary
         return job, [], 0, f"{type(e).__name__}: {e}"
@@ -243,15 +257,16 @@ def main():
     for l in open(get("--rules"), encoding="utf8"):
         if l.strip() and not l.startswith("#"): c, rx = l.rstrip("\n").split("\t", 1); rules.append((c, re.compile(rx, re.I)))
     jobs, seen = [], {}
-    for sub, ext in (("Pdfs", ".pdf"), ("Epubs", ".epub"), ("", ".md")):
-        d = os.path.join(books, sub)
-        for f in sorted(os.listdir(d)):
-            p = os.path.join(d, f)
-            if not f.lower().endswith(ext) or not os.path.isfile(p) or os.path.getsize(p) < 200: continue
-            h = hashlib.md5(open(p, "rb").read()).hexdigest()
-            if h in seen: print(f"identical file skipped: {f} = {seen[h]}"); continue
-            seen[h] = f
-            jobs.append((ext[1:], p, re.sub(r"\.(pdf|epub|md)$| - Unknown(_\d)?$", "", re.sub(r"\.(pdf|epub|md)$", "", f, flags=re.I), flags=re.I)))
+    found, missing = bookfmt.scan(books)
+    for p in found:
+        f = os.path.basename(p)
+        if os.path.getsize(p) < 200: continue
+        h = hashlib.md5(open(p, "rb").read()).hexdigest()
+        if h in seen: print(f"identical file skipped: {f} = {seen[h]}"); continue
+        seen[h] = f
+        stem, ext = os.path.splitext(f)
+        jobs.append((ext[1:].lower(), p, re.sub(r" - Unknown(_\d)?$", "", stem, flags=re.I)))
+    if missing: print(f"{len(missing)} books need a converter that is not installed (djvulibre or calibre)")
     idf = get("--idf")
     if idf and os.path.isdir(idf):
         for r, _, fs in sorted(os.walk(idf)):

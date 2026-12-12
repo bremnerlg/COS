@@ -1,17 +1,17 @@
-# Installing EncycloPIdia
+# Installing COS
 
 ```bash
-git clone <this repo> encyclopidia && cd encyclopidia
+git clone <this repo> cos && cd cos
 ./install.sh check          # hardware report only
 ./install.sh                # wizard: hardware, assistants, library, voice, options
 ./install.sh --yes          # take every default, no questions
 ./install.sh --dry-run      # print every command instead of running it
-./install.sh --config ~/.config/encyclopidia/answers.env   # replay saved answers (unattended)
+./install.sh --config ~/.config/cos/answers.env   # replay saved answers (unattended)
 ./install.sh --seed /path/to/models   # copy GGUF/ZIM files from a folder instead of downloading
 ```
 
 ## What the wizard asks
-The wizard has five checkbox and radio-list screens (whiptail). On a terminal without whiptail it first offers to
+The wizard has five steps of whiptail screens. On a terminal without whiptail it first offers to
 install it (`whiptail`, `newt` or `libnewt`); answer no to get plain questions instead.
 
 1. **Hardware:** where the model runs. Every graphics device is listed, best first, with its memory and llama.cpp
@@ -53,10 +53,8 @@ install it (`whiptail`, `newt` or `libnewt`); answer no to get plain questions i
       Exchange. The newest dump is found automatically, and anything already in the Kiwix folder is not offered.
       Each download is checked against the sha256 that Kiwix publishes next to it. Wikipedia nopic holds the same
       article text as maxi, which is all the lookup reads, in less than half the space.
-4. **Voice (optional, nothing ticked by default):** Dictation and Spoken replies are separate boxes. Then come the
-   voices to install (a checklist of the presets in `manifests/voices.tsv`) and the default voice. With Dictation
-   ticked, the wizard also asks for a speech recognition model (`tiny`, `base` or `small`), and whether to use
-   Superwhisper when it is installed. See [VOICE.md](VOICE.md).
+4. **Voice:** on or off (off by default; on gives dictation and spoken replies), then the default voice.
+   Superwhisper is offered for dictation when it is installed. See [VOICE.md](VOICE.md).
 5. **Options:** build the search indexes now (Wikipedia takes hours, so this is off by default).
 
 The last screen sums up the answers, lists the system packages that are missing, and asks whether to install.
@@ -89,14 +87,14 @@ there. If the build cannot run, it tries the next build and says so in the log:
 - CUDA falls back to Vulkan, and Vulkan to the CPU.
 
 The build that was installed and its device name (such as `CUDA0` or `Vulkan1`) go into
-`~/.config/encyclopidia/env` as `LLAMA_DIR` and `LLAMA_DEVICE`, and `qwen-server` passes the device to
+`~/.config/cos/env` as `LLAMA_DIR` and `LLAMA_DEVICE`, and `qwen-server` passes the device to
 llama-server. A laptop with both built-in graphics and a card therefore runs on the one that was chosen.
 
 The prebuilt builds are pinned by sha256 in `manifests/llama-assets.tsv` for `LLAMA_TAG` in
 `manifests/versions.env`. On Alpine (musl), and on machines with no prebuilt build, llama.cpp is built from source.
 
 ## Reproducing a setup
-- **The same machine, or one like it:** `./install.sh --config ~/.config/encyclopidia/answers.env` installs from the
+- **The same machine, or one like it:** `./install.sh --config ~/.config/cos/answers.env` installs from the
   saved answers without asking anything.
 - **Different hardware:** set the hardware answers to `auto` in a copy of the answers file. `auto` means "what the
   wizard would suggest on this machine":
@@ -118,7 +116,9 @@ The prebuilt builds are pinned by sha256 in `manifests/llama-assets.tsv` for `LL
   `cpu`.
 
 ## Steps (resumable)
-The steps run in this order: `packages files llama models node_pi python kiwix lookup voice verify`.
+The steps run in this order: `packages files llama models node_pi python books kiwix lookup voice verify`.
+- `books` indexes the books in the data folder for Pi with `books-index` (see [Your books](#your-books)); it runs
+  again when the data folder changes.
 - `packages`, `llama`, `models` and `voice` record the answers they depend on. Changing the device, build,
   assistants or voice answers redoes them on the next run.
 - `voice` installs the voice only when it was chosen, and removes it otherwise. It also runs again when the voice
@@ -127,13 +127,13 @@ The steps run in this order: `packages files llama models node_pi python kiwix l
 - `packages` runs again when the package lists in `manifests/` change.
 - `lookup` checks first that its tools compile against libzim and Xapian, and installs those libraries when they
   are missing. It runs again until all of its tools are built, and whenever their sources change.
-- When voice is on, `verify` also runs `ency-voice selftest`.
+- When voice is on, `verify` also runs `cos-voice selftest`.
 - Every run ends with a lookup report: the archives the lookup can search, and a warning when the search tools or a
   Wikipedia archive are missing.
-- Finished steps are recorded in `~/.local/state/encyclopidia/state`, so re-running `install.sh` resumes after a
+- Finished steps are recorded in `~/.local/state/cos/state`, so re-running `install.sh` resumes after a
   failure.
 - To redo a step, delete its line from that file.
-- The log is `~/.local/state/encyclopidia/install.log`.
+- The log is `~/.local/state/cos/install.log`.
 
 Everything installs to the same places as on the original machine, so all the scripts work unchanged:
 - `~/.local/share/cartridges`
@@ -142,7 +142,7 @@ Everything installs to the same places as on the original machine, so all the sc
 - `~/.local/share/llm-models`
 - `~/.local/opt/llama.cpp-<tag>`
 
-Machine-specific paths are in `~/.config/encyclopidia/env`, which `qwen-server`, `pi-local` and the lookup read.
+Machine-specific paths are in `~/.config/cos/env`, which `qwen-server`, `pi-local` and the lookup read.
 The lookup's reranker and query embedder run on the same llama.cpp build and device as the assistant (`LLAMA_DIR`,
 `LLAMA_DEVICE`).
 
@@ -155,17 +155,72 @@ folder are left alone. `lookup-build all` treats an existing `bk` index as curre
 refresh it explicitly:
 
 ```bash
-LOOKUP_BOOKS=~/encyclopidia-data ~/.local/share/cartridges/lookup/bin/lookup-build pass bk
+LOOKUP_BOOKS=~/cos-data ~/.local/share/cartridges/lookup/bin/lookup-build pass bk
 # then, as printed at the end of the install: publish bk, embed bk, publish bk
 ```
 
 ## Profiles
 - When there is enough memory for them, the four original models get the original hand-tuned 4 GB profiles
-  (`templates/profiles/`).
+  (`templates/profiles/`); the uabl template serves either uabl model in `manifests/models.tsv`.
 - Every other model, or less memory, gets a generated profile (`templates/generic.conf.in`):
   - full offload at 24K context when the model fits;
-  - otherwise partial `n-gpu-layers` at 8K context.
-- Tune the result in `~/.local/share/llm-models/profiles/<slot>.conf`.
+  - otherwise partial `n-gpu-layers` (or the CPU) at 16K context, the least that holds Pi's fixed prompt and a
+    conversation.
+- Every profile bounds the server's host memory: `cache-ram` (llama.cpp's default prompt cache is 8 GiB) and
+  `ctx-checkpoints` (each checkpoint of Qwen3.5-4B's recurrent state is about 50 MiB), with `checkpoint-min-step 512`
+  so the short one-off prompts of lookups and votes keep no checkpoint and the conversation stays in the cache.
+- After loading, the server takes about 230 MiB more VRAM for buffers it allocates while working; on a 4 GB card the
+  tuned profiles leave about 140 MiB free in use, measured without slowdown.
+- Tune the result in `~/.local/share/llm-models/profiles/<slot>.conf`. `cartridges/bench/bench_ctx.py` measures
+  context sizes on this GPU: VRAM left, prompt and generation speed, and recall of facts spread through a full window.
+
+## Your books
+Put books anywhere under the data folder chosen in the wizard (`LOOKUP_BOOKS` in `~/.config/cos/env`), in any
+subfolder. The install indexes them; after adding or removing books, run:
+
+```bash
+cos-index                   # everything: the books, then every Kiwix archive that is new or changed
+cos-index books             # the books only (Pi's kb_search and kb_page; quick: only new or changed books)
+cos-index archives ph ee    # the lookup indexes of chosen archives only
+cos-index status            # what is indexed and what still needs building
+```
+
+| Format | Read with |
+|---|---|
+| PDF | `pdftotext` (poppler, installed with COS); keeps PDF page numbers for citations |
+| EPUB | built in, in reading order; a "page" is a chapter |
+| HTML, XHTML, XML (FictionBook, DocBook, TEI), DOCX, ODT, RTF | built in |
+| Plain text, Markdown, reStructuredText, LaTeX, Org, AsciiDoc | built in, cut at headings |
+| DjVu | `djvutxt` (djvulibre, installed with COS) |
+| MOBI, AZW, AZW3, CHM, LIT, PDB, LRF | `ebook-convert`, when calibre is installed |
+
+Kiwix archives and the indexes kept in the data folder are skipped. List more to skip, as glob patterns, in a
+`.cosignore` file in the data folder (for example `media/`). A scanned PDF without a text layer is reported as having
+no text: run OCR on it first (for example with `ocrmypdf`). Indexing needs no network.
+
+## Pi's context budget
+Pi sends each model's window (`contextWindow` in `~/.pi/agent/models.json`, taken from its profile's `ctx-size`) and
+compacts a conversation when fewer than `reserveTokens` are free. The installer writes both budgets per model in
+`~/.pi/agent/settings.json` (`compaction.modelOverrides["local/<model>"]`), derived from the window:
+- `reserveTokens` = min(10240, window ÷ 3): Pi's own 4096-token safety margin plus room for an answer, thinking
+  included;
+- `keepRecentTokens` = 45% of what the window leaves after the reserve and Pi's fixed prompt (about 8,000 tokens of
+  tool schemas, rules and AGENTS.md), so a compacted conversation sits well under the next compaction.
+
+For agent turns, the cartridges extension asks the local server for the model's full output limit (`maxTokens`):
+Pi's own limit subtracts an estimate of the prompt that runs high, while llama-server stops at its real context size.
+
+## AGENTS.md, your own rules, the name and the style
+- `~/.pi/agent/AGENTS.md` holds COS's instructions between `<!-- cos:begin -->` and
+  `<!-- cos:end -->`; a reinstall replaces only that block. Write your own rules outside it, below the end
+  marker. They are yours: no reinstall changes them. The first install over a file without the markers backs it up
+  (`AGENTS.md.bak-<time>`) and keeps the lines that no version of COS's file has below the block.
+- The persona extension moves your rules to the end of the system prompt, next to the conversation, where a small
+  model follows them best. A line in them that starts with `Reminder:` is also added to every message you send.
+- `~/.config/cos/agent.json` holds the models' names and the language style. Every model ships named (R2D2,
+  WALL-E, COS, Skynet); `/name` in Pi renames the model in use. The style is formal British English with no slang by
+  default; add `"style": "..."` to the file to change it. `settings.json` keeps your own values across reinstalls
+  too.
 
 ## Tests
 - `tests/run.sh` runs the whole suite. It needs only bash and coreutils, with no bats. External tools and hardware

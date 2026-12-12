@@ -30,3 +30,5 @@ laptop() { fake_root debian; printf 'MemTotal: 16000000 kB\n' >"$ENCY_ROOT/proc/
 setup_cfg() { ENCY_CONFIG="$TMP/answers.env"; export ENCY_HOME="$HOME" ENCY_STATE="$TMP/state" ENCY_ENV="$TMP/env"
   for kv in "DATA_DIR=$TMP/data" VRAM_MIB=4096 BACKEND=cpu SLOT_core=qwen35-4b SLOT_fast=skip SLOT_abl=skip SLOT_uabl=skip "KIWIX=ee" LOOKUP_BUILD=no; do
     kv_set "$ENCY_CONFIG" "${kv%%=*}" "${kv#*=}"; done; }
+# pi_json FILE EXPR: a value from a JSON file (python3 expression over d)
+pi_json() { python3 -c 'import json,sys; d = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$1" "$2"; }

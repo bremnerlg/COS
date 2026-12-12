@@ -40,17 +40,35 @@ def free_vram():
         return 0
 
 
+def gpu_need(model):
+    """free VRAM (MiB) the reranker needs before it may use the GPU: about twice its file in use, plus 150 MiB the model
+    server still allocates while it works (a reranker that takes those spills the server to system memory)"""
+    try:
+        return 2 * os.path.getsize(f"{conf.MODELS}/{model}") // 2**20 + 150
+    except OSError:
+        return 500
+
+
 def _pids(name):
     out = subprocess.run(["pgrep", "-f", f"^{name} "], capture_output=True, text=True).stdout.split()
     return [int(x) for x in out]
 
 
+def llama_argv(model, port, extra, gpu):
+    """A helper llama-server: no prompt cache (rerank and embedding requests never share a prompt, and the default
+    cache reserves gigabytes of RAM); off the GPU it uses no device at all (CUDA_VISIBLE_DEVICES alone does not hide a
+    Vulkan GPU, which then still takes memory and work)."""
+    argv = [f"{conf.LLAMA}/llama-server", "-m", f"{conf.MODELS}/{model}", "-ngl", "99" if gpu else "0", "--host", "127.0.0.1", "--port", str(port),
+            "--cache-ram", "0"]
+    if gpu and conf.LLAMA_DEVICE: argv += ["--device", conf.LLAMA_DEVICE]
+    if not gpu: argv += ["--device", "none", "-t", "4"]
+    return argv + extra
+
+
 def _llama(name, model, port, extra, gpu):
     env = dict(os.environ, LD_LIBRARY_PATH=conf.LLAMA)
     if not gpu: env["CUDA_VISIBLE_DEVICES"] = ""
-    argv = [f"{conf.LLAMA}/llama-server", "-m", f"{conf.MODELS}/{model}", "-ngl", "99" if gpu else "0", "--host", "127.0.0.1", "--port", str(port)]
-    if gpu and conf.LLAMA_DEVICE: argv += ["--device", conf.LLAMA_DEVICE]
-    return _spawn(argv + extra + ([] if gpu else ["-t", "4"]), f"{name}.log", env, name)
+    return _spawn(llama_argv(model, port, extra, gpu), f"{name}.log", env, name)
 
 
 def _wait(p, port):
@@ -83,7 +101,7 @@ def start_rerank(model=None):
         RR.update(model=cur, gpu=gpu); return gpu
     stop("lookup-rerank")
     extra = ["--reranking", "-c", "4096", "-b", "512", "-ub", "512", "-np", "2"]       # small buffers: leave the model server room
-    for gpu in ((True, False) if free_vram() > 300 else (False,)):
+    for gpu in ((True, False) if free_vram() >= gpu_need(model) else (False,)):
         p = _llama("lookup-rerank", model, conf.RERANK, extra, gpu)
         if _wait(p, conf.RERANK):
             RR.update(model=model, gpu=gpu); return gpu
