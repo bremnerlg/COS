@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/cos-lockup.png" alt="COS — Central Operating System" width="240">
+</p>
+
 # Central Operating System
 Imagine a personal assistant that addresses your every verbal or written request without argument, complaint, or personal reservations against what it is you're asking. The "cans and cannots," are set by you and you alone, not a board or agency from hundreds of miles away.
 
