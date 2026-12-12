@@ -202,6 +202,23 @@ t_ency_voice_transcribe_repairs_an_unclosed_recording() { mkdir -p "$TMP/w"; loc
   # no sox: the failure is reported
   unstub sox; rc=0; VOICE_WHISPER_DIR="$TMP/w" VOICE_MODEL="$TMP/w/model.bin" ev transcribe "$(WAV)" >/dev/null 2>&1 || rc=$?; eq "$rc" 1; }
 
+t_ency_voice_keeps_the_first_sound_of_a_phrase() { command -v sox >/dev/null || return 0; mkdir -p "$TMP/w"; local sox out f
+  sox=$(command -v sox)
+  # a microphone that hears 1 s of quiet, then 1 s of sound that starts the way speech does, in short bursts (the
+  # hiss of the "S" in "Skynet"), then quiet. The real sox splits it as the recorder does; the recognizer reports
+  # how much of the sound it was given. A longer onset than VOICE_ONSET's default kept only 0.72 s of it.
+  "$sox" -n -r 16000 -c 1 -b 16 "$TMP/quiet.wav" trim 0 1; "$sox" -n -r 16000 -c 1 -b 16 "$TMP/gap.wav" trim 0 0.03
+  "$sox" -n -r 16000 -c 1 -b 16 "$TMP/burst.wav" synth 0.03 whitenoise vol 0.3
+  "$sox" -n -r 16000 -c 1 -b 16 "$TMP/vowel.wav" synth 0.7 sine 440; "$sox" -n -r 16000 -c 1 -b 16 "$TMP/after.wav" trim 0 3
+  set -- "$TMP/quiet.wav"; for f in 1 2 3 4 5; do set -- "$@" "$TMP/burst.wav" "$TMP/gap.wav"; done
+  "$sox" "$@" "$TMP/vowel.wav" "$TMP/after.wav" "$TMP/heard.wav"
+  stub rec "shift; exec $sox -q $TMP/heard.wav \"\$@\""
+  printf '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do [ "$1" = -f ] && %s --i -D "$2"; shift; done\n' "$sox" >"$TMP/w/whisper-cli"
+  chmod +x "$TMP/w/whisper-cli"; : >"$TMP/w/model.bin"
+  out=$(VOICE_WHISPER_DIR="$TMP/w" VOICE_MODEL="$TMP/w/model.bin" ev listen --stop key)
+  awk -v d="$out" 'BEGIN { exit !(d >= 0.97) }' || { echo "the recognizer got ${out}s of a 1 s sound"; return 1; }
+  unstub rec; }
+
 t_ency_voice_segments_are_transcribed_with_vad() { fake_rec; mkdir -p "$TMP/w"; local out
   printf '#!/usr/bin/env bash\necho "$*"\n' >"$TMP/w/whisper-cli"; chmod +x "$TMP/w/whisper-cli"; : >"$TMP/w/m.bin"; : >"$TMP/w/vad.bin"
   export VOICE_SEGMENT=0.2
@@ -212,9 +229,9 @@ t_ency_voice_segments_are_transcribed_with_vad() { fake_rec; mkdir -p "$TMP/w"; 
 t_ency_voice_listen_records_at_the_set_level() { fake_whisper hi; local out
   stub rec 'trap '"'"'kill $s 2>/dev/null; exit 0'"'"' INT TERM; echo "$*" >"$TMP/recargs"
     for a; do case $a in *.wav) f=$a;; esac; done; head -c 44 /dev/zero >"${f%.wav}001.wav"; sleep 30 & s=$!; wait'
-  out=$(ev listen --wait 0.6); has "$(cat "$TMP/recargs")" "silence 1 0.1 1% 1 0.8 1%"
+  out=$(ev listen --wait 0.6); has "$(cat "$TMP/recargs")" "silence 1 0.02 1% 1 0.8 1%"
   # a level set by hand is what the recorder gets, unchanged
-  VOICE_LEVEL=5%; export VOICE_LEVEL; out=$(ev listen --wait 0.6); has "$(cat "$TMP/recargs")" "silence 1 0.1 5% 1 0.8 5%"
+  VOICE_LEVEL=5%; export VOICE_LEVEL; out=$(ev listen --wait 0.6); has "$(cat "$TMP/recargs")" "silence 1 0.02 5% 1 0.8 5%"
   unset VOICE_WHISPER_DIR VOICE_MODEL VOICE_LEVEL; }
 
 t_ency_voice_selftest() { stub espeak-ng 'for a; do [ "$p" = -w ] && printf RIFF >"$a"; p=$a; done'; unstub sox

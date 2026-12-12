@@ -91,11 +91,45 @@ test("spoken commands at the end of a transcript", () => {
   assert.deepEqual(spokenCommand("AM"), { text: "AM", action: null });
 });
 
+test("a name is heard however whisper spells it, and only where it calls the assistant", () => {
+  const c3p0 = ["C3P0", "Seethreepeeoh", "Protocol", "C-3PO", "Threepio"], skynet = ["Skynet", "Sky Net"];
+  const wallE = ["WALL-E", "Wall-E", "Wally", "Walle"], cos = ["COS", "C.O.S.", "Central Operating System"];
+  // letters and digits said by their names; a zero said like the letter O
+  assert.equal(addressed("C-3PO, what time is it?", c3p0), "what time is it?");
+  assert.equal(addressed("See Threepio, read the log.", c3p0), "read the log.");
+  assert.equal(addressed("C three P O, open the file", c3p0), "open the file");
+  assert.equal(addressed("Open the file, C three P O.", c3p0), "Open the file.");
+  assert.equal(addressed("Seethreepeeoh, stop.", c3p0), "stop.");
+  assert.equal(addressed("Protocol, translate this.", c3p0), "translate this.");
+  assert.equal(addressed("C3PO.", c3p0), "");
+  // a long name may be misheard by a sound; said twice, or echoed with another form, it counts once
+  assert.equal(addressed("Skylit, what time is it?", skynet), "what time is it?");
+  assert.equal(addressed("Skynet, Skynet, are you there?", skynet), "are you there?");
+  assert.equal(addressed("Skynet, Sky Net.", skynet), "");
+  assert.equal(addressed("Skynet—what time is it?", skynet), "what time is it?");
+  assert.equal(addressed("Okay so um Skynet what is it", skynet), "what is it");
+  assert.equal(addressed("Wally, play the news.", wallE), "play the news.");
+  assert.equal(addressed("Wall E, hello", wallE), "hello");
+  // a short name must sound the same: words that are merely close do not wake it
+  assert.equal(addressed("Koss, hello", cos), "hello");
+  assert.equal(addressed("C.O.S. hello", cos), "hello");
+  for (const t of ["Because it is late", "Kiss me goodnight", "Cause I said so"]) assert.equal(addressed(t, cos), null);
+  for (const t of ["The wall is tall", "Kindet, what time is it?", "Thank you.", "", "Skynet's offline now"])
+    assert.equal(addressed(t, [...wallE, ...skynet]), null);
+});
+
+test("an all-capitals name is read as a word, or letter by letter when it has digits", () => {
+  assert.equal(speakable("I am C3P0, human-cyborg relations.", "C3P0"), "I am C three P oh, human-cyborg relations.");
+  assert.equal(speakable("COS here.", "COS"), "cos here.");
+});
+
 test("a phrase is addressed to the assistant when its name opens or closes it", () => {
   assert.equal(addressed("Skynet, what time is it?", "Skynet"), "what time is it?");
   assert.equal(addressed("Hey Skynet. Open the pod bay doors.", "Skynet"), "Open the pod bay doors.");
   assert.equal(addressed("Okay, sky net, read the log", "Skynet"), "read the log");
   assert.equal(addressed("What time is it, Skynet?", "Skynet"), "What time is it?");
+  assert.equal(addressed("What is the weather like? Skynet.", "Skynet"), "What is the weather like?");
+  assert.equal(addressed("Central Operating System, what time is it?", "Central Operating System"), "what time is it?");
   assert.equal(addressed("Skynet.", "Skynet"), "");
   assert.equal(addressed("hey skynet", "Skynet"), "");
   assert.equal(addressed("I watched a film about Skynet yesterday", "Skynet"), null);

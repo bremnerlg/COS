@@ -4,8 +4,8 @@ Imagine a personal assistant that addresses your every verbal or written request
 COS is an AI system (despite what the name entails, it's actually a reference to [this](https://youtu.be/bChktIGvVAE)). It describes an agent that runs on your own machine, takes dictation of your speech, responds verbally, and carries out tasks without any friction, only bound by your locally downloaded information bank.
 The ideal default is an abliterated model such that you never must feel it is trying to fight you. I find this the only way to truly own your "Central Operating System." However, by default you're given four model tiers:
 - WALL-E (Clean, fast, a little dumb)
-- R2D2 (Most accurate, but sanitized)
-- COS (Most guardrails removed, slight accuracy hit: 13 refusals in 100 against R2D2's 99)
+- C3P0 (Most accurate, but sanitized)
+- COS (Most guardrails removed, slight accuracy hit: 13 refusals in 100 against C3P0's 99)
 - Skynet (Absolute least guardrails, similar accuracy to COS, but less stable)
 
 I've included various selections of Qwen 3.5 models tweaked to these ideals, but you may change them to any model you choose.
@@ -31,25 +31,113 @@ COS runs as a Pi of its own: the `cos` command starts COS's own Pi on its own co
 
 Large or personal data never goes in the repo: models, ZIMs, indexes, books, sessions, casebooks and eval runs.
 
-## Install
-Voice (optional): push-to-talk dictation, a wake word (the name of the model in use) and a robot voice for replies,
-see [docs/VOICE.md](docs/VOICE.md).
+## Getting started
+These steps assume no programming experience. Everything you type goes into a **terminal**: the text window
+where you type commands. Open one from your applications menu (it may be called "Terminal" or "Console").
+Type or paste each command, then press **Enter**. When a command asks for your password, type it and press
+Enter. Nothing appears on screen while you type a password; that is normal.
 
+### 1. Check what you need
+- **Linux:** COS is made for Debian, Ubuntu and Arch Linux, and the systems based on them (Linux Mint, Pop!_OS,
+  Manjaro, EndeavourOS). The installer also has package lists for Fedora and openSUSE.
+- **Graphics card (recommended):** a card with 4 GB of memory or more runs the assistants quickly. Without one,
+  COS runs on the processor, which works but is slow. On an **NVIDIA** card, install NVIDIA's own driver first
+  (your system's driver manager has it); the command `nvidia-smi` must show your card.
+- **Disk space:** the default selection is English Wikipedia without pictures (about 50 GB), the Electronics
+  Stack Exchange (about 4 GB), the four assistants (about 3 GB each), and room for the search indexes. Plan for
+  about 90 GB. For a small first try, untick Wikipedia in the library screen.
+- **Internet**, only while installing. Afterwards COS works fully offline.
+- **git**, the tool that downloads COS. If `git --version` says "command not found", install it:
+
+  | Your system | Command |
+  |---|---|
+  | Debian, Ubuntu, Mint, Pop!_OS | `sudo apt install git` |
+  | Arch, Manjaro, EndeavourOS | `sudo pacman -S git` |
+  | Fedora | `sudo dnf install git` |
+
+### 2. Download and install
 ```bash
-git clone https://github.com/bremnerlg/COS.git && cd COS && ./install.sh
+git clone https://github.com/bremnerlg/COS.git
+cd COS
+./install.sh
 ```
+The installer opens a series of screens. Move with the **arrow keys**, tick or untick an item with the **space
+bar**, and press **Enter** to accept. **Tab** moves to the OK and Cancel buttons. If you are unsure, keep the
+suggested answer and press Enter: the defaults are chosen for your computer.
 
-Then start it with `cos` in any folder.
+It asks, in order:
+1. **Where the assistants run:** your graphics card is listed first when COS can use it.
+2. **Which assistants to install:** all four (C3P0, WALL-E, COS and Skynet) are ticked; untick any you do not want.
+3. **Your library:** a folder for downloads (by default `~/cos-data`, inside your home folder), which offline
+   archives to download (Wikipedia, Wiktionary, 49 Stack Exchange sites and more), and a folder of your own books
+   (PDF, EPUB or Markdown) if you have one.
+4. **Voice (optional):** talk to the assistant and hear its replies, and pick its voice.
+5. **Options:** whether to build the search indexes for the archives now. Wikipedia's takes hours, so it is off
+   by default; the library can only be searched once you have run `cos-index` (see below). Then a summary of
+   your answers, before anything is installed.
 
-It needs bash, git, sudo, and curl or wget; on an NVIDIA card it also needs the proprietary driver (`nvidia-smi`
-must work). The installer installs every other package it needs, only those that are missing, and asks for your
-sudo password once.
+The installer then asks for your password once, to install the system packages COS needs, and downloads and sets
+up everything else. Large archives can take hours to download and index. If it stops (for example, the
+connection drops), run `./install.sh --config ~/.config/cos/answers.env`: it keeps your answers and continues
+where it left off.
 
-The wizard asks where the model runs, which assistants to install, which Kiwix archives to download (82 to choose
-from: Wikipedia and its topic selections, Wiktionary and the other Wikimedia sites, 49 Stack Exchange sites), where
-your books are, and whether you want voice. After adding books or archives later, run `cos-index`. See
-[docs/INSTALL.md](docs/INSTALL.md) for `--yes`, `--dry-run`, and how to reproduce a setup on other hardware. Tests:
-`tests/run.sh`. Portability: [docs/PORTING.md](docs/PORTING.md).
+At the end it may ask to add `~/.local/bin` to your terminal's settings. Answer yes: that is where the `cos`
+command lives.
+
+### 3. Start COS
+Open a **new** terminal and type:
+```bash
+cos
+```
+Type a question and press Enter. COS answers from its offline library when the question needs facts.
+
+| To do this | Press or type |
+|---|---|
+| Choose another assistant (C3P0, WALL-E, COS, Skynet) | **Ctrl+L**, or type `/model` |
+| Speak instead of typing (with voice installed) | **Alt+V** to start, Alt+V again to finish |
+| Call the assistant by voice | say its name: "Skynet, what time is it?" (turn on with `/voice`, Wake word) |
+| Stop the voice speaking | **Alt+S** |
+| Change voice settings | `/voice` |
+| Search the library and quote it directly | `/ask your question` |
+| List the pages that match a search | `/find your search` |
+| Rename the assistant | `/name NewName` |
+| Make it remember something | `/remember the fact` |
+| Quit | **Ctrl+D**, or **Ctrl+C** twice |
+| Carry on the last conversation later | `cos -c` |
+
+### Adding books and archives later
+- **Books:** copy the files anywhere into your downloads folder (`~/cos-data` unless you chose another), then
+  run `cos-index`. Besides PDF and EPUB, it reads HTML, XML, Word (DOCX), OpenDocument, RTF, plain text, DjVu, and
+  the calibre formats when calibre is installed.
+- **More archives:** run `./install.sh` again from the `COS` folder and tick them in the library screen.
+- `cos-index status` shows what is searchable and what still needs indexing.
+
+### Updating COS
+```bash
+cd COS
+git pull
+./install.sh --config ~/.config/cos/answers.env
+```
+This keeps all your answers and asks no questions; it redoes only what changed. Run `./install.sh` without
+`--config` to change your answers.
+
+### If something goes wrong
+- **"cos: command not found":** open a new terminal. If that does not help, start it as `~/.local/bin/cos`, and
+  run `./install.sh` again to add it to your terminal's settings.
+- **The installer stopped with an error:** run `./install.sh --config ~/.config/cos/answers.env` again. The
+  full log is in `~/.local/state/cos/install.log`.
+- **Very slow answers:** the assistant is running on the processor. Check that your graphics driver works
+  (`nvidia-smi` on NVIDIA), then run `./install.sh` again and choose the graphics card.
+- **No sound or dictation:** run `cos-voice selftest`, and see [docs/VOICE.md](docs/VOICE.md).
+
+COS installs a Pi of its own, so a Pi you already use keeps its settings and conversations.
+
+### More
+- [docs/INSTALL.md](docs/INSTALL.md): every installer option (`--yes`, `--dry-run`, `--seed`), the models,
+  context sizes, and how to copy a setup to another computer.
+- [docs/VOICE.md](docs/VOICE.md): dictation, the wake word, voices and voice commands.
+- [docs/PORTING.md](docs/PORTING.md): other systems and hardware.
+- Developers: `tests/run.sh` runs the test suite.
 
 ## License
 COS is free software under the GNU General Public License, version 3: see [LICENSE](LICENSE).

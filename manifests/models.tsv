@@ -1,9 +1,9 @@
 # id	slot	label	size_mib	min_vram_mib	layers	file	url	sha256	template
-# slot = the picker entry it is meant for (core = R2D2, fast = WALL-E, abl = COS, uabl = Skynet); any model can fill any slot.
+# slot = the picker entry it is meant for (core = C3P0, fast = WALL-E, abl = COS, uabl = Skynet); any model can fill any slot.
 # Each slot lists its models from the weakest hardware to the strongest. The one with a tuned profile (profiles/<slot>) is
 # the slot's default whenever it fits the GPU; larger ones are chosen by hand in the wizard. All Apache-2.0 (Qwen3.5).
 # Templates: tuned 4 GB profiles, "generic", or "generic-fast" (generic with MTP speculative decoding).
-qwen35-4b	core	Qwen3.5-4B UD-Q4_K_XL (R2D2 on a 4 GB card)	2777	3700	32	Qwen3.5-4B-UD-Q4_K_XL.gguf	https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-UD-Q4_K_XL.gguf	b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7	profiles/core
+qwen35-4b	core	Qwen3.5-4B UD-Q4_K_XL (C3P0 on a 4 GB card)	2777	3700	32	Qwen3.5-4B-UD-Q4_K_XL.gguf	https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-UD-Q4_K_XL.gguf	b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7	profiles/core
 qwen35-9b	core	Qwen3.5-9B UD-Q4_K_XL (needs ~8 GB VRAM)	5690	7600	32	Qwen3.5-9B-UD-Q4_K_XL.gguf	https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-UD-Q4_K_XL.gguf	6f5d30666c2d8ae16a306e616d95341dcf3cc46810df84d7e6f5a7d1e4c1b293	generic
 qwen35-27b	core	Qwen3.5-27B UD-Q4_K_XL (needs ~20 GB VRAM)	16805	20000	64	Qwen3.5-27B-UD-Q4_K_XL.gguf	https://huggingface.co/unsloth/Qwen3.5-27B-GGUF/resolve/main/Qwen3.5-27B-UD-Q4_K_XL.gguf	13cb6228344898afa50d963c02ae0d991ae25094eea8837db8d0e452e91c5888	generic
 qwen35-4b-mtp	fast	Qwen3.5-4B IQ4_XS + MTP (WALL-E on a 4 GB card)	2520	3700	32	qwen3.5-4b-mtp/Qwen3.5-4B-IQ4_XS.gguf	https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF/resolve/main/Qwen3.5-4B-IQ4_XS.gguf	b44dc5ed8b8589b237eea6cc732c4e2779c7465f77ee9c05e221b638a41f9ad2	profiles/fast

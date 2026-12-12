@@ -4,8 +4,9 @@
  *  - SentenceChunker: feed text deltas, get whole sentences back as soon as they end; code blocks and tables
  *    become one short description each ("Code block, 12 lines of C."); brief mode stops after the first paragraph.
  *  - speakable: one line of Markdown to plain words (units, symbols and hex read out).
- *  - spokenCommand: "... send it", "... stop listening" at the end of a dictated transcript; "scratch that" alone.
- *  - addressed: whether a heard phrase calls the assistant by its name (the wake word), and the request in it.
+ *  - spokenCommand: "... send it", "... stop listening", "... scratch that" at the end of a dictated transcript; "scratch that" alone.
+ *  - addressed: whether a heard phrase calls the assistant by its name or another form of it (the wake word), and
+ *    the request in it. Names are compared by how they sound, so whisper's spellings of them still match.
  * Reasoning normally arrives as separate thinking deltas and is never passed in here. A model whose chat template
  * leaves <think>...</think> in the answer text is handled too: the chunker drops everything inside the tags, and a
  * lone </think> discards whatever it had not yet spoken.
@@ -28,38 +29,81 @@ const SYMBOLS: [RegExp, string][] = [
   [/≠|!=/g, " not equal to "], [/×/g, " times "], [/÷/g, " divided by "], [/√/g, " square root of "],
   [/π/g, " pi "], [/°/g, " degrees "], [/µ/g, " micro "], [/&/g, " and "], [/%/g, " percent"],
 ];
-const ABBREV = /\b(e\.g|i\.e|etc|vs|approx|Mr|Mrs|Dr|Fig|No)\.$/i;
-const unitPattern = new RegExp(
-  `(\\d)\\s?(${UNITS.map(([u]) => u.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?![\\p{L}\\d])`, "gu");
+const REGEX_SPECIAL_CHARACTER = /[.*+?^${}()|[\]\\]/g;
+const escapeForRegex = (text: string) => text.replace(REGEX_SPECIAL_CHARACTER, "\\$&");
+
+const NUMBER_WITH_UNIT = new RegExp(
+  `(\\d)\\s?(${UNITS.map(([unit]) => escapeForRegex(unit)).join("|")})(?![\\p{L}\\d])`, "gu");
 const unitWord = new Map(UNITS);
+const HEX_NUMBER = /\b0x([0-9a-fA-F]+)\b/g;
+const LONGEST_SPELLED_HEX = 8;
+
+// Markdown and other markup, in the order speakable removes it
+const ALL_CAPITALS_NAME = /^[\p{Lu}\d]{2,6}$/u;
+const HAS_DIGIT = /\d/;
+const HTML_TAG = /<[^>]+>/g;
+const IMAGE = /!\[([^\]]*)\]\([^)]*\)/g;
+const LINK = /\[([^\]]+)\]\([^)]*\)/g;
+const BARE_URL = /https?:\/\/\S+/g;
+const HEADING_MARK = /^\s{0,3}#{1,6}\s+/;
+const BLOCK_QUOTE_MARK = /^\s*>\s?/;
+const LIST_MARK = /^\s*(?:[-*+]|\d+[.)])\s+/;
+const HORIZONTAL_RULE = /^\s*[-*_]{3,}\s*$/;
+const INLINE_CODE = /`([^`]*)`/g;
+const EMPHASIS = /(\*\*|__|\*|_|~~)(?=\S)([^]*?\S)\1/g;
+const EMOJI = /[\p{Extended_Pictographic}\u{FE0F}]/gu;
+const LEFTOVER_MARKUP = /[*_#|`~<>{}\[\]\\]/g;
+const WHITESPACE_RUN = /\s+/g;
+
+// how a line of a streamed reply starts
+const MAY_BECOME_BLOCK = /^\s*(`|~|\||#)/;
+const CODE_FENCE = /^\s*(```|~~~)\s*([\w+#.-]*)/;
+const TABLE_ROW = /^\s*\|/;
+const TABLE_SEPARATOR_ROW = /^\s*\|?[\s:|-]+\|?\s*$/;
+const HEADING = /^\s{0,3}#{1,6}\s/;
+const HAS_WORD = /[\p{L}\d]/u;
+
+// where a sentence ends, and the periods that do not end one
+const SENTENCE_END = /[.!?]+["')\]]*\s+/g;
+const ABBREVIATION = /\b(e\.g|i\.e|etc|vs|approx|Mr|Mrs|Dr|Fig|No)\.$/i;
+const LIST_NUMBER = /^(?:[-*+]\s*)?(?:\d+|[a-zA-Z]|[ivx]+)[.)]$/;
+const INITIAL = /\b[A-Z]\.$/;
+
+const THINK_OPEN = "<think>";
+const THINK_CLOSE = "</think>";
+
+/** how an all-capitals name is read: as a word, or letter by letter when it has digits (a zero as "oh") */
+const nameAsSaid = (name: string) => HAS_DIGIT.test(name)
+  ? [...name].map((c) => (HAS_DIGIT.test(c) ? DIGIT_SOUNDS[Number(c)] : c)).join(" ")
+  : name.toLowerCase();
 
 /** Hex like 0x3FF4 read as "hex 3 F F 4" (long values are not spelled out). */
 function readHex(s: string): string {
-  return s.replace(/\b0x([0-9a-fA-F]+)\b/g, (_m, h: string) =>
-    h.length > 8 ? "a long hex number" : `hex ${h.toUpperCase().split("").join(" ")}`);
+  return s.replace(HEX_NUMBER, (_m, h: string) =>
+    h.length > LONGEST_SPELLED_HEX ? "a long hex number" : `hex ${h.toUpperCase().split("").join(" ")}`);
 }
 
-/** One line of Markdown to plain spoken words. An all-capitals NAME (the assistant's, e.g. "AM") is read as a word,
- * not spelled out or taken for a time of day. */
+/** One line of Markdown to plain spoken words. An all-capitals NAME (the assistant's) is read as a word ("COS"),
+ * not spelled out or taken for a time of day; one with digits is read letter by letter ("C3P0": C three P oh). */
 export function speakable(line: string, name = ""): string {
   let s = line;
-  if (name && /^[\p{Lu}\d]{2,6}$/u.test(name)) s = s.replace(new RegExp(`\\b${name}\\b`, "g"), name.toLowerCase());
-  s = s.replace(/<[^>]+>/g, " ");                                  // HTML tags
-  s = s.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");                  // images
-  s = s.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");                   // links -> their text
-  s = s.replace(/https?:\/\/\S+/g, " a link ");                    // bare URLs
-  s = s.replace(/^\s{0,3}#{1,6}\s+/, "");                          // headings
-  s = s.replace(/^\s*>\s?/, "");                                   // block quotes
-  s = s.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "");                   // list markers
-  s = s.replace(/^\s*[-*_]{3,}\s*$/, "");                          // horizontal rules
-  s = s.replace(/`([^`]*)`/g, "$1");                               // inline code: read plainly
-  s = s.replace(/(\*\*|__|\*|_|~~)(?=\S)([^]*?\S)\1/g, "$2");       // bold, italic, strike
+  if (name && ALL_CAPITALS_NAME.test(name)) s = s.replace(new RegExp(`\\b${escapeForRegex(name)}\\b`, "g"), nameAsSaid(name));
+  s = s.replace(HTML_TAG, " ");
+  s = s.replace(IMAGE, "$1");
+  s = s.replace(LINK, "$1");
+  s = s.replace(BARE_URL, " a link ");
+  s = s.replace(HEADING_MARK, "");
+  s = s.replace(BLOCK_QUOTE_MARK, "");
+  s = s.replace(LIST_MARK, "");
+  s = s.replace(HORIZONTAL_RULE, "");
+  s = s.replace(INLINE_CODE, "$1");
+  s = s.replace(EMPHASIS, "$2");
   s = readHex(s);
-  s = s.replace(unitPattern, (_m, d: string, u: string) => `${d} ${unitWord.get(u) ?? u}`);
-  for (const [re, w] of SYMBOLS) s = s.replace(re, w);
-  s = s.replace(/[\p{Extended_Pictographic}\u{FE0F}]/gu, "");      // emoji
-  s = s.replace(/[*_#|`~<>{}\[\]\\]/g, " ");                        // leftover markup
-  return s.replace(/\s+/g, " ").trim();
+  s = s.replace(NUMBER_WITH_UNIT, (_m, digit: string, unit: string) => `${digit} ${unitWord.get(unit) ?? unit}`);
+  for (const [symbol, words] of SYMBOLS) s = s.replace(symbol, words);
+  s = s.replace(EMOJI, "");
+  s = s.replace(LEFTOVER_MARKUP, " ");
+  return s.replace(WHITESPACE_RUN, " ").trim();
 }
 
 export type ChunkerOptions = { brief?: boolean; name?: string };
@@ -93,7 +137,7 @@ export class SentenceChunker {
       this.line(line, out);
     }
     // inside a line: speak finished sentences early, unless the line may still become a heading, code or a table
-    if (!this.fence && !/^\s*(`|~|\||#)/.test(this.buf)) {
+    if (!this.fence && !MAY_BECOME_BLOCK.test(this.buf)) {
       const { done, rest } = splitSentences(this.buf);
       if (done.length) { this.buf = rest; for (const s of done) this.say(s, out); }
     }
@@ -122,33 +166,33 @@ export class SentenceChunker {
     this.tagTail = "";
     for (;;) {
       if (this.thinking) {
-        const close = s.indexOf("</think>");
+        const close = s.indexOf(THINK_CLOSE);
         if (close < 0) { this.tagTail = partialTag(s); return kept; }
-        s = s.slice(close + 8); this.thinking = false;
+        s = s.slice(close + THINK_CLOSE.length); this.thinking = false;
         continue;
       }
-      const open = s.indexOf("<think>"), close = s.indexOf("</think>");
-      if (close >= 0 && (open < 0 || close < open)) { kept = ""; this.buf = ""; s = s.slice(close + 8); continue; }
+      const open = s.indexOf(THINK_OPEN), close = s.indexOf(THINK_CLOSE);
+      if (close >= 0 && (open < 0 || close < open)) { kept = ""; this.buf = ""; s = s.slice(close + THINK_CLOSE.length); continue; }
       if (open < 0) { this.tagTail = partialTag(s); return kept + s.slice(0, s.length - this.tagTail.length); }
-      kept += s.slice(0, open); s = s.slice(open + 7); this.thinking = true;
+      kept += s.slice(0, open); s = s.slice(open + THINK_OPEN.length); this.thinking = true;
     }
   }
 
   private line(raw: string, out: string[]): void {
-    const fenceMark = raw.match(/^\s*(```|~~~)\s*([\w+#.-]*)/);
+    const fenceMark = raw.match(CODE_FENCE);
     if (this.fence) {
       if (fenceMark) { this.block(describeCode(this.fence.lang, this.fence.lines), out); this.fence = null; }
       else this.fence.lines++;
       return;
     }
     if (fenceMark) { this.endTable(out); this.endParagraph(); this.fence = { lang: fenceMark[2] ?? "", lines: 0 }; return; }
-    if (/^\s*\|/.test(raw)) {
-      if (!/^\s*\|?[\s:|-]+\|?\s*$/.test(raw)) this.tableRows++;   // separator rows don't count
+    if (TABLE_ROW.test(raw)) {
+      if (!TABLE_SEPARATOR_ROW.test(raw)) this.tableRows++;
       return;
     }
     this.endTable(out);
     if (!raw.trim()) { this.endParagraph(); return; }
-    if (/^\s{0,3}#{1,6}\s/.test(raw)) { this.endParagraph(); this.say(raw, out, true); return; }
+    if (HEADING.test(raw)) { this.endParagraph(); this.say(raw, out, true); return; }
     const { done, rest } = splitSentences(raw);
     for (const s of done) this.say(s, out);
     if (rest.trim()) this.say(rest, out);
@@ -172,7 +216,7 @@ export class SentenceChunker {
 
   private say(text: string, out: string[], heading = false): void {
     const s = speakable(text, this.name);
-    if (!/[\p{L}\d]/u.test(s)) return;
+    if (!HAS_WORD.test(s)) return;
     if (this.brief && this.firstDone) {                             // brief: count what is left, say none of it
       if (!heading && !this.countedPara) { this.skipped++; this.countedPara = true; }
       return;
@@ -184,9 +228,9 @@ export class SentenceChunker {
 
 /** the longest end of s that could be the start of a <think> or </think> tag */
 function partialTag(s: string): string {
-  for (let n = Math.min(s.length, 8); n > 0; n--) {
+  for (let n = Math.min(s.length, THINK_CLOSE.length); n > 0; n--) {
     const tail = s.slice(-n);
-    if ("<think>".startsWith(tail) || "</think>".startsWith(tail)) return tail;
+    if (THINK_OPEN.startsWith(tail) || THINK_CLOSE.startsWith(tail)) return tail;
   }
   return "";
 }
@@ -195,14 +239,13 @@ function partialTag(s: string): string {
 export function splitSentences(text: string): { done: string[]; rest: string } {
   const done: string[] = [];
   let start = 0;
-  const re = /[.!?]+["')\]]*\s+/g;
+  const sentenceEnd = new RegExp(SENTENCE_END);
   let m: RegExpExecArray | null;
-  while ((m = re.exec(text))) {
+  while ((m = sentenceEnd.exec(text))) {
     const end = m.index + m[0].length;
     const candidate = text.slice(start, end).trim();
-    if (ABBREV.test(candidate)) continue;                          // "e.g. " is not the end of a sentence
-    if (/^(?:[-*+]\s*)?(?:\d+|[a-zA-Z]|[ivx]+)[.)]$/.test(candidate)) continue; // "1. ", "b) ": a list number
-    if (/\b[A-Z]\.$/.test(candidate) && candidate.length > 2) continue; // initials, "U.S."
+    if (ABBREVIATION.test(candidate) || LIST_NUMBER.test(candidate)) continue;
+    if (INITIAL.test(candidate) && candidate.length > 2) continue;
     done.push(candidate);
     start = end;
   }
@@ -222,42 +265,172 @@ export function describeCode(lang: string, lines: number): string {
   return name ? `Code block, ${n} of ${name}.` : `Code block, ${n}.`;
 }
 
-export type SpokenCommand = { text: string; action: "send" | "clear" | "stop" | null };
+const SCRATCH_PHRASES = ["scratch that", "clear that", "delete that"];
+const STOP_PHRASES = ["stop listening", "stop conversation", "goodbye"];
+const SEND_PHRASES = ["send it", "send that"];
+const anyOf = (phrases: string[]) => `(${phrases.join("|")})`;
+/** the words before PHRASES at the end of a transcript, with the commas and full stops between them dropped */
+const endingWith = (phrases: string[]) => new RegExp(`^(.*?)[,.\\s]*\\b${anyOf(phrases)}[.!\\s]*$`, "i");
 
-/** Voice commands said at the end of (or instead of) a dictated prompt. */
+const TRAILING_PUNCTUATION = /[.!?,\s]+$/;
+const SCRATCH_ALONE = new RegExp(`^${anyOf(SCRATCH_PHRASES)}$`);
+const ENDS_WITH_SCRATCH = new RegExp(`\\b${anyOf(SCRATCH_PHRASES)}$`);
+const ENDS_WITH_STOP = endingWith(STOP_PHRASES);
+const ENDS_WITH_SEND = endingWith(SEND_PHRASES);
+
+export type SpokenCommand = { text: string; action: "send" | "clear" | "drop" | "stop" | null };
+
+/** Voice commands said at the end of (or instead of) a dictated prompt: the phrases that end a recording in cos-voice
+ * (ends_with_stop). "scratch that" alone takes the last dictation back ("clear"); after other words it drops only
+ * this dictation ("drop"). */
 export function spokenCommand(transcript: string): SpokenCommand {
   const t = transcript.trim();
-  const bare = t.replace(/[.!?,\s]+$/, "").toLowerCase();
-  if (/^(scratch that|clear that|delete that)$/.test(bare)) return { text: "", action: "clear" };
-  if (bare === "goodbye") return { text: "", action: "stop" };
-  const stop = t.match(/^(.*?)[,.\s]*\b(stop listening|stop conversation)[.!\s]*$/i);
+  const bare = t.replace(TRAILING_PUNCTUATION, "").toLowerCase();
+  if (SCRATCH_ALONE.test(bare)) return { text: "", action: "clear" };
+  if (ENDS_WITH_SCRATCH.test(bare)) return { text: "", action: "drop" };
+  const stop = t.match(ENDS_WITH_STOP);
   if (stop) return { text: stop[1].trim(), action: "stop" };
-  const send = t.match(/^(.*?)[,.\s]*\b(send it|send that|send)[.!\s]*$/i);
+  const send = t.match(ENDS_WITH_SEND);
   if (send) return { text: send[1].trim(), action: "send" };
   return { text: t, action: null };
 }
 
-const FILLER = new Set(["hey", "hi", "hello", "ok", "okay", "oh", "so", "um", "uh", "er", "well", "right", "excuse", "me", "dear"]);
-const fold = (w: string) => w.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]/gu, "");
+// ---------- hearing the assistant's name ----------
+// Whisper writes a name the way it guesses it: "C3P0" may come back as "C-3PO", "See Threepio" or "C three P O",
+// "Skynet" as "Sky Net" or "Skylit", "WALL-E" as "Wally". A name and what was heard are both turned into how they
+// sound, and compared that way.
 
-/** Is a heard phrase addressed to NAME? The name must open it (after words like "hey" or "okay") or close it, as one
- * word or split in two ("Sky net"); a name in the middle of a sentence is only a mention. Returns the request without
- * the name ("" when the name was said alone), or null when the phrase is not addressed to NAME. */
-export function addressed(transcript: string, name: string): string | null {
-  const want = fold(name);
-  if (!want) return null;
-  const words = transcript.trim().split(/\s+/).filter(Boolean);
-  const keys = words.map(fold);
-  const at = (i: number, n: number) => keys.slice(i, i + n).join("") === want;
-  const tidy = (ws: string[]) => ws.join(" ").replace(/^[\s,.;:!?-]+/, "").replace(/[\s,;:-]+$/, "").trim();
-  let i = 0;
-  while (i < keys.length && FILLER.has(keys[i]) && !at(i, 1)) i++;
-  for (const n of [1, 2]) if (i < keys.length && at(i, n)) return tidy(words.slice(i + n));
-  for (const n of [1, 2]) {
-    const j = keys.length - n;
-    if (j > 0 && at(j, n)) return tidy(words.slice(0, j)).replace(/[,;:]$/, "") + (/[?!.]$/.test(words.at(-1)!) ? words.at(-1)!.slice(-1) : "");
+/** words said before a name that are not part of the request: "Hey Skynet", "Okay, so, Skynet" */
+const FILLER = new Set(["hey", "hi", "hello", "ok", "okay", "oh", "so", "um", "uh", "er", "well", "right", "excuse", "me", "dear"]);
+/** how many words a name may be split into when heard: "Sky net", "C. O. S.", "Central Operating System" */
+const NAME_WORD_COUNTS = [1, 2, 3, 4];
+/** a loose key at least this long may differ from the name's by one sound; at LONG_NAME by two ("Threepio") */
+const FUZZY_NAME = 5;
+const LONG_NAME = 8;
+
+const LETTER_SOUNDS: Record<string, string> = {
+  a: "ay", b: "bee", c: "see", d: "dee", e: "ee", f: "ef", g: "jee", h: "aitch", i: "eye", j: "jay", k: "kay", l: "el",
+  m: "em", n: "en", o: "oh", p: "pee", q: "cue", r: "ar", s: "ess", t: "tee", u: "you", v: "vee", w: "doubleyou",
+  x: "ex", y: "why", z: "zed",
+};
+/** a zero in a name is said like the letter O ("C3P0") */
+const DIGIT_SOUNDS = ["oh", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+
+const WORD_GAP = /[\s—–]+/;
+const LETTERS_OR_DIGITS = /\p{L}+|\p{N}+/gu;
+const ONLY_DIGITS = /^\p{N}+$/u;
+const ACRONYM = /^\p{Lu}{2,4}$/u;
+const ACCENT = /\p{M}/gu;
+/** spellings that sound alike, rewritten to one of them */
+const SAME_SOUND: [RegExp, string][] = [
+  [/ph/g, "f"], [/ck/g, "k"], [/[cq]/g, "k"], [/z/g, "s"], [/x/g, "ks"], [/ee|ea|ie|ey|y(?![aeiou])/g, "i"],
+];
+const DOUBLED_LETTER = /(.)\1+/g;
+const VOWEL_RUN = /[aeiou]+/g;
+const H_AFTER_VOWEL = /(?<=a)h/g;
+
+const LEADING_PUNCTUATION = /^[\s,.;:!?-]+/;
+const TRAILING_PAUSE = /[\s,;:-]+$/;
+const TRAILING_COMMA = /[,;:]$/;
+const ENDS_LIKE_SENTENCE = /[?!.]$/;
+
+const spellOut = (part: string) => ONLY_DIGITS.test(part)
+  ? [...part].map((d) => DIGIT_SOUNDS[Number(d)] ?? d).join("")
+  : [...part.toLowerCase()].map((c) => LETTER_SOUNDS[c] ?? c).join("");
+
+/** the ways a written word may be said. A letter on its own and letters next to digits are said by their names
+ * ("C3P0": see three pee oh); a short word in capitals may be said either way ("COS": koss, or see oh ess). */
+function sayings(word: string): string[] {
+  const parts = word.normalize("NFKD").replace(ACCENT, "").match(LETTERS_OR_DIGITS) ?? [];
+  if (!parts.length) return [];
+  const withDigits = parts.some((p) => ONLY_DIGITS.test(p));
+  const said = parts.map((p) => (withDigits || p.length === 1 || ONLY_DIGITS.test(p) ? spellOut(p) : p.toLowerCase())).join("");
+  const spelled = parts.map(spellOut).join("");
+  return ACRONYM.test(parts.join("")) && spelled !== said ? [said, spelled] : [said];
+}
+
+/** two keys for how a saying sounds: strict keeps the vowels, loose keeps only where they are */
+function soundKeys(saying: string): { strict: string; loose: string } {
+  let strict = saying;
+  for (const [spelling, sound] of SAME_SOUND) strict = strict.replace(spelling, sound);
+  strict = strict.replace(DOUBLED_LETTER, "$1");
+  const loose = strict.replace(VOWEL_RUN, "a").replace(H_AFTER_VOWEL, "").replace(DOUBLED_LETTER, "$1");
+  return { strict, loose };
+}
+
+/** how WORDS may sound together: every combination of their sayings */
+function spanKeys(words: string[]): { strict: string; loose: string }[] {
+  let combos = [""];
+  for (const w of words) {
+    const ways = sayings(w);
+    if (!ways.length) continue;
+    combos = combos.flatMap((c) => ways.map((way) => c + way));
   }
-  return null;
+  return combos.filter(Boolean).map(soundKeys);
+}
+
+function editDistance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length];
+}
+
+/** How far WORDS sound from the name: 0 when they sound the same, the number of sounds that differ when the name is
+ * long enough to allow it (one, two from LONG_NAME), Infinity when they do not match. Short names must sound the same. */
+function nameDistance(words: string[], name: { strict: string; loose: string }[]): number {
+  let best = Infinity;
+  for (const heard of spanKeys(words)) for (const want of name) {
+    if (heard.strict === want.strict) return 0;
+    if (want.loose.length < FUZZY_NAME) continue;
+    const d = editDistance(heard.loose, want.loose);
+    if (d <= (want.loose.length >= LONG_NAME ? 2 : 1)) best = Math.min(best, d);
+  }
+  return best;
+}
+
+/** Is a heard phrase addressed to the assistant, called by any of NAMES (its name and other forms)? The name must
+ * open the phrase (after words like "hey" or "okay"; said twice counts once) or close it; a name in the middle of a
+ * sentence is only a mention. Returns the request without the name ("" when the name was said alone), or null when
+ * the phrase is not addressed to the assistant. */
+export function addressed(transcript: string, names: string | string[]): string | null {
+  const wanted = (Array.isArray(names) ? names : [names]).map((n) => spanKeys(n.trim().split(WORD_GAP))).filter((k) => k.length);
+  if (!wanted.length) return null;
+  const words = transcript.trim().split(WORD_GAP).filter(Boolean);
+  const distance = (from: number, count: number) => from < 0 || from + count > words.length ? Infinity
+    : Math.min(...wanted.map((name) => nameDistance(words.slice(from, from + count), name)));
+  /** how many words from FROM are the name (0: none): the closest match, the longer one when two are as close */
+  const nameAt = (from: number) => {
+    let best = 0, bestDistance = Infinity;
+    for (const count of NAME_WORD_COUNTS) {
+      const d = distance(from, count);
+      if (d <= bestDistance && d < Infinity) { best = count; bestDistance = d; }
+    }
+    return best;
+  };
+  const tidy = (ws: string[]) => ws.join(" ").replace(LEADING_PUNCTUATION, "").replace(TRAILING_PAUSE, "").trim();
+  const isFiller = (w: string) => FILLER.has(sayings(w)[0] ?? "");
+
+  let i = 0;
+  while (i < words.length && isFiller(words[i]) && !nameAt(i)) i++;
+  if (i < words.length && nameAt(i)) {
+    let after = i + nameAt(i);
+    while (after < words.length && nameAt(after)) after += nameAt(after);
+    return tidy(words.slice(after));
+  }
+  const lastWord = words.at(-1) ?? "";
+  const sentenceMark = ENDS_LIKE_SENTENCE.test(lastWord) ? lastWord.slice(-1) : "";
+  let count = 0, bestDistance = Infinity;
+  for (const n of NAME_WORD_COUNTS) {
+    const d = words.length - n > 0 ? distance(words.length - n, n) : Infinity;
+    if (d <= bestDistance && d < Infinity) { count = n; bestDistance = d; }
+  }
+  if (!count) return null;
+  const request = tidy(words.slice(0, words.length - count)).replace(TRAILING_COMMA, "");
+  return ENDS_LIKE_SENTENCE.test(request) ? request : request + sentenceMark;
 }
 
 /** the visible text of a message: its text parts (a plain string as it is); thinking and tool calls are left out */

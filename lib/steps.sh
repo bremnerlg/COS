@@ -655,4 +655,26 @@ install_all() {
   done
   lookup_report
   log "COS is installed. Start it with: cos"
+  path_setup
+}
+
+# path_setup: cos and the other commands are in ~/.local/bin. When the shell does not look there yet, offer to add it
+# to the shell's startup file (asked only of a person at a terminal, or taken as yes with --yes); otherwise say how.
+path_setup() {
+  local bin="$ENCY_HOME/.local/bin" rc line='export PATH="$HOME/.local/bin:$PATH"'
+  case ":$PATH:" in *":$bin:"*) return 0 ;; esac
+  case "${SHELL##*/}" in
+    zsh) rc="$ENCY_HOME/.zshrc" ;;
+    bash) rc="$ENCY_HOME/.bashrc" ;;
+    fish) log "your terminal does not look in ~/.local/bin yet: run  fish_add_path ~/.local/bin  then type cos"; return 0 ;;
+    *) rc="$ENCY_HOME/.profile" ;;
+  esac
+  if grep -qsF "$line" "$rc"; then log "open a new terminal, then type cos (~/.local/bin is added in $rc)"; return 0; fi
+  if [ "$ENCY_DRY_RUN" != 1 ] && { [ "$ENCY_YES" = 1 ] || interactive; } && ui_yesno \
+       "Your terminal does not look in ~/.local/bin, where cos is installed. Add it to $rc, so that typing cos works in every new terminal?" y; then
+    printf '\n# COS: its commands are in ~/.local/bin\n%s\n' "$line" >>"$rc"
+    log "added ~/.local/bin to $rc: open a new terminal, then type cos"
+  else
+    log "to start COS, type ~/.local/bin/cos, or add this line to $rc and open a new terminal: $line"
+  fi
 }

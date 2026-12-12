@@ -33,11 +33,11 @@ install it (`whiptail`, `newt` or `libnewt`); answer no to get plain questions i
    toolkit. On an RTX 3050 Laptop (4 GB) the CUDA 13 build is faster than Vulkan with Qwen3.5-4B (prompt 22 to 41%,
    generation 12 to 18%), but it takes about 150 MiB more VRAM, which on a 4 GB card leaves room for less context
    (`cartridges/bench/SUMMARY.md`).
-2. **Assistants:** tick the entries for Pi's `/model` picker: Normal (R2D2), Normal fast (WALL-E), Abliterated (COS)
+2. **Assistants:** tick the entries for Pi's `/model` picker: Normal (C3P0), Normal fast (WALL-E), Abliterated (COS)
    and Ultra-abliterated (Skynet). `manifests/models.tsv` offers three models for each, from the weakest hardware to
    the strongest (4B, 9B, 27B), and five for Skynet (2B to 35B-A3B). Each gets its tuned 4B model when that fits the
    GPU (the setup measured on a 4 GB card), else the largest that fits, else the smallest; the checklist shows it
-   with its size and fit ("fits GPU", "partial offload, slower", "CPU only, slow"). Normal and Normal (fast) are
+   with its size and fit ("fits GPU", "partial offload, slower", "CPU only, slow"). All four are
    ticked by default. Answering yes to "Choose the exact model for each assistant?" opens a menu of every model that
    can run, for each ticked entry; the larger models are chosen there. The picker lists only the ticked assistants, each with the
    context size of its profile.
@@ -241,7 +241,7 @@ Pi's own limit subtracts an estimate of the prompt that runs high, while llama-s
   (`AGENTS.md.bak-<time>`) and keeps the lines that no version of COS's file has below the block.
 - The persona extension moves your rules to the end of the system prompt, next to the conversation, where a small
   model follows them best. A line in them that starts with `Reminder:` is also added to every message you send.
-- `~/.config/cos/agent.json` holds the models' names and the language style. Every model ships named (R2D2,
+- `~/.config/cos/agent.json` holds the models' names and the language style. Every model ships named (C3P0,
   WALL-E, COS, Skynet); `/name` in Pi renames the model in use. The style is formal British English with no slang by
   default; add `"style": "..."` to the file to change it. `settings.json` keeps your own values across reinstalls
   too.

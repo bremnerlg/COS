@@ -28,9 +28,12 @@
 #   VOICE_AUDIO_CTX=auto (whisper's audio window fits each clip: faster on short ones; 0 = always 30 s)
 #   VOICE_AUDIO_PAD=128 (frames of margin on a fitted window; more is slower and a little more accurate)
 #   VOICE_LEVEL=1% (what counts as quiet; raise it by hand if the room's floor keeps segments open)
+#   VOICE_ONSET=0.02 (seconds of sound that start a recording part; sox drops them, so longer would cut off the
+#   first sound of a sentence, the "S" of "Skynet")
 #   VOICE_DATA  folder with voices.tsv and vocab/ (default ~/.local/share/cos-voice, else the repo manifests)
 #   VOICE_CONTEXT  file with the conversation on screen (Pi writes it); its words steer the prompt (default: STATE/context.txt)
 #   VOICE_DOMAINS  vocabulary domains to prefer when the conversation gives no hint (default: electronics embedded computing)
+#   VOICE_NAMES    the assistant's name and its other forms, comma-separated: they close the prompt (Pi sets it)
 #   VOICE_PROMPT   a fixed whisper prompt instead of the built one ("none" = no prompt)
 set -euo pipefail
 
@@ -45,6 +48,7 @@ REPO_MANIFESTS="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd
 VOICE_DATA="${VOICE_DATA:-$HOME/.local/share/cos-voice}"
 VOICE_STT="${VOICE_STT:-auto}"; VOICE_PRESET="${VOICE_PRESET:-robot}"; VOICE_EARCONS="${VOICE_EARCONS:-1}"
 VOICE_STOP="${VOICE_STOP:-pause}"; VOICE_PAUSE="${VOICE_PAUSE:-2}"; VOICE_SEGMENT="${VOICE_SEGMENT:-0.8}"; VOICE_LEVEL="${VOICE_LEVEL:-1%}"
+VOICE_ONSET="${VOICE_ONSET:-0.02}"
 VOICE_MAX_SEG="${VOICE_MAX_SEG:-10}"
 SELFTEST_TEXT="the quick brown fox jumps over the lazy dog"
 mkdir -p "$STATE"
@@ -52,6 +56,8 @@ mkdir -p "$STATE"
 have() { command -v "$1" >/dev/null 2>&1; }
 err()  { printf 'cos-voice: %s\n' "$*" >&2; }
 alive() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
+# drop_pid FILE PID: remove a pid file only while it still names PID (a newer recording may have written its own)
+drop_pid() { [ "$(cat "$1" 2>/dev/null)" != "$2" ] || rm -f "$1"; }
 
 # data_file NAME: installed copy first, then the repo manifest (voices.tsv; vocab -> the voice-vocab folder)
 data_file() {
@@ -65,12 +71,13 @@ data_file() {
 #   - the domains the conversation (VOICE_CONTEXT) uses share the space by how many of their terms it uses; with no
 #     such hint, the preferred domains (VOICE_DOMAINS) share it equally. Each domain gives its first terms.
 #   - the terms that appear in the conversation itself close the list, spelled as in the vocabulary.
+#   - the assistant's name and its usual forms (VOICE_NAMES, comma-separated) come last of all: the wake word.
 build_prompt() {
-  local ctx="${VOICE_CONTEXT:-$STATE/context.txt}" dir
+  local ctx="${VOICE_CONTEXT:-$STATE/context.txt}" dir files=""
   if [ -n "${VOICE_PROMPT:-}" ]; then [ "$VOICE_PROMPT" = none ] || printf '%s\n' "$VOICE_PROMPT"; return 0; fi
-  dir=$(data_file vocab); [ -d "$dir" ] || return 0
-  { [ -f "$ctx" ] && tail -c 4000 "$ctx" | tr '\n' ' '; printf '\n'; } | awk -v files="$(printf '%s\n' "$dir"/*.txt)" -v pref="${VOICE_DOMAINS:-electronics embedded computing}" \
-      -v budget="${PROMPT_CHARS:-560}" '
+  dir=$(data_file vocab); [ ! -d "$dir" ] || files=$(printf '%s\n' "$dir"/*.txt)
+  { [ -f "$ctx" ] && tail -c 4000 "$ctx" | tr '\n' ' '; printf '\n'; } | awk -v files="$files" -v pref="${VOICE_DOMAINS:-electronics embedded computing}" \
+      -v budget="${PROMPT_CHARS:-560}" -v names="${VOICE_NAMES:-}" '
     function norm(x) { x = " " tolower(x) " "; gsub(/[^a-z0-9+#.\x27-]+/, " ", x); return x }
     NR == 1 { ctx = norm($0) }
     END {
@@ -98,6 +105,7 @@ build_prompt() {
           if (c + length(t) + 2 > share) break
           inlist[t] = 1; out[++n] = t; c += length(t) + 2 } }
       for (i = 1; i <= ns; i++) out[++n] = said[i]
+      nn = split(names, nm, /, */); for (i = 1; i <= nn; i++) { t = nm[i]; gsub(/^ +| +$/, "", t); if (t != "") out[++n] = t }
       if (n == 0) exit
       s = "Glossary: " out[1]; for (i = 2; i <= n; i++) s = s ", " out[i]; print s "."
     }'
@@ -130,10 +138,15 @@ no_stt() {
   else echo "no speech recognizer: run ./install.sh with Dictation ticked, or install Superwhisper"; fi
 }
 
-# clean_transcript: join lines, drop whisper's non-speech markers ([BLANK_AUDIO], (music), *cough*), trim spaces;
-# punctuation alone (whisper's answer to silence) becomes nothing
+# whisper's non-speech markers: [BLANK_AUDIO], (music), *cough*
+NOISE_IN_BRACKETS='\[[^]]*\]'
+NOISE_IN_PARENTHESES='\([^)]*\)'
+NOISE_IN_ASTERISKS='\*[^*]*\*'
+# clean_transcript: join lines, drop the non-speech markers, trim spaces; punctuation alone (whisper's answer to
+# silence) becomes nothing
 clean_transcript() {
-  tr '\n' ' ' | sed -E 's/\[[^]]*\]//g; s/\([^)]*\)//g; s/\*[^*]*\*//g; s/[[:space:]]+/ /g; s/^ //; s/ $//' \
+  tr '\n' ' ' \
+    | sed -E "s/$NOISE_IN_BRACKETS//g; s/$NOISE_IN_PARENTHESES//g; s/$NOISE_IN_ASTERISKS//g; s/[[:space:]]+/ /g; s/^ //; s/ \$//" \
     | awk '/[[:alnum:]]/'
 }
 
@@ -190,7 +203,7 @@ record() {
   else err "no recorder: install sox (rec), pipewire (pw-record) or alsa-utils (arecord)"; return 3; fi
   rpid=$!; echo "$rpid" >"$STATE/rec.pid"
   wait "$rpid" || rc=$?
-  rm -f "$STATE/rec.pid"
+  drop_pid "$STATE/rec.pid" "$rpid"
   if [ ! -s "$wav" ] && rec_failed "$rc" "$log"; then return 3; fi
   return 0
 }
@@ -203,10 +216,12 @@ rec_failed() {
   err "recording failed (exit $1): $(tail -n 2 "$2" | tr '\n' ' ')check the microphone"
 }
 
-# ends_with_stop TEXT: the text ends with a stop phrase ("stop listening", "send it", ...)
+# the phrases that end a recording; Pi's voice extension (speech-text.ts, spokenCommand) acts on the same ones
+STOP_PHRASES='stop listening|stop conversation|goodbye|send it|send that|scratch that|clear that|delete that'
+# ends_with_stop TEXT: the text ends with a stop phrase, as a whole word
 ends_with_stop() {
   printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[[:space:][:punct:]]+$//' \
-    | grep -qE '(^|[^a-z])(stop listening|stop conversation|goodbye|send it|send that|scratch that|clear that|delete that)$'
+    | grep -qE "(^|[^a-z])($STOP_PHRASES)\$"
 }
 
 # size_of FILE: bytes, 0 when missing
@@ -231,7 +246,7 @@ listen_segments() {
     local rdir; run=$((run + 1)); k=1; rec_ended=""; capped=0; gap=""
     rdir="$dir/r$(printf '%03d' "$run")"; mkdir -p "$rdir"
     timeout -s INT "$max" rec -q -c 1 -r 16000 -b 16 "$rdir/s.wav" \
-      silence 1 0.1 "$VOICE_LEVEL" 1 "$VOICE_SEGMENT" "$VOICE_LEVEL" : newfile : restart 2>>"$log" &
+      silence 1 "$VOICE_ONSET" "$VOICE_LEVEL" 1 "$VOICE_SEGMENT" "$VOICE_LEVEL" : newfile : restart 2>>"$log" &
     rpid=$!; echo "$rpid" >"$STATE/rec.pid"
   }
   start_rec; start=${EPOCHREALTIME//[!0-9]/}
@@ -249,6 +264,7 @@ listen_segments() {
         if [ "$mode" != key ] && [ -n "$t" ] && ends_with_stop "$t"; then break; fi
       fi
       if ! kill -0 "$rpid" 2>/dev/null; then                            # finish, --max, or a capped segment
+        if [ -e "$next" ]; then k=$((k + 1)); continue; fi               # segments recorded while transcribing
         if [ "$capped" != 1 ] || elapsed "$start" "$(usecs "$max")"; then break; fi
         start_rec; continue
       fi
@@ -268,7 +284,7 @@ listen_segments() {
   [ -z "$text" ] || printf '%s\n' "$text"
 }
 # helpers of listen_segments (they share its variables)
-rec_done() { [ -z "${rec_ended:-}" ] || return 0; rec_ended=1; wait "$rpid" 2>/dev/null || rrc=$?; rm -f "$STATE/rec.pid"; [ -f "$STATE/cancel" ] || [ "${capped:-}" = 1 ] || beep stop >&2; }
+rec_done() { [ -z "${rec_ended:-}" ] || return 0; rec_ended=1; wait "$rpid" 2>/dev/null || rrc=$?; drop_pid "$STATE/rec.pid" "$rpid"; [ -f "$STATE/cancel" ] || [ "${capped:-}" = 1 ] || beep stop >&2; }
 stop_rec() { kill -0 "$rpid" 2>/dev/null && kill -INT "$rpid" 2>/dev/null; rec_done; }
 # usecs A [B]: A - B seconds, in whole microseconds
 usecs() { awk -v a="$1" -v b="${2:-0}" 'BEGIN { printf "%d\n", (a - b) * 1000000 }'; }
@@ -290,7 +306,7 @@ listen() {
   [ "$(stt_backend)" != none ] || { err "$(no_stt)"; return 2; }
   if alive "$STATE/listen.pid"; then err "already listening (cos-voice finish to stop)"; return 4; fi
   echo $$ >"$STATE/listen.pid"; rm -f "$STATE/cancel"
-  trap 'rm -f "$STATE/listen.pid" "$STATE/rec.pid"' EXIT
+  trap '[ "$(cat "$STATE/listen.pid" 2>/dev/null)" != $$ ] || rm -f "$STATE/listen.pid" "$STATE/rec.pid"' EXIT
   beep start
   if have rec; then
     [ "$wait" != 0 ] || wait=$max
@@ -306,6 +322,7 @@ listen() {
   beep stop
   if [ "$(size_of "$wav")" -lt "$MIN_SPEECH" ]; then return 0; fi
   text=$(transcribe "$wav") || return $?
+  if [ -f "$STATE/cancel" ]; then rm -f "$STATE/cancel"; return 130; fi
   printf '%s\n' "$text"
 }
 
@@ -318,7 +335,9 @@ stop() {
   local p
   if alive "$STATE/say.pid"; then p=$(cat "$STATE/say.pid"); kill_tree "$p"; fi
   rm -f "$STATE/say.pid"
-  if alive "$STATE/rec.pid"; then touch "$STATE/cancel"; kill -INT "$(cat "$STATE/rec.pid")" 2>/dev/null || true; fi
+  # a listen still transcribing (its recorder already stopped) is cancelled too
+  if alive "$STATE/listen.pid" || alive "$STATE/rec.pid"; then touch "$STATE/cancel"; fi
+  if alive "$STATE/rec.pid"; then kill -INT "$(cat "$STATE/rec.pid")" 2>/dev/null || true; fi
   return 0
 }
 

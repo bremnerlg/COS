@@ -15,12 +15,13 @@ export const DEFAULT_STYLE =
   "colloquialisms or street talk.";
 // the shipped names of the models in the /model picker (pi-agent/models.json)
 export const DEFAULT_NAMES: Record<string, string> = {
-  "qwen3.5-4b": "R2D2", "qwen3.5-4b-fast": "WALL-E", "qwen3.5-4b-abl": "COS", "qwen3.5-4b-uabl": "Skynet",
+  "qwen3.5-4b": "C3P0", "qwen3.5-4b-fast": "WALL-E", "qwen3.5-4b-abl": "COS", "qwen3.5-4b-uabl": "Skynet",
 };
 
-// other ways to say a shipped name; they apply while the model keeps that name
+// other names a shipped name answers to; they apply while the model keeps that name. The first two are the ones the
+// model is told about; the rest are ways whisper writes the name.
 export const DEFAULT_ALIASES: Record<string, string[]> = {
-  R2D2: ["Artoo", "Artoo-Detoo", "Artoo Deetoo", "R2", "R2-D2"], "WALL-E": ["Wall-E", "Wally", "Walle"],
+  C3P0: ["Seethreepeeoh", "Protocol", "C-3PO", "Threepio"], "WALL-E": ["Wall-E", "Wally", "Walle"],
   COS: ["C.O.S.", "Central Operating System"], Skynet: ["Sky Net"],
 };
 

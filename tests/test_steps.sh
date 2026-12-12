@@ -171,3 +171,15 @@ t_step_books_indexes_the_data_folder() { setup_cfg; local b="$HOME/.local/bin"; 
   step_books 2>/dev/null; eq "$(cat "$TMP/seen")" "$TMP/data"
   ENCY_DRY_RUN=1; has "$(step_books 2>&1)" "books-index"; ENCY_DRY_RUN=0
   kv_set "$ENCY_CONFIG" DATA_DIR "$TMP/nothing"; has "$(step_books 2>&1)" "no books folder"; }
+
+t_path_setup_puts_local_bin_on_the_path_once() { setup_cfg; local out
+  # already on PATH: nothing to do
+  out=$(PATH="$HOME/.local/bin:/usr/bin:/bin" SHELL=/bin/bash path_setup 2>&1); eq "$out" ""; [ ! -e "$HOME/.bashrc" ]
+  # with --yes the line goes into the shell's startup file, once
+  ENCY_YES=1; PATH=/usr/bin:/bin SHELL=/bin/bash path_setup 2>/dev/null; PATH=/usr/bin:/bin SHELL=/bin/bash path_setup 2>/dev/null
+  eq "$(grep -cF 'export PATH="$HOME/.local/bin:$PATH"' "$HOME/.bashrc")" 1
+  PATH=/usr/bin:/bin SHELL=/usr/bin/zsh path_setup 2>/dev/null; grep -qF '.local/bin' "$HOME/.zshrc"
+  has "$(PATH=/usr/bin:/bin SHELL=/usr/bin/fish path_setup 2>&1)" "fish_add_path ~/.local/bin"
+  # unattended (--config, no terminal) or a dry run: only how to do it, no file is changed
+  ENCY_YES=0; out=$(PATH=/usr/bin:/bin SHELL=/bin/sh path_setup 2>&1 </dev/null); has "$out" "~/.local/bin/cos"; [ ! -e "$HOME/.profile" ]
+  ENCY_YES=1 ENCY_DRY_RUN=1; out=$(PATH=/usr/bin:/bin SHELL=/bin/sh path_setup 2>&1); [ ! -e "$HOME/.profile" ]; ENCY_YES=0 ENCY_DRY_RUN=0; }

@@ -18,7 +18,7 @@
       "models": [
         {
           "id": "qwen3.5-4b",
-          "name": "R2D2 (Normal)",
+          "name": "C3P0 (Normal)",
           "reasoning": true,
           "thinkingLevelMap": {
             "off": "off",

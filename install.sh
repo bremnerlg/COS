@@ -93,8 +93,7 @@ ask_models() {
   vram=$(cfg VRAM_MIB); ram=$(ram_mib)
   for slot in core fast abl uabl; do
     id=$(default_for "$slot" "$vram" "$ram"); [ "$id" != skip ] || continue
-    args+=("$slot" "$(slot_name "$slot"): $(cat_field "$id" 3) [$(human "$(cat_field "$id" 4)"), $(fit_label "$(fit "$(cat_field "$id" 4)" "$(cat_field "$id" 5)" "$vram" "$ram")")]" \
-      "$(case "$slot" in core|fast) echo on ;; *) echo off ;; esac)")
+    args+=("$slot" "$(slot_name "$slot"): $(cat_field "$id" 3) [$(human "$(cat_field "$id" 4)"), $(fit_label "$(fit "$(cat_field "$id" 4)" "$(cat_field "$id" 5)" "$vram" "$ram")")]" on)
   done
   for i in 1 2 3; do
     chosen=$(ui_checklist "Assistants for Pi's /model picker (each is one model download)" "${args[@]}") || return 1

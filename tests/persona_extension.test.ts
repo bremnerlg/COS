@@ -86,12 +86,12 @@ test("the identity comes before the user's rules: name and formal British Englis
   assert.match(prompt, /formal British English with British spelling/);
   assert.match(prompt, /no slang/);
   const unnamed = placeRules(PROMPT(""), { name: "", style: DEFAULT_STYLE, aliases: [] }).prompt;
-  assert.match(placeRules(PROMPT(""), { name: "R2D2", style: DEFAULT_STYLE, aliases: ["Artoo", "Artoo-Detoo"] }).prompt, /Your name is R2D2 \(also called Artoo or Artoo-Detoo\)\./);
+  assert.match(placeRules(PROMPT(""), { name: "C3P0", style: DEFAULT_STYLE, aliases: ["Seethreepeeoh", "Protocol"] }).prompt, /Your name is C3P0 \(also called Seethreepeeoh or Protocol\)\./);
   assert.ok(!unnamed.includes("Your name is") && unnamed.endsWith(`${DEFAULT_STYLE}\n</identity>`));
 });
 
 test("each model has its own name; /name renames the one in use and keeps the others", async () => {
-  assert.deepEqual(loadIdentity("qwen3.5-4b"), { name: "R2D2", style: DEFAULT_STYLE, aliases: ["Artoo", "Artoo-Detoo", "Artoo Deetoo", "R2", "R2-D2"] });
+  assert.deepEqual(loadIdentity("qwen3.5-4b"), { name: "C3P0", style: DEFAULT_STYLE, aliases: ["Seethreepeeoh", "Protocol", "C-3PO", "Threepio"] });
   assert.equal(loadIdentity("qwen3.5-4b-fast").name, "WALL-E");
   assert.equal(loadIdentity("qwen3.5-4b-abl").name, "COS");
   const name = commands.get("name")!;
@@ -99,7 +99,7 @@ test("each model has its own name; /name renames the one in use and keeps the ot
   await name.handler("Sky<net>", ctx); assert.match(notes.at(-1)!, /letters, digits/);
   await name.handler("Mother", ctx); assert.equal(notes.at(-1), "my name is now Mother");
   assert.deepEqual(JSON.parse(readFileSync(process.env.COS_AGENT_FILE!, "utf8")), { names: { "qwen3.5-4b-uabl": "Mother" } });
-  assert.equal(loadIdentity("qwen3.5-4b").name, "R2D2");
+  assert.equal(loadIdentity("qwen3.5-4b").name, "C3P0");
   assert.deepEqual(loadIdentity("qwen3.5-4b-uabl").aliases, []);                 // a renamed model drops the old aliases
   const r = await emit("before_agent_start", { messageType: "user", prompt: "hi", systemPrompt: PROMPT("") });
   assert.match(r.systemPrompt, /Your name is Mother\./);

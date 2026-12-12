@@ -127,8 +127,8 @@ t_ask_hardware_choices() { laptop; ENCY_CONFIG="$TMP/a.env"; : >"$ENCY_CONFIG"; 
   stub nvidia-smi 'exit 9'; out=$(echo 0000:01:00.0 | ask_hardware 2>&1); has "$out" "NVIDIA driver is not running"; eq "$(cfg BACKEND)" vulkan; }
 
 t_ask_models_assistant_checklist() { laptop; ENCY_CONFIG="$TMP/a.env"; : >"$ENCY_CONFIG"; kv_set "$ENCY_CONFIG" VRAM_MIB 4096; ENCY_YES=1; ask_models
-  eq "$(cfg SLOT_core)" qwen35-4b; eq "$(cfg SLOT_fast)" qwen35-4b-mtp; eq "$(cfg SLOT_abl)" skip; eq "$(cfg SLOT_uabl)" skip
-  eq "$(slot_name fast)" "Normal (fast)"; eq "$(slot_name uabl)" Ultra-abliterated
+  eq "$(cfg SLOT_core)" qwen35-4b; eq "$(cfg SLOT_fast)" qwen35-4b-mtp; eq "$(cfg SLOT_abl)" qwen35-4b-heretic
+  eq "$(cfg SLOT_uabl)" qwen35-4b-heretic-zuzett; eq "$(slot_name fast)" "Normal (fast)"; eq "$(slot_name uabl)" Ultra-abliterated
   ENCY_YES=0; ENCY_PLAIN=1; menu=$(printf 'n\nn\ny\nn\nn\n' | ask_models 2>&1 >/dev/null); eq "$(cfg SLOT_core)" skip; eq "$(cfg SLOT_abl)" qwen35-4b-heretic
   has "$menu" "Normal: Qwen3.5-4B UD-Q4_K_XL"; has "$menu" "fits GPU"
   # nothing ticked: asked again, then Normal; customised: the menu offers every model that can run
@@ -143,7 +143,9 @@ t_answers_summary_and_wizard_screens() { laptop; ENCY_YES=1; ENCY_CONFIG="$TMP/a
   stub pacman 'shift; printf "%s\n" "$@" | grep -x cmake; exit 127'; stub dpkg-query 'exit 1'; out=$(answers_summary)
   has "$out" "Model runs on: NVIDIA Test GPU (CUDA 13, 4.0 GB for the model)"; has "$out" "Normal: Qwen3.5-4B UD-Q4_K_XL"; has "$out" "Voice: no"; has "$out" "Search indexes now: no"
   case "$(os_family)" in debian) has "$out" "to install with sudo: build-essential cmake" ;; arch) has "$out" "to install with sudo: cmake" ;; esac
-  case "$out" in *Abliterated*) echo "unticked assistant in the summary"; return 1 ;; esac
+  has "$out" "Ultra-abliterated: "                                                      # every assistant is ticked
+  kv_set "$ENCY_CONFIG" SLOT_abl skip; kv_set "$ENCY_CONFIG" SLOT_uabl skip
+  case "$(answers_summary)" in *Abliterated*) echo "unticked assistant in the summary"; return 1 ;; esac
   kv_set "$ENCY_CONFIG" VOICE yes; kv_set "$ENCY_CONFIG" VOICE_PRESETS "robot hal"; has "$(answers_summary)" "default voice robot"; }
 t_pi_models_writes_compaction_budgets_per_window() { setup_cfg; local a="$HOME/.local/share/cos/agent" p; p=$(models_dir)/profiles
   mkdir -p "$a" "$p"; cp "$ENCY_REPO/pi-agent/models.json" "$a/"; printf '{"theme": "dark", "defaultProvider": "local"}\n' >"$a/settings.json"
@@ -160,4 +162,4 @@ t_pi_models_shows_each_models_name() { setup_cfg; local a="$HOME/.local/share/co
   mkdir -p "$a" "$p" "$HOME/.config/cos"; cp "$ENCY_REPO/pi-agent/models.json" "$ENCY_REPO/pi-agent/settings.json" "$a/"
   printf 'ctx-size 24576\n' >"$p/core.conf"; printf 'ctx-size 24576\n' >"$p/uabl.conf"
   printf '{"names": {"qwen3.5-4b-uabl": "Mother"}}\n' >"$HOME/.config/cos/agent.json"; pi_models
-  eq "$(pi_json "$a/models.json" '" | ".join(m["name"] for m in d["providers"]["local"]["models"])')" "R2D2 (Normal) | Mother (Ultra-abliterated)"; }
+  eq "$(pi_json "$a/models.json" '" | ".join(m["name"] for m in d["providers"]["local"]["models"])')" "C3P0 (Normal) | Mother (Ultra-abliterated)"; }

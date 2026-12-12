@@ -73,26 +73,40 @@ Pi with `cos --voice`.
 ### Names and the wake word
 Each model in the `/model` picker has a name, and the assistant answers to the name of the model that is loaded:
 
-| Model | Name |
-|---|---|
-| Normal | R2D2 |
-| Normal (fast) | WALL-E |
-| Abliterated | COS |
-| Ultra-abliterated | Skynet |
+| Model | Name | Also answers to |
+|---|---|---|
+| Normal | C3P0 | Seethreepeeoh, Protocol, C-3PO, Threepio |
+| Normal (fast) | WALL-E | Wall-E, Wally |
+| Abliterated | COS | C.O.S., Central Operating System |
+| Ultra-abliterated | Skynet | Sky Net |
 
 `/name NAME` (or `/voice name NAME`) renames the model in use; the names live in `~/.config/cos/agent.json`, and
-the picker shows a new name after the next install.
+the picker shows a new name after the next install. A renamed model answers to its new name only. The model is told
+its name and the first two other names, so it knows a message addressed to any of them is meant for it.
 
 With the wake word on (`/voice wake`), the microphone listens whenever Pi is idle; the status bar shows
 `👂 say "Skynet"` (the name of the model in use). A phrase that calls the assistant by name is a request:
 - "Skynet, what time is it?" or "What time is it, Skynet?" sends "what time is it?". "Hey" or "okay" may come first.
 - "Skynet" on its own plays the start beep and then listens for the request (8 s).
 - Anything said without the name, or with the name in the middle of a sentence, is ignored.
+- The name said twice ("Skynet, Skynet, are you there?") counts once.
+
+Whisper writes a name the way it hears it, so names are compared by how they sound, not by their spelling:
+- Letters and digits are said by their names, and a zero like the letter O: "C3P0", "C-3PO", "C three P O" and
+  "See Threepio" are the same name.
+- Spellings that sound alike are the same ("Koss" is COS, "Wally" is WALL-E), and so is the name split into words
+  ("Sky Net").
+- A name of five or more sounds may be misheard by one sound ("Skylit" for Skynet), a long one by two ("Threepio"
+  for C3P0). A shorter name must sound exactly right, so ordinary words such as "cause" or "kiss" do not wake COS.
 
 While the model works and while the voice speaks, the microphone is off, so the assistant never hears itself; it
 listens again when the reply is finished. alt+v dictation and conversation mode take the microphone over and give it
-back afterwards. The name is in whisper's prompt, so it is spelled the way it was set, and it may be heard as two
-words ("Sky net"). Whisper runs only on stretches of sound, on the CPU.
+back afterwards. The name and its other forms are in whisper's prompt, which makes whisper more likely to spell
+it as it was set. The recorder keeps the very start of each sound (`VOICE_ONSET`), so the first sound of the name
+is not cut off: "Skynet" losing its "S" was heard as "Kindet". Whisper runs only on stretches of sound, on the CPU.
+
+When the voice reads a reply, a name in capitals is read as a word ("COS"), or letter by letter when it has digits
+("C3P0" is read "C three P oh").
 
 The wake word listens only in Pi's interactive screen (and over `--mode rpc`), never in a `--mode json` or `-p` run.
 A part of a recording that whisper cannot read (one cut off when the recorder restarts) is first repaired with sox
@@ -166,9 +180,11 @@ cos-voice selftest                            # espeak speaks a sentence, whispe
 | `VOICE_AUDIO_PAD` | margin of a fitted window in frames of 20 ms (default 128); on `base`, 768 is 1.4× slower and cuts word errors from 20% to 17.5% |
 | `VOICE_DOMAINS` | subjects whose terms fill the prompt when the conversation gives no hint |
 | `VOICE_CONTEXT` | the conversation file the prompt is built from (Pi writes it) |
+| `VOICE_NAMES` | the assistant's name and its other forms, comma-separated; they close the prompt (Pi sets them) |
 | `VOICE_PROMPT` | a fixed prompt instead of the built one; `none` for no prompt |
 | `VOICE_THREADS` | threads for speech recognition (default: half the cores) |
 | `VOICE_LEVEL` | what counts as quiet (default `1%`); raise it if a noisy microphone never stops recording |
+| `VOICE_ONSET` | seconds of sound that start a recording (default `0.02`); sox drops them, so a longer onset cuts off the first sound of a sentence |
 
 ## Dictation accuracy: the vocabulary
 Whisper spells a technical word correctly much more often when the word is in its prompt. The prompt only holds

@@ -7,7 +7,7 @@
  *            last dictation back.
  *  - alt+s   stop speaking, cancel a recording and leave conversation mode (/voice stop does the same)
  *  - the wake word (/voice wake): while Pi is open and idle, the microphone listens for the name of the model in
- *    use (R2D2, WALL-E, COS or Skynet unless renamed with /name).
+ *    use (C3P0, WALL-E, COS or Skynet unless renamed with /name).
  *    "NAME, what time is it?" sends the request; the name alone beeps and listens for one. Anything said without the
  *    name is ignored. The microphone is off while the model works and while the voice speaks.
  *  - replies are spoken sentence by sentence while they stream (only the answer text: never thinking or tool output;
@@ -116,6 +116,8 @@ export default function (pi: ExtensionAPI) {
   const sayEnv = (): Record<string, string> => (settings.speed ? { VOICE_SPEED: String(settings.speed) } : {});
 
   let pumping = false;               // one worker speaks the queue; stopSpeech retires it by bumping gen
+  const toolTimers = new Map<string, ReturnType<typeof setTimeout>>();   // "Checking the library." after a wait
+  function clearToolTimers(): void { for (const t of toolTimers.values()) clearTimeout(t); toolTimers.clear(); }
 
   function enqueue(sentences: string[]): void {
     if (!sentences.length) return;
@@ -131,7 +133,8 @@ export default function (pi: ExtensionAPI) {
       let mine: ChildProcess | null = null;
       const r = await voice(["say", "--preset", settings.preset, "--", s], sayEnv(), (c) => { mine = c; speaking = c; setStatus(); });
       if (speaking === mine) speaking = null;
-      if (my === gen && (r.code === 3 || r.code === 5 || r.code === 127)) {   // no espeak-ng, no audio device, no engine
+      // an unknown preset (one a reinstall left out), no espeak-ng, no audio device, no engine
+      if (my === gen && (r.code === 1 || r.code === 3 || r.code === 5 || r.code === 127)) {
         if (!warnedSilent) notify(r.err || "cos-voice is not installed (run install.sh with voice on)", "warning");
         warnedSilent = true; queue.length = 0;
       }
@@ -147,12 +150,15 @@ export default function (pi: ExtensionAPI) {
 
   function stopSpeech(): void {
     const active = pumping || speaking !== null || rec !== null;
-    gen++; pumping = false; queue.length = 0; chunker = freshChunker();
+    gen++; pumping = false; queue.length = 0; chunker = freshChunker(); clearToolTimers();
     if (active) spawnSync(BIN, ["stop"], { stdio: "ignore", timeout: 3000 });   // first: it stops the whole player tree
     if (speaking) { try { speaking.kill(); } catch { /* gone */ } speaking = null; }
     releaseDrained();
     setStatus();
   }
+
+  /** the assistant's name and the other names it answers to */
+  const allNames = () => { const id = loadIdentity(model); return id.name ? [id.name, ...id.aliases] : []; };
 
   // ---------- dictation ----------
   let rec: { child: ChildProcess | null; started: number; timer?: ReturnType<typeof setInterval> } | null = null;
@@ -161,29 +167,35 @@ export default function (pi: ExtensionAPI) {
   let converse = false;
   const conversation = new ConversationContext();
 
-  /** write the conversation and the prompt box for cos-voice; an empty file when there is nothing yet */
-  function writeContext(name = loadIdentity(model).name): Record<string, string> {
+  /** write the conversation and the prompt box for cos-voice; an empty file when there is nothing yet. NAME (the
+   * assistant's name and its other forms) goes into whisper's prompt as VOICE_NAMES. */
+  function writeContext(name = allNames().join(", ")): Record<string, string> {
+    const names: Record<string, string> = name ? { VOICE_NAMES: name } : {};
     try { mkdirSync(dirname(CONTEXT), { recursive: true }); writeFileSync(CONTEXT, `${name ? `${name}. ` : ""}${conversation.with(ui?.getEditorText() ?? "")}`); }
-    catch { return {}; }
-    return { VOICE_CONTEXT: CONTEXT };
+    catch { return names; }
+    return { ...names, VOICE_CONTEXT: CONTEXT };
   }
 
-  async function startListening(wait?: number): Promise<void> {
-    if (rec || transcribing) return;
+  /** record and handle one dictation (WAIT: hands-free, nobody is at the keyboard). Resolves true when a message was
+   * sent, false when none was, and null when another recording was already running. */
+  async function startListening(wait?: number): Promise<boolean | null> {
+    if (rec || transcribing) return null;
     cancelWake();                    // one recording at a time
     stopSpeech();                    // never record the assistant's own voice
     hushRun = !idle();               // dictating over a running reply: the rest of it stays silent
     rec = { child: null, started: Date.now() };
     rec.timer = setInterval(() => setStatus(), 200);
     setStatus();
-    const args = ["listen", "--stop", settings.stop, ...(wait ? ["--wait", String(wait)] : [])];
+    const stop = wait && settings.stop === "key" ? "pause" : settings.stop;   // hands-free: no alt+v to end it
+    const args = ["listen", "--stop", stop, ...(wait ? ["--wait", String(wait)] : [])];
     const r = await voice(args, writeContext(), (c) => rec && (rec.child = c));
     if (rec?.timer) clearInterval(rec.timer);
     rec = null; transcribing = false; setStatus();
-    if (r.code === 130) { requestFromWake = false; if (converse) endConverse("conversation mode off"); resumeWake(); return; }
-    if (r.code !== 0) { requestFromWake = false; notify(r.err || `dictation failed (exit ${r.code})`, "warning"); if (converse) endConverse(); resumeWake(); return; }
-    handleTranscript(r.out);
+    if (r.code === 130) { requestFromWake = false; if (converse) endConverse("conversation mode off"); resumeWake(); return false; }
+    if (r.code !== 0) { requestFromWake = false; notify(r.err || `dictation failed (exit ${r.code})`, "warning"); if (converse) endConverse(); resumeWake(); return false; }
+    const sent = handleTranscript(r.out);
     resumeWake();
+    return sent;
   }
 
   function finishListening(): void {
@@ -192,32 +204,35 @@ export default function (pi: ExtensionAPI) {
     spawnSync(BIN, ["finish"], { stdio: "ignore", timeout: 3000 });
   }
 
-  function handleTranscript(raw: string): void {
+  /** a dictated transcript into the prompt box, or sent; true when a message was sent */
+  function handleTranscript(raw: string): boolean {
     if (!raw) {
       requestFromWake = false;
       if (converse) endConverse("no speech heard; conversation mode off");
       else notify("no speech heard", "info");
-      return;
+      return false;
     }
     const { text, action } = spokenCommand(raw);
     if (requestFromWake) {                                           // asked for by the name: sent on its own,
       requestFromWake = false;                                       // whatever is in the prompt box stays there
-      if (action !== "clear" && action !== "stop" && text) send(text);
-      return;
+      if (action === null || action === "send") { if (text) { send(text); return true; } }
+      return false;
     }
+    if (action === "drop") return false;                             // "... scratch that": this dictation only
     const current = ui?.getEditorText() ?? "";
-    if (action === "clear") { ui?.setEditorText(beforeDictation); return; }
+    if (action === "clear") { ui?.setEditorText(beforeDictation); return false; }
     beforeDictation = current;
     const combined = [current.trim(), text].filter(Boolean).join(" ");
     // "... stop listening": what came before it is kept in the prompt box, not sent
-    if (action === "stop") { if (text) ui?.setEditorText(combined); endConverse("conversation mode off"); return; }
+    if (action === "stop") { if (text) ui?.setEditorText(combined); endConverse("conversation mode off"); return false; }
     if (action === "send" || settings.autosend || converse) {
-      if (!combined) return;
+      if (!combined) return false;
       ui?.setEditorText("");
-      if (idle()) pi.sendUserMessage(combined); else pi.sendUserMessage(combined, { deliverAs: "followUp" });
-    } else {
-      ui?.setEditorText(combined);
+      send(combined);
+      return true;
     }
+    ui?.setEditorText(combined);
+    return false;
   }
 
   // ---------- conversation mode ----------
@@ -233,13 +248,16 @@ export default function (pi: ExtensionAPI) {
     resumeWake();
   }
 
+  /** listen for the next turn; a turn that sends nothing ("scratch that") is listened for again */
   async function converseListen(): Promise<void> {
-    if (!converse) return;
-    await untilQuiet();
-    if (!converse) return;
-    setConverseWidget("🎙 listening");
-    await startListening(CONVERSE_WAIT_S);
-    if (converse) setConverseWidget("🧠 thinking");
+    while (converse) {
+      await untilQuiet();
+      if (!converse) return;
+      setConverseWidget("🎙 listening");
+      const sent = await startListening(CONVERSE_WAIT_S);
+      if (!converse) return;
+      if (sent !== false) { setConverseWidget("🧠 thinking"); return; }
+    }
   }
 
   // ---------- wake word ----------
@@ -250,6 +268,7 @@ export default function (pi: ExtensionAPI) {
   let waking = false;
   let requestFromWake = false;       // the next dictation was asked for by the name: send it
   let wakeFailures = 0;              // wake recordings that failed in a row
+  let wakeCancelled = false;         // cancelWake ended the wake recording: its exit code is not a failure
   let hasUI = true;                  // false in json and print runs: nobody is there to call the assistant
   let wakeTimer: ReturnType<typeof setTimeout> | undefined;
   const wakeName = () => loadIdentity(model).name;
@@ -262,7 +281,7 @@ export default function (pi: ExtensionAPI) {
 
   function cancelWake(): void {
     if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = undefined; }
-    if (wakeChild) { spawnSync(BIN, ["stop"], { stdio: "ignore", timeout: 3000 }); try { wakeChild.kill(); } catch { /* gone */ } }
+    if (wakeChild) { wakeCancelled = true; spawnSync(BIN, ["stop"], { stdio: "ignore", timeout: 3000 }); try { wakeChild.kill(); } catch { /* gone */ } }
   }
 
   async function wakeLoop(): Promise<void> {
@@ -271,12 +290,12 @@ export default function (pi: ExtensionAPI) {
     try {
       while (wakeReady()) {
         setStatus();
-        const id = loadIdentity(model);
-        const names = [id.name, ...id.aliases];
-        const ctxEnv = writeContext(names.slice(0, 3).join(", "));    // whisper's prompt: the name and its usual forms
+        const names = allNames();
+        const ctxEnv = writeContext(names.join(", "));               // whisper's prompt: the name and its other forms
+        wakeCancelled = false;
         const r = await voice(["listen", "--stop", "pause", "--wait", String(WAKE_WAIT_S)], { ...ctxEnv, VOICE_EARCONS: "0" }, (c) => (wakeChild = c));
         wakeChild = null;
-        if (r.code === 130) break;                                   // cancelled: whoever cancelled resumes it
+        if (r.code === 130 || wakeCancelled) break;                  // cancelled: whoever cancelled resumes it
         if (r.code !== 0) {
           // 2: no speech recognition, 3: the microphone cannot be opened: no point in trying again. Anything else (a
           // recording that could not be read) is tried again after a pause, and gives up after three in a row
@@ -287,7 +306,7 @@ export default function (pi: ExtensionAPI) {
           break;
         }
         wakeFailures = 0;
-        const request = names.map((n) => addressed(r.out, n)).find((x) => x !== null) ?? null;
+        const request = addressed(r.out, names);
         if (request === null || !settings.wake) continue;            // not addressed to the assistant
         if (request) { send(request); break; }
         await voice(["beep", "start"]);
@@ -500,7 +519,6 @@ The user hears this reply read aloud and cannot skim it.
     return { message: { customType: "voice-rules", content: want === "off" ? OFF_RULES : spokenRules(want === "brief"), display: false } };
   });
 
-  const toolTimers = new Map<string, ReturnType<typeof setTimeout>>();
   pi.on("tool_execution_start", async (event) => {
     if (!voiceActive()) return;
     const phrase = TOOL_PHRASE[event.toolName];
@@ -513,8 +531,7 @@ The user hears this reply read aloud and cannot skim it.
 
   pi.on("agent_settled", async (event, ctx) => {
     remember(ctx);
-    for (const t of toolTimers.values()) clearTimeout(t);
-    toolTimers.clear();
+    clearToolTimers();
     if (event.aborted) { stopSpeech(); endConverse("conversation mode off"); resumeWake(); return; }
     if (converse) void converseListen();
     else resumeWake();                                              // after the reply is spoken (pump resumes it too)
