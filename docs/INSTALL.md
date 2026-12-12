@@ -30,10 +30,11 @@ install it (`whiptail`, `newt` or `libnewt`); answer no to get plain questions i
    | CPU only | prebuilt CPU build | RAM |
 
    The prebuilt CUDA builds bring their own CUDA runtime, so they need only the NVIDIA driver, not the CUDA
-   toolkit. On an RTX 3050 the CUDA 13 build is 15 to 25% faster than Vulkan (prompt 1921 against 1556 tokens/s,
-   generation 48.7 against 42.4 tokens/s with Qwen3.5-4B).
-2. **Assistants:** tick the entries for Pi's `/model` picker: Normal, Normal (fast), Abliterated and
-   Ultra-abliterated. Each gets the largest model from `manifests/models.tsv` that fits the chosen device, and the
+   toolkit. On an RTX 3050 Laptop (4 GB) the CUDA 13 build is faster than Vulkan with Qwen3.5-4B (prompt 22 to 41%,
+   generation 12 to 18%), but it takes about 150 MiB more VRAM, which on a 4 GB card leaves room for less context
+   (`cartridges/bench/SUMMARY.md`).
+2. **Assistants:** tick the entries for Pi's `/model` picker: Normal (R2D2), Normal fast (WALL-E), Abliterated (COS)
+   and Ultra-abliterated (Skynet). Each gets the largest model from `manifests/models.tsv` that fits the chosen device, and the
    checklist shows it with its size and fit ("fits GPU", "partial offload, slower", "CPU only, slow"). Normal and
    Normal (fast) are ticked by default. Answering yes to "Choose the exact model for each assistant?" opens a menu of
    every model that can run, for each ticked entry. The picker lists only the ticked assistants, each with the
@@ -47,10 +48,14 @@ install it (`whiptail`, `newt` or `libnewt`); answer no to get plain questions i
       `bk` lookup source. The choice is saved next to the answers file as `answers.env.books`, and the files are
       symlinked into `DATA_DIR/{Pdfs,Epubs}` (Markdown at the top level), so the originals stay where they are.
       Paths with spaces are fine. Books are matched by name, so two different files with the same name in one book
-      folder cannot both be indexed (the installer warns and keeps one).
+      folder cannot both be indexed (the installer warns and keeps one). Books in other formats (HTML, XML, DOCX,
+      ODT, RTF, text, DjVu, calibre formats) go anywhere in the data folder: see [Your books](#your-books).
    3. **Data folder** for downloads and search indexes (it can be on another disk).
-   4. **Kiwix downloads:** Wikipedia maxi, nopic or mini; Stack Overflow; Electronics, German and Spanish Stack
-      Exchange. The newest dump is found automatically, and anything already in the Kiwix folder is not offered.
+   4. **Kiwix downloads:** 82 archives (`manifests/kiwix.tsv`): Wikipedia maxi, nopic or mini and its topic
+      selections (medicine, physics, chemistry, mathematics, computing, history, geography); Wiktionary, Wikibooks,
+      Wikiversity, Wikisource, Wikiquote and Wikivoyage; 49 Stack Exchange sites; and, marked experimental in the
+      lookup, DevDocs, LibreTexts and iFixit. The lookup searches whichever are installed. The newest dump is found
+      automatically, and anything already in the Kiwix folder is not offered.
       Each download is checked against the sha256 that Kiwix publishes next to it. Wikipedia nopic holds the same
       article text as maxi, which is all the lookup reads, in less than half the space.
 4. **Voice:** on or off (off by default; on gives dictation and spoken replies), then the default voice.
