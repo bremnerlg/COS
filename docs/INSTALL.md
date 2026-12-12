@@ -60,7 +60,8 @@ install it (`whiptail`, `newt` or `libnewt`); answer no to get plain questions i
       automatically, and anything already in the Kiwix folder is not offered.
       Each download is checked against the sha256 that Kiwix publishes next to it. Wikipedia nopic holds the same
       article text as maxi, which is all the lookup reads, in less than half the space.
-4. **Voice:** on or off (off by default; on gives dictation and spoken replies), then the default voice.
+4. **Voice:** on or off (off by default; on gives dictation, spoken replies and the wake word, all on from the start),
+   then the default voice.
    Superwhisper is offered for dictation when it is installed. See [VOICE.md](VOICE.md).
 5. **Options:** build the search indexes now (Wikipedia takes hours, so this is off by default).
 

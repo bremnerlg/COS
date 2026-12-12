@@ -54,9 +54,11 @@ t_ask_voice_answers() { ENCY_CONFIG="$TMP/a.env"; : >"$ENCY_CONFIG"; ENCY_YES=1;
   printf 'n\n' | ask_voice 2>/dev/null; eq "$(cfg VOICE)" no; }
 
 t_seed_voice_settings_only_once() { setup_voice_cfg; local a="$HOME/.config/cos"
-  kv_set "$ENCY_CONFIG" VOICE_PRESET hal; seed_voice_settings; eq "$(pi_json "$a/voice.json" '(d["speak"], d["preset"])')" "(True, 'hal')"
+  kv_set "$ENCY_CONFIG" VOICE_PRESET hal; seed_voice_settings; eq "$(pi_json "$a/voice.json" '(d["speak"], d["preset"], d["wake"])')" "(True, 'hal', True)"
   printf '{"speak": false, "preset": "dalek"}\n' >"$a/voice.json"; seed_voice_settings; eq "$(pi_json "$a/voice.json" 'd["preset"]')" dalek
   rm "$a/voice.json"; ENCY_DRY_RUN=1; has "$(seed_voice_settings 2>&1)" "first voice settings"; [ ! -e "$a/voice.json" ]
+  ENCY_DRY_RUN=0; kv_set "$ENCY_CONFIG" VOICE_DICTATION no; eq "$(feature_json dictation)" false; eq "$(feature_json speak)" true
+  seed_voice_settings; eq "$(pi_json "$a/voice.json" 'd["wake"]')" False                     # no recognizer: no wake word
   kv_has "$ENCY_CONFIG" VOICE; fails kv_has "$ENCY_CONFIG" NOPE; }
 
 t_wizard_and_packages_include_voice() { ENCY_YES=1; ENCY_CONFIG="$TMP/a.env"; laptop

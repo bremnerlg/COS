@@ -65,7 +65,8 @@ const REQUEST_WAIT_S = 8;              // after the name alone: how long to wait
 type Settings = { speak: boolean; preset: string; speed?: number; brief: boolean; autosend: boolean; stop: string; wake: boolean };
 type Out = { code: number; out: string; err: string };
 
-export const DEFAULTS: Settings = { speak: false, preset: "robot", brief: false, autosend: false, stop: "pause", wake: false };
+// spoken replies and the wake word start on; /voice off and /voice wake turn them off, and that choice is saved
+export const DEFAULTS: Settings = { speak: true, preset: "robot", brief: false, autosend: false, stop: "pause", wake: true };
 
 function loadSettings(): Settings {
   try { return { ...DEFAULTS, ...JSON.parse(readFileSync(SETTINGS, "utf8")) }; } catch { return { ...DEFAULTS }; }
@@ -266,6 +267,7 @@ export default function (pi: ExtensionAPI) {
   // microphone or the speaker first cancels the wake recording; the loop resumes when Pi is idle and quiet again.
   let wakeChild: ChildProcess | null = null;
   let waking = false;
+  let wakeAgain = false;             // asked to resume while the last wake recording was still ending
   let requestFromWake = false;       // the next dictation was asked for by the name: send it
   let wakeFailures = 0;              // wake recordings that failed in a row
   let wakeCancelled = false;         // cancelWake ended the wake recording: its exit code is not a failure
@@ -285,15 +287,16 @@ export default function (pi: ExtensionAPI) {
   }
 
   async function wakeLoop(): Promise<void> {
-    if (waking) return;
-    waking = true;
+    // a cancelled recording ends only when its sox and whisper let go of its output: resume once it has
+    if (waking) { wakeAgain = true; return; }
+    waking = true; wakeAgain = false;
     try {
       while (wakeReady()) {
         setStatus();
         const names = allNames();
         const ctxEnv = writeContext(names.join(", "));               // whisper's prompt: the name and its other forms
         wakeCancelled = false;
-        const r = await voice(["listen", "--stop", "pause", "--wait", String(WAKE_WAIT_S)], { ...ctxEnv, VOICE_EARCONS: "0" }, (c) => (wakeChild = c));
+        const r = await voice(["listen", "--stop", "pause", "--wait", String(WAKE_WAIT_S)], { ...ctxEnv, VOICE_EARCONS: "0" }, (c) => { wakeChild = c; setStatus(); });
         wakeChild = null;
         if (r.code === 130 || wakeCancelled) break;                  // cancelled: whoever cancelled resumes it
         if (r.code !== 0) {
@@ -316,6 +319,7 @@ export default function (pi: ExtensionAPI) {
       }
     } finally {
       waking = false; setStatus();
+      if (wakeAgain) { wakeAgain = false; resumeWake(); }
     }
   }
 
@@ -333,7 +337,7 @@ export default function (pi: ExtensionAPI) {
     if (rec && !transcribing) s = `● REC ${((Date.now() - rec.started) / 1000).toFixed(1)}s  alt+v finish · alt+s cancel`;
     else if (rec || transcribing) s = "… transcribing";
     else if (speaking) s = `🔊 ${settings.preset}  alt+s stop`;
-    else if (wakeChild) s = `👂 say "${wakeName()}"`;
+    else if (wakeChild || settings.wake) s = `👂 say "${wakeName()}"${speakOn() ? ` · voice: ${settings.preset}` : ""}`;
     else if (speakOn()) s = `voice: ${settings.preset}`;
     try { ui?.setStatus("voice", s); } catch { /* no UI */ }
   }
@@ -474,7 +478,8 @@ export default function (pi: ExtensionAPI) {
     if (settings.wake) { cancelWake(); resumeWake(); }
   });
 
-  pi.on("agent_start", async () => { hushRun = false; cancelWake(); });   // the microphone rests while the model works
+  pi.on("agent_start", async () => { hushRun = false; cancelWake(); });
+  pi.on("session_compact", async () => { resumeWake(); });         // Pi is not idle while it compacts: listen again after   // the microphone rests while the model works
 
   pi.on("message_start", async (event) => {
     if (event.message.role !== "assistant") return;

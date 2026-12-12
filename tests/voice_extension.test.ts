@@ -19,9 +19,10 @@ let editor = "";
 const notes: string[] = [];
 const picks: (string | undefined)[] = [];        // what the fake menus answer, in order
 const menus: string[][] = [];
+let status: string | undefined;                  // the voice's part of the status bar
 const ctx = {
   ui: {
-    notify: (m: string) => notes.push(m), setStatus: () => {}, setWidget: () => {},
+    notify: (m: string) => notes.push(m), setStatus: (k: string, s?: string) => { if (k === "voice") status = s; }, setWidget: () => {},
     getEditorText: () => editor, setEditorText: (t: string) => { editor = t; },
     select: async (_t: string, options: string[]) => { menus.push(options); const p = picks.shift(); return p === undefined ? undefined : options.find((o) => o.startsWith(p)); },
     input: async () => picks.shift(),
@@ -61,6 +62,7 @@ before(async () => {
 echo "$*" >>"${log}"
 case "$1" in
   listen) [ -n "\${VOICE_CONTEXT:-}" ] && cp "\$VOICE_CONTEXT" "${home}/context.seen"
+          [ ! -e "${home}/slowlisten" ] || sleep 1
           if [ -s "${heard}.queue" ]; then l=$(head -1 "${heard}.queue"); sed -i 1d "${heard}.queue"
             case $l in "EXIT "*) echo "cannot read the recording" >&2; exit "\${l#EXIT }";; esac; printf '%s\\n' "$l"
           else cat "${heard}"; fi ;;
@@ -73,6 +75,9 @@ esac
   process.env.HOME = home;
   delete process.env.XDG_STATE_HOME;                 // the context file goes under the test home
   const mod = await import("../pi-agent/extensions/voice/index.ts");
+  assert.deepEqual([mod.DEFAULTS.speak, mod.DEFAULTS.wake], [true, true]);   // with no saved settings, both are on
+  mkdirSync(join(home, ".config/cos"), { recursive: true });                // the tests below start with both off
+  writeFileSync(join(home, ".config/cos/voice.json"), JSON.stringify({ speak: false, wake: false }));
   (mod.default as unknown as (api: typeof pi) => void)(pi);
   await emit("session_start");
 });
@@ -301,6 +306,25 @@ test("with the wake word on, only phrases that call the assistant by name are se
   assert.ok(calls().includes("beep start"));
   await v.handler("wake off", ctx); assert.equal(notes.at(-1), "wake word off");
   writeFileSync(heard, "");
+});
+
+test("the status bar shows the wake word listening, and it listens again after a reply", async () => {
+  const v = commands.get("voice")!;
+  writeFileSync(heard, ""); writeFileSync(heard + ".queue", ""); writeFileSync(join(home, "slowlisten"), "");
+  await v.handler("wake on", ctx);
+  await until(() => status?.startsWith('👂 say "Skynet"') === true);
+  idleNow = false; await emit("agent_start");
+  await reply(text("Done. "));
+  idleNow = true; await emit("agent_settled", { aborted: false });
+  const n = calls().filter((c) => c.startsWith("listen")).length;
+  await until(() => calls().filter((c) => c.startsWith("listen")).length > n);
+  assert.match(status ?? "", /^👂 say "Skynet"/);
+  idleNow = false; await emit("agent_start"); idleNow = true;
+  await emit("session_compact");                                       // listening resumes after a compaction too
+  const m = calls().filter((c) => c.startsWith("listen")).length;
+  await until(() => calls().filter((c) => c.startsWith("listen")).length > m);
+  await v.handler("wake off", ctx);
+  rmSync(join(home, "slowlisten"));
 });
 
 test("a failed wake recording is tried again; a missing recognizer turns the wake word off", async () => {

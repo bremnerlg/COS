@@ -49,6 +49,9 @@ the model, so it works the same with every model in the `/model` picker (`tests/
 `~/.config/cos/voice.json` and lasts across sessions. Esc closes the menu. The menu also says when speech
 recognition or espeak-ng is missing.
 
+Spoken replies and the wake word start on. Turning either off (`/voice off`, `/voice wake`) is saved and kept for
+later sessions; the installer leaves the wake word off when dictation was not installed.
+
 | Menu entry | Typed shortcut | Effect |
 |---|---|---|
 | Spoken replies | `/voice on`, `/voice off` | speak replies, or stop speaking them |
@@ -85,7 +88,7 @@ the picker shows a new name after the next install. A renamed model answers to i
 its name and the first two other names, so it knows a message addressed to any of them is meant for it.
 
 With the wake word on (`/voice wake`), the microphone listens whenever Pi is idle; the status bar shows
-`👂 say "Skynet"` (the name of the model in use). A phrase that calls the assistant by name is a request:
+`👂 say "Skynet"` (the name of the model in use), followed by `· voice: robot` when replies are spoken. A phrase that calls the assistant by name is a request:
 - "Skynet, what time is it?" or "What time is it, Skynet?" sends "what time is it?". "Hey" or "okay" may come first.
 - "Skynet" on its own plays the start beep and then listens for the request (8 s).
 - Anything said without the name, or with the name in the middle of a sentence, is ignored.

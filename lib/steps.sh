@@ -115,13 +115,15 @@ step_files() {
 }
 
 # seed_voice_settings: the voice extension's first settings (~/.config/cos/voice.json): replies spoken when
-# chosen, in the default voice. Only when there are none: later choices are made in Pi (/voice) and kept.
+# chosen, in the default voice, and the wake word on when dictation is installed (it needs speech recognition).
+# Only when there are none: later choices are made in Pi (/voice) and kept.
 seed_voice_settings() {
   local f="$ENCY_HOME/.config/cos/voice.json"
   [ -e "$f" ] && return 0
   [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] first voice settings in $f"; return 0; }
   mkdir -p "$(dirname "$f")"
-  printf '{\n  "speak": %s,\n  "preset": "%s"\n}\n' "$([ "$(voice_feature speak)" = yes ] && echo true || echo false)" "$(voice_default_preset)" >"$f"
+  printf '{\n  "speak": %s,\n  "preset": "%s",\n  "wake": %s\n}\n' "$(feature_json speak)" "$(voice_default_preset)" \
+    "$(feature_json dictation)" >"$f"
 }
 
 # migrate_old_names: the project was called EncycloPIdia; move what an install under that name left behind to the
@@ -303,6 +305,8 @@ voice_feature() {
   [ "$(cfg VOICE)" = yes ] || { echo no; return; }
   v=$(cfg "$k"); echo "${v:-yes}"
 }
+# feature_json dictation|speak: the voice feature as a JSON true or false
+feature_json() { [ "$(voice_feature "$1")" = yes ] && echo true || echo false; }
 # voice_domains: the subjects dictation expects when the conversation gives no hint (manifests/voice-vocab/*.txt)
 voice_domains() { local d; d=$(cfg VOICE_DOMAINS); echo "${d:-electronics embedded computing}"; }
 # voice_default_preset: the chosen default voice, else the first chosen one, else robot
