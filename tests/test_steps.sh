@@ -19,10 +19,10 @@ t_copy_tree_and_step_files_keep_runtime_data() { setup_cfg; mkdir -p "$HOME/.loc
 t_step_models_dry_and_real() { setup_cfg; mkdir -p "$TMP/seed"; for f in Qwen3.5-4B-UD-Q4_K_XL.gguf bekko-embedding-v1-a25m-Q8_0.gguf gte-reranker-modernbert-base-Q8_0.gguf multilingual-reranker-small-v1.2-Q8_0.gguf; do : >"$TMP/seed/$f"; done
   ENCY_SEED_DIR="$TMP/seed"; sha_ok() { return 0; }; step_models 2>/dev/null; has "$(cat "$(models_dir)/profiles/core.conf")" "model $(models_dir)/Qwen3.5-4B-UD-Q4_K_XL.gguf"
   [ ! -f "$(models_dir)/profiles/fast.conf" ]; ENCY_DRY_RUN=1; has "$(step_models 2>&1)" "render profile core"; }
-t_step_node_pi() { setup_cfg; ENCY_DRY_RUN=1; arch() { echo x86_64; }; out=$(step_node_pi 2>&1); has "$out" "node-v$NODE_VERSION-linux-x64.tar.xz"; has "$out" "$PI_PACKAGE@$PI_VERSION"
+t_step_node_pi() { setup_cfg; ENCY_DRY_RUN=1; arch() { echo x86_64; }; out=$(step_node_pi 2>&1); has "$out" "node-v$NODE_VERSION-linux-x64.tar.xz"; has "$out" "npm ci"
   # Pi goes into COS's own prefix, and no node is put on the user's PATH
-  has "$out" "--prefix $(cos_dir)/pi"; case "$out" in *npm-global*|*"ln -sf"*) echo "shared prefix or node link"; return 1 ;; esac
-  eq "$(node_dir)" "$HOME/.local/opt/node-v$NODE_VERSION-linux-x64"; has "$(step_stamp node_pi)" "$PI_VERSION:$(cos_dir)/pi"
+  has "$out" "--prefix $(cos_dir)/pi"; case "$out" in *npm-global*|*.local/bin/node*) echo "shared prefix or node link"; return 1 ;; esac
+  eq "$(node_dir)" "$HOME/.local/opt/node-v$NODE_VERSION-linux-x64"; has "$(step_stamp node_pi)" "$NODE_VERSION:$(tree_sum "$ENCY_REPO/manifests/pi"):$(cos_dir)/pi"
   arch() { echo aarch64; }; has "$(step_node_pi 2>&1)" linux-arm64; arch() { echo riscv64; }; fails step_node_pi; }
 
 t_cos_runs_its_own_pi_on_its_own_folder() { setup_cfg; local h="$TMP/h" out; mkdir -p "$h/.local/share/cos/pi/bin" "$h/.config/cos"
@@ -69,7 +69,26 @@ t_release_pi_agent_leaves_the_users_pi_without_cos() { setup_cfg; local a="$HOME
   release_pi_agent 2>/dev/null; eq "$(cat "$a/AGENTS.md")" "Address me as Sir."
   printf '<!-- encyclopidia:begin -->\nold\n<!-- encyclopidia:end -->\n' >"$a/AGENTS.md"; release_pi_agent 2>/dev/null; [ ! -e "$a/AGENTS.md" ]
   ENCY_DRY_RUN=1; old_pi_agent; has "$(release_pi_agent 2>&1)" "[dry-run] take COS out"; [ -e "$a/extensions/cartridges.ts" ]; }
-t_step_python() { setup_cfg; ENCY_DRY_RUN=1; out=$(step_python 2>&1); has "$out" "python3 -m venv"; has "$out" requirements.txt; }
+t_step_python() { setup_cfg; ENCY_DRY_RUN=1; out=$(step_python 2>&1); has "$out" "python3 -m venv"; has "$out" "--require-hashes -r"
+  python_ok python3; PYTHON_MIN=99.0; fails python_ok python3; has "$(step_python 2>&1)" "Python 99.0 or newer"; }
+
+# the lock pins the Pi that versions.env names, and installs into DIR with DIR/bin/pi starting it; a Pi from before
+# the lock (DIR/lib) goes
+t_pi_install_uses_the_lock() { setup_cfg; local d="$TMP/cospi" n="$TMP/node"
+  eq "$(pi_json "$ENCY_REPO/manifests/pi/package.json" 'd["dependencies"]["@earendil-works/pi-coding-agent"]')" "$PI_VERSION"
+  eq "$(pi_json "$ENCY_REPO/manifests/pi/package-lock.json" 'd["packages"]["node_modules/@earendil-works/pi-coding-agent"]["version"]')" "$PI_VERSION"
+  eq "$(pi_json "$ENCY_REPO/manifests/pi/package-lock.json" 'all(v.get("integrity", "").startswith("sha512-") for k, v in d["packages"].items() if k)')" True
+  mkdir -p "$n/bin" "$d/lib/node_modules"; printf '#!/bin/sh
+echo "$*" >"%s/npm.args"
+' "$TMP" >"$n/bin/npm"; chmod +x "$n/bin/npm"
+  pi_install "$n" "$d"
+  has "$(cat "$TMP/npm.args")" "ci --prefix $d --omit=dev --ignore-scripts"; [ ! -e "$d/lib" ]
+  cmp -s "$d/package-lock.json" "$ENCY_REPO/manifests/pi/package-lock.json"; eq "$(readlink "$d/bin/pi")" ../node_modules/.bin/pi; }
+
+# every Python package is pinned to one version with at least one sha256
+t_requirements_are_pinned_with_hashes() {
+  eq "$(grep -cE '^[A-Za-z0-9_.-]+==[^ ]+ \\$' "$ENCY_REPO/manifests/requirements.txt")" "$(grep -cE '^[A-Za-z0-9_.-]+' "$ENCY_REPO/manifests/requirements.txt")"
+  eq "$(awk '/^[A-Za-z0-9_.-]+==/ { if (p && !h) bad++; p = 1; h = 0 } /--hash=sha256:[0-9a-f]{64}/ { h = 1 } END { if (p && !h) bad++; print bad + 0 }' "$ENCY_REPO/manifests/requirements.txt")" 0; }
 t_step_kiwix() { setup_cfg; ENCY_DRY_RUN=1; kiwix_latest() { echo "${2}_2026-10.zim"; }; kiwix_sha() { echo "sha-of-$1"; }
   fetch() { echo "fetch $*"; }; out=$(step_kiwix 2>&1); has "$out" "electronics.stackexchange.com_en_all_2026-10.zim"
   has "$out" "sha-of-https://download.kiwix.org/zim/stack_exchange/electronics.stackexchange.com_en_all_2026-10.zim"

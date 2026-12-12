@@ -123,6 +123,50 @@ The prebuilt builds are pinned by sha256 in `manifests/llama-assets.tsv` for `LL
 - **Hand-picked hardware:** `BACKEND` can be set to `cuda13`, `cuda12`, `cuda` (built from source), `vulkan` or
   `cpu`.
 
+## Pinned versions
+Every program and package COS downloads is pinned to one version and checked against a checksum, so an install made
+later gets the same software:
+
+| What | Pinned in | Checked with |
+|---|---|---|
+| llama.cpp | `LLAMA_TAG` in `manifests/versions.env`; builds in `manifests/llama-assets.tsv` | sha256 of each build |
+| whisper.cpp | `WHISPER_TAG` in `manifests/versions.env` | built from the source of that git tag (no checksum) |
+| Node | `NODE_VERSION` in `manifests/versions.env` | `NODE_SHA256_X64`, `NODE_SHA256_ARM64` |
+| Pi and every package it needs | `manifests/pi/package-lock.json` (`npm ci`) | sha512 of each package |
+| The cartridges' Python packages | `manifests/requirements.txt` (`pip --require-hashes`) | sha256 of each file on PyPI |
+| Models, the lookup's models, speech models | `manifests/models.tsv`, `manifests/lookup-models.tsv`, `manifests/voice-models.tsv` | sha256 of each file |
+
+Two things come from the system and are not pinned: the system packages (`manifests/packages.tsv`, which also
+hold the libraries the lookup tools are compiled against) and Python itself. The Python packages need Python 3.12 or newer (`PYTHON_MIN` in `manifests/versions.env`); they are tested on
+3.14. Debian 12 and Ubuntu 22.04 ship an older Python, so COS needs Debian 13, Ubuntu 24.04 or newer there.
+
+Kiwix archives are not pinned: the installer downloads the newest dump of each chosen archive.
+
+Pi's packages are installed with their install scripts off. Two of them have one: `@google/genai` (it does nothing)
+and `protobufjs` (a version check).
+
+To move Pi to another version, set it in `manifests/pi/package.json` and `PI_VERSION` in `manifests/versions.env`,
+then rebuild the lock:
+
+```bash
+cd manifests/pi
+rm package-lock.json
+npm install --package-lock-only --ignore-scripts
+```
+
+To change a Python package, edit its version in a copy of the list, then let uv look up the hashes of every file
+PyPI has for each version (the comment at the top of the file is kept):
+
+```bash
+grep -o '^[^ #]*==[^ ]*' manifests/requirements.txt > /tmp/requirements.in   # edit the versions in this file
+{ grep '^#' manifests/requirements.txt
+  uv pip compile --quiet --generate-hashes --python-platform linux --python-version 3.12 \
+    --no-header --no-annotate /tmp/requirements.in; } > /tmp/requirements.txt
+mv /tmp/requirements.txt manifests/requirements.txt
+```
+
+A changed lock or list makes the next `./install.sh` reinstall Pi or the Python packages.
+
 ## Steps (resumable)
 The steps run in this order: `packages files llama models node_pi python books kiwix lookup voice verify`.
 - `books` indexes the books in the data folder for Pi with `books-index` (see [Your books](#your-books)); it runs

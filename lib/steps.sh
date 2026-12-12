@@ -64,7 +64,7 @@ step_stamp() {
       "$ENCY_REPO"/manifests/voice*.tsv "$ENCY_REPO/manifests/voice-vocab"):$WHISPER_TAG" ;;
     books) echo "done:$(cfg DATA_DIR)" ;;
     kiwix) echo "done:$(cfg DATA_DIR):$(cfg KIWIX)" ;;
-    node_pi) echo "done:$NODE_VERSION:$PI_VERSION:$(cos_dir)/pi" ;;
+    node_pi) echo "done:$NODE_VERSION:$(tree_sum "$ENCY_REPO/manifests/pi"):$(cos_dir)/pi" ;;
     python) echo "done:$(tree_sum "$ENCY_REPO/manifests/requirements.txt")" ;;
     lookup) echo "done:$(cfg LOOKUP_BUILD):$(lookup_tools_ok && echo built || echo missing):$(tree_sum "$ENCY_REPO/cartridges/lookup/src")" ;;
     files) echo "done:$(cfg VOICE):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl):$(tree_sum "$ENCY_REPO/cartridges" "$ENCY_REPO/pi-agent" "$ENCY_REPO/bin")" ;;
@@ -520,13 +520,31 @@ step_node_pi() {
     fetch "https://nodejs.org/dist/v$NODE_VERSION/${nd##*/}.tar.xz" "$tarball" "$sha"
     run mkdir -p "$ENCY_HOME/.local/opt"; run tar -xJf "$tarball" -C "$ENCY_HOME/.local/opt"
   fi
-  run env PATH="$nd/bin:$PATH" npm install -g --prefix "$(cos_dir)/pi" "$PI_PACKAGE@$PI_VERSION"
+  pi_install "$nd" "$(cos_dir)/pi"
+}
+
+# pi_install NODE_DIR DIR: Pi and the exact packages of manifests/pi/package-lock.json into DIR, each checked against
+# its sha512 in the lock; DIR/bin/pi starts it. Install scripts are skipped (Pi's packages need none). An install
+# from before the lock (npm install -g) kept Pi in DIR/lib, which is removed.
+pi_install() {
+  local nd=$1 dir=$2
+  run rm -rf "$dir/lib"; run mkdir -p "$dir/bin"
+  run cp "$ENCY_REPO/manifests/pi/package.json" "$ENCY_REPO/manifests/pi/package-lock.json" "$dir/"
+  run env PATH="$nd/bin:$PATH" npm ci --prefix "$dir" --omit=dev --ignore-scripts --no-audit --no-fund
+  run ln -sfn ../node_modules/.bin/pi "$dir/bin/pi"
 }
 
 step_python() {
   local v="$ENCY_HOME/.local/share/cartridges/venv"
+  python_ok python3 || die "the cartridges need Python $PYTHON_MIN or newer (python3 is $(python3 -V 2>&1))"
   [ -x "$v/bin/python" ] || run python3 -m venv "$v"
-  run "$v/bin/pip" install -q -r "$ENCY_REPO/manifests/requirements.txt"
+  # every package is pinned with its sha256 (manifests/requirements.txt), so pip installs nothing else
+  run "$v/bin/pip" install -q --disable-pip-version-check --require-hashes -r "$ENCY_REPO/manifests/requirements.txt"
+}
+
+# python_ok PYTHON: that Python is PYTHON_MIN or newer
+python_ok() {
+  "$1" -c 'import sys; want = tuple(int(n) for n in sys.argv[1].split(".")); sys.exit(sys.version_info[:2] < want)' "$PYTHON_MIN" 2>/dev/null
 }
 
 step_kiwix() {
