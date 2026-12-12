@@ -301,7 +301,9 @@ export function spokenCommand(transcript: string): SpokenCommand {
 // sound, and compared that way.
 
 /** words said before a name that are not part of the request: "Hey Skynet", "Okay, so, Skynet" */
-const FILLER = new Set(["hey", "hi", "hello", "ok", "okay", "oh", "so", "um", "uh", "er", "well", "right", "excuse", "me", "dear"]);
+const FILLER = new Set(["hey", "hay", "hi", "hello", "ok", "okay", "oh", "so", "um", "uh", "er", "well", "right", "excuse", "me", "dear"]);
+/** greetings whisper may write joined to the name: "Hayskynet", "Heyskynet", "Okayskynet" */
+const GREETING_PREFIX = /^(hey|hay|hi|okay|ok|oh)(?=\p{L}{3})/iu;
 /** how many words a name may be split into when heard: "Sky net", "C. O. S.", "Central Operating System" */
 const NAME_WORD_COUNTS = [1, 2, 3, 4];
 /** a loose key at least this long may differ from the name's by one sound; at LONG_NAME by two ("Threepio") */
@@ -416,6 +418,10 @@ export function addressed(transcript: string, names: string | string[]): string 
 
   let i = 0;
   while (i < words.length && isFiller(words[i]) && !nameAt(i)) i++;
+  if (i < words.length && !nameAt(i) && GREETING_PREFIX.test(words[i])) {
+    const unjoined = words[i].replace(GREETING_PREFIX, "");
+    if (wanted.some((name) => nameDistance([unjoined], name) < Infinity)) words[i] = unjoined;
+  }
   if (i < words.length && nameAt(i)) {
     let after = i + nameAt(i);
     while (after < words.length && nameAt(after)) after += nameAt(after);

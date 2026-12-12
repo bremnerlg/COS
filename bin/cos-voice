@@ -25,7 +25,7 @@
 #     key     only finish
 #   VOICE_SEGMENT=0.8 (the pause that closes a sentence; each sentence is transcribed while you go on talking)
 #   VOICE_MAX_SEG=10 (a segment longer than this many seconds is closed and transcribed even without a heard pause)
-#   VOICE_AUDIO_CTX=auto (whisper's audio window fits each clip: faster on short ones; 0 = always 30 s)
+#   VOICE_AUDIO_CTX=auto (whisper's audio window fits each clip, never below 15 s: faster on short ones; 0 = always 30 s)
 #   VOICE_AUDIO_PAD=128 (frames of margin on a fitted window; more is slower and a little more accurate)
 #   VOICE_LEVEL=1% (what counts as quiet; raise it by hand if the room's floor keeps segments open)
 #   VOICE_ONSET=0.02 (seconds of sound that start a recording part; sox drops them, so longer would cut off the
@@ -150,13 +150,20 @@ clean_transcript() {
     | awk '/[[:alnum:]]/'
 }
 
-# audio_ctx WAV: whisper pads every clip to 30 s (1500 frames, 50 per second); a window just past the clip's length
-# transcribes a short clip several times faster. VOICE_AUDIO_CTX=0 keeps the full window.
+# audio_ctx WAV: whisper's audio window in frames (50 a second). Whisper pads every clip to 30 s (FULL_AUDIO_FRAMES);
+# a window just past the clip's length is faster, but one much shorter than 15 s makes whisper drop or garble the
+# first word, which is where the assistant's name is ("Kindet" for "Skynet"; "See Threepio" lost below 768 frames),
+# and repeat itself. 768 frames cost about 0.15 s more than a window fitted to a short clip. VOICE_AUDIO_CTX=0 keeps
+# the full window.
+FULL_AUDIO_FRAMES=1500
+MIN_AUDIO_FRAMES=768
+WAV_BYTES_PER_SECOND=32000   # 16 kHz, 16-bit, mono
 audio_ctx() {
   local frames
   [ "${VOICE_AUDIO_CTX:-auto}" = auto ] || { echo "$VOICE_AUDIO_CTX"; return 0; }
-  frames=$(( ($(size_of "$1") - 44) * 50 / 32000 + ${VOICE_AUDIO_PAD:-128} ))   # 16 kHz 16-bit mono: 32000 bytes a second
-  [ "$frames" -lt 1500 ] && echo "$frames" || echo 0
+  frames=$(( ($(size_of "$1") - 44) * 50 / WAV_BYTES_PER_SECOND + ${VOICE_AUDIO_PAD:-128} ))
+  [ "$frames" -ge "$MIN_AUDIO_FRAMES" ] || frames=$MIN_AUDIO_FRAMES
+  [ "$frames" -lt "$FULL_AUDIO_FRAMES" ] && echo "$frames" || echo 0
 }
 
 transcribe() {

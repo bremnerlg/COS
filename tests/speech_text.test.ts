@@ -108,6 +108,9 @@ test("a name is heard however whisper spells it, and only where it calls the ass
   assert.equal(addressed("Skynet, Sky Net.", skynet), "");
   assert.equal(addressed("Skynet—what time is it?", skynet), "what time is it?");
   assert.equal(addressed("Okay so um Skynet what is it", skynet), "what is it");
+  assert.equal(addressed("Hayskynet, open the log.", skynet), "open the log.");
+  assert.equal(addressed("Kskynet, open the log.", skynet), "open the log.");
+  assert.equal(addressed("Highway to the danger zone", skynet), null);
   assert.equal(addressed("Wally, play the news.", wallE), "play the news.");
   assert.equal(addressed("Wall E, hello", wallE), "hello");
   // a short name must sound the same: words that are merely close do not wake it

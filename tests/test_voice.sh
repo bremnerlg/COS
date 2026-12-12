@@ -244,7 +244,9 @@ t_ency_voice_failures_are_reported() {
   # whisper gets VAD and non-speech suppression; a crash is an error with its message, not an empty transcript
   mkdir -p "$TMP/w"; printf '#!/usr/bin/env bash\necho "$*"\n' >"$TMP/w/whisper-cli"; chmod +x "$TMP/w/whisper-cli"; : >"$TMP/w/m.bin"; : >"$TMP/w/vad.bin"
   out=$(VOICE_WHISPER_DIR="$TMP/w" VOICE_MODEL="$TMP/w/m.bin" VOICE_VAD="$TMP/w/vad.bin" ev transcribe "$(WAV)"); has "$out" "-sns"; has "$out" "--vad -vm $TMP/w/vad.bin"
-  has "$out" "-ac 159"; has "$(VOICE_AUDIO_CTX=0 VOICE_WHISPER_DIR="$TMP/w" VOICE_MODEL="$TMP/w/m.bin" ev transcribe "$(WAV)")" "-ac 0"
+  has "$out" "-ac 768"                                     # a short clip still gets a 15 s window
+  head -c 640044 /dev/zero >"$TMP/long.wav"; has "$(VOICE_WHISPER_DIR="$TMP/w" VOICE_MODEL="$TMP/w/m.bin" ev transcribe "$TMP/long.wav")" "-ac 1128"
+  has "$(VOICE_AUDIO_CTX=0 VOICE_WHISPER_DIR="$TMP/w" VOICE_MODEL="$TMP/w/m.bin" ev transcribe "$(WAV)")" "-ac 0"
   printf '#!/usr/bin/env bash\necho "failed to load model" >&2; exit 3\n' >"$TMP/w/whisper-cli"
   rc=0; out=$(VOICE_WHISPER_DIR="$TMP/w" VOICE_MODEL="$TMP/w/m.bin" ev transcribe "$(WAV)" 2>&1) || rc=$?; eq "$rc" 1; has "$out" "speech recognition failed (exit 3): failed to load model"
   # a recorder that cannot open the microphone

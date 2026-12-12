@@ -176,7 +176,7 @@ cos-voice selftest                            # espeak speaks a sentence, whispe
 | `VOICE_STOP` | what ends dictation: `pause`, `phrase` or `key` (`/voice until` in Pi) |
 | `VOICE_PAUSE` | seconds of quiet after speech that end a recording with the `pause` trigger (default 2) |
 | `VOICE_SEGMENT` | the pause that closes a part, which is then transcribed (default 0.8) |
-| `VOICE_AUDIO_CTX` | whisper's audio window: `auto` fits it to each part, several times faster on short parts; `0` = always 30 s |
+| `VOICE_AUDIO_CTX` | whisper's audio window: `auto` fits it to each part but never below 15 s (shorter windows drop the first word, where the name is); `0` = always 30 s |
 | `VOICE_AUDIO_PAD` | margin of a fitted window in frames of 20 ms (default 128); on `base`, 768 is 1.4× slower and cuts word errors from 20% to 17.5% |
 | `VOICE_DOMAINS` | subjects whose terms fill the prompt when the conversation gives no hint |
 | `VOICE_CONTEXT` | the conversation file the prompt is built from (Pi writes it) |
