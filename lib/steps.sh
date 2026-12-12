@@ -58,12 +58,14 @@ hw_snapshot() {
 step_stamp() {
   case "$1" in
     packages) echo "done:$(cfg VOICE):$(cfg GPU_VENDOR):$(cfg BACKEND):$(tree_sum "$ENCY_REPO"/manifests/*packages.tsv)" ;;
-    llama) echo "done:$(cfg BACKEND):$(cfg GPU)" ;;
+    llama) echo "done:$LLAMA_TAG:$(cfg BACKEND):$(cfg GPU)" ;;
     models) echo "done:$(cfg VRAM_MIB):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl)" ;;
     voice) echo "done:$(cfg VOICE):$(cfg VOICE_DICTATION):$(cfg VOICE_SPEAK):$(cfg VOICE_PRESETS):$(cfg VOICE_PRESET):$(cfg VOICE_DOMAINS):$(cfg VOICE_MODEL):$(cfg VOICE_STT):$(tree_sum \
-      "$ENCY_REPO"/manifests/voice*.tsv "$ENCY_REPO/manifests/voice-vocab")" ;;
+      "$ENCY_REPO"/manifests/voice*.tsv "$ENCY_REPO/manifests/voice-vocab"):$WHISPER_TAG" ;;
     books) echo "done:$(cfg DATA_DIR)" ;;
+    kiwix) echo "done:$(cfg DATA_DIR):$(cfg KIWIX)" ;;
     node_pi) echo "done:$NODE_VERSION:$PI_VERSION:$(cos_dir)/pi" ;;
+    python) echo "done:$(tree_sum "$ENCY_REPO/manifests/requirements.txt")" ;;
     lookup) echo "done:$(cfg LOOKUP_BUILD):$(lookup_tools_ok && echo built || echo missing):$(tree_sum "$ENCY_REPO/cartridges/lookup/src")" ;;
     files) echo "done:$(cfg VOICE):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl):$(tree_sum "$ENCY_REPO/cartridges" "$ENCY_REPO/pi-agent" "$ENCY_REPO/bin")" ;;
     *) echo done ;;
@@ -386,7 +388,7 @@ llama_install() {
 
 # llama_build BACKEND DIR: build llama-server from source (CUDA needs nvcc; Vulkan needs the Vulkan headers and glslc)
 llama_build() {
-  local be=$1 dir=$2 src="$ENCY_HOME/.cache/cos/llama.cpp" flag=""
+  local be=$1 dir=$2 src="$ENCY_HOME/.cache/cos/llama.cpp-$LLAMA_TAG" flag=""
   case "$be" in
     cuda*) have nvcc || { warn "building llama.cpp for CUDA needs the CUDA toolkit (nvcc)"; return 1; }; flag=-DGGML_CUDA=ON ;;
     vulkan) flag=-DGGML_VULKAN=ON ;;
@@ -511,10 +513,12 @@ PY
 # step_node_pi: Node and Pi for COS alone: Node in its own folder (on PATH only inside cos) and Pi in COS's own npm
 # prefix, so neither replaces a node or pi the user has
 step_node_pi() {
-  local nd; nd=$(node_dir) || die "no Node build for $(arch)"
+  local nd sha tarball; nd=$(node_dir) || die "no Node build for $(arch)"
+  tarball="$ENCY_HOME/.cache/cos/${nd##*/}.tar.xz"
+  case "$(arch)" in x86_64) sha=$NODE_SHA256_X64 ;; *) sha=$NODE_SHA256_ARM64 ;; esac
   if [ ! -x "$nd/bin/node" ]; then
-    fetch "https://nodejs.org/dist/v$NODE_VERSION/${nd##*/}.tar.xz" "$ENCY_HOME/.cache/cos/node.tar.xz"
-    run mkdir -p "$ENCY_HOME/.local/opt"; run tar -xJf "$ENCY_HOME/.cache/cos/node.tar.xz" -C "$ENCY_HOME/.local/opt"
+    fetch "https://nodejs.org/dist/v$NODE_VERSION/${nd##*/}.tar.xz" "$tarball" "$sha"
+    run mkdir -p "$ENCY_HOME/.local/opt"; run tar -xJf "$tarball" -C "$ENCY_HOME/.local/opt"
   fi
   run env PATH="$nd/bin:$PATH" npm install -g --prefix "$(cos_dir)/pi" "$PI_PACKAGE@$PI_VERSION"
 }

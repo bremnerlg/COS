@@ -8,7 +8,7 @@
 #   ./install.sh check           hardware report only
 #   The wizard can reuse an existing Kiwix folder and index chosen books instead of downloading everything,
 #   and can add voice: push-to-talk dictation and a robot voice for replies (docs/VOICE.md).
-if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@" 2>/dev/null || { echo "COS needs bash (e.g. apk add bash)"; exit 1; }; fi
+if [ -z "${BASH_VERSION:-}" ]; then command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "COS needs bash (e.g. apk add bash)"; exit 1; fi
 set -Eeuo pipefail
 ENCY_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 for _ency_lib in core sys ui fetch catalog steps; do . "$ENCY_REPO/lib/$_ency_lib.sh"; done
@@ -37,6 +37,8 @@ gpu_memory_label() {
 
 # wizard: ask everything, write the answers file. Five screens: hardware, assistants, library, voice, options.
 wizard() {
+  # the earlier answers (hand-set keys included) are kept, since the wizard starts from an empty file
+  [ ! -s "$ENCY_CONFIG" ] || cp "$ENCY_CONFIG" "$ENCY_CONFIG.bak-$(date +%Y%m%d-%H%M%S)"
   : >"$ENCY_CONFIG"
   ui_msg "Welcome to COS, the Central Operating System: a local AI assistant with offline Wikipedia, Stack Exchange and checked tools.
 
@@ -89,7 +91,7 @@ slot_name() {
 
 # ask_models: tick the assistants for Pi's /model picker; each gets the best model that fits, unless chosen by hand
 ask_models() {
-  local vram ram slot id args=() chosen i margs mid ms mlabel msize mneed fit_m
+  local vram ram slot id args=() chosen i margs mid ms mlabel msize mneed fit_m m
   vram=$(cfg VRAM_MIB); ram=$(ram_mib)
   for slot in core fast abl uabl; do
     id=$(default_for "$slot" "$vram" "$ram"); [ "$id" != skip ] || continue
@@ -109,20 +111,21 @@ ask_models() {
       fit_m=$(fit "$msize" "$mneed" "$vram" "$ram"); [ "$fit_m" = no ] && continue
       margs+=("$mid" "$mlabel [$(human "$msize"), $(fit_label "$fit_m")]")
     done < <(cat_rows)
-    kv_set "$ENCY_CONFIG" "SLOT_$slot" "$(ui_menu "Model for $(slot_name "$slot")" "$(cfg "SLOT_$slot")" "${margs[@]}")"
+    m=$(ui_menu "Model for $(slot_name "$slot")" "$(cfg "SLOT_$slot")" "${margs[@]}") || return 1
+    kv_set "$ENCY_CONFIG" "SLOT_$slot" "$m"
   done
 }
 
 # ask_library: the data folder, an existing Kiwix folder and books to index, then the Kiwix downloads
 ask_library() {
-  local data kiwix_dir books_dir books_def reuse rk rp k _ label def src kiwix_args=()
+  local data kiwix_dir books_dir books_def reuse rk rp k _ label def src kiwix_args=() picked
   kiwix_dir=$(pick_dir "Folder that already has Kiwix ZIM files (empty = download from kiwix.org)" "") || return 1
   kv_set "$ENCY_CONFIG" KIWIX_DIR "$kiwix_dir"
   books_def=""
   if [ "$(ui_mode)" != auto ]; then books_def=$(guess_books_dir "$kiwix_dir"); fi
   books_dir=$(pick_dir "Folder with your books to index (PDF/EPUB/Markdown; empty = skip)" "$books_def") || return 1
   kv_set "$ENCY_CONFIG" BOOKS_DIR "$books_dir"
-  if [ -n "$books_dir" ]; then pick_books "$books_dir" "$ENCY_CONFIG.books"; fi
+  if [ -n "$books_dir" ]; then pick_books "$books_dir" "$ENCY_CONFIG.books" || return 1; fi
   data=$(ui_input "Folder for downloads and search indexes (needs lots of space)" "${ENCY_DATA_DEFAULT:-$HOME/cos-data}")
   kv_set "$ENCY_CONFIG" DATA_DIR "$(abspath "$data")"
 
@@ -137,7 +140,8 @@ $(while IFS=$'\t' read -r rk rp; do printf '  %s: %s\n' "$rk" "$(basename "$rp")
     kiwix_args+=("$k" "$label" "$def")
   done < <(grep -v '^#' "$ENCY_REPO/manifests/kiwix.tsv")
   if [ ${#kiwix_args[@]} -gt 0 ]; then
-    kv_set "$ENCY_CONFIG" KIWIX "$(ui_checklist "Offline knowledge to download (Kiwix)" "${kiwix_args[@]}")"
+    picked=$(ui_checklist "Offline knowledge to download (Kiwix)" "${kiwix_args[@]}") || return 1
+    kv_set "$ENCY_CONFIG" KIWIX "$picked"
   else
     kv_set "$ENCY_CONFIG" KIWIX ""
     log "every Kiwix source is already present in $kiwix_dir"
@@ -305,7 +309,7 @@ pick_books() {
     bytes=$(stat -c %s "$f" 2>/dev/null || echo 0); size=$((bytes / 1048576 + 1))
     args+=("$n" "${f#"$dir"/} [$(human "$size")]" on)
   done
-  tags=$(ui_checklist "Books to add to the lookup index (PDF, EPUB, Markdown)" "${args[@]}")
+  tags=$(ui_checklist "Books to add to the lookup index (PDF, EPUB, Markdown)" "${args[@]}") || return 1
   if [ "$ENCY_DRY_RUN" = 1 ]; then log "[dry-run] write $out (${#files[@]} candidates, chosen: ${tags:-none})"; return 0; fi
   mkdir -p "$(dirname "$out")"
   {
