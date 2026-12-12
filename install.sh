@@ -189,16 +189,20 @@ answers_summary() {
 # voice_default_model: tiny on small machines (under 4 cores or 4 GB RAM), else base
 voice_default_model() { if [ "$(cpu_cores)" -lt 4 ] || [ "$(ram_mib)" -lt 4096 ]; then echo tiny; else echo base; fi; }
 
-# default_for SLOT VRAM RAM: catalogue entry for that slot that fits best (largest that fits the GPU, else the first)
+# default_for SLOT VRAM RAM: the catalogue entry the wizard picks for a slot: the slot's tuned 4 GB model when it fits
+# the GPU; else the largest that fits; else the smallest (CPU or partial offload). Larger models than the tuned one are
+# only chosen by hand ("Choose the exact model"), so every machine starts from the tested setup.
 default_for() {
-  local best="" bsize=0 id s size need file url
-  while IFS=$'\t' read -r id s _ size need _ file url _; do
+  local tuned="" tfit=0 best="" bsize=0 small="" ssize=0 id s size need tpl file url
+  while IFS=$'\t' read -r id s _ size need _ file url _ tpl; do
     [ "$s" = "$1" ] || continue
     [ "$url" != - ] || [ -f "${ENCY_SEED_DIR:-/nonexistent}/$(basename "$file")" ] || continue   # seed-only models need --seed
-    [ -z "$best" ] && best=$id
-    if [ "$(fit "$size" "$need" "$2" "$3")" = gpu ] && [ "$size" -gt "$bsize" ]; then best=$id; bsize=$size; fi
+    if [ -z "$small" ] || [ "$size" -lt "$ssize" ]; then small=$id; ssize=$size; fi
+    [ "$(fit "$size" "$need" "$2" "$3")" = gpu ] || continue
+    [ "$tpl" = "profiles/$1" ] && { tuned=$id; tfit=1; }
+    if [ "$size" -gt "$bsize" ]; then best=$id; bsize=$size; fi
   done < <(cat_rows)
-  echo "${best:-skip}"
+  if [ "$tfit" = 1 ]; then echo "$tuned"; else echo "${best:-${small:-skip}}"; fi
 }
 
 # expand_path PATH: expand a leading ~ (and ~/...); leave every other path as typed

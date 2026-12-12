@@ -1,5 +1,13 @@
-t_default_for_picks_largest_fitting() { eq "$(default_for core 4096 16000)" qwen35-4b; eq "$(default_for core 8192 32000)" qwen35-9b
-  eq "$(default_for core 24576 64000)" qwen35-35b-a3b; eq "$(default_for abl 4096 16000)" qwen35-4b-heretic; eq "$(default_for uabl 4096 16000)" qwen35-4b-heretic-zuzett; mkdir -p "$TMP/s"; : >"$TMP/s/Qwen3.5-4B-heretic-coder3101-Q4_K_M.gguf"; eq "$(ENCY_SEED_DIR=$TMP/s default_for uabl 4096 16000)" qwen35-4b-heretic-uabl; eq "$(default_for nothing 4096 16000)" skip; }
+t_default_for_picks_the_tuned_model_when_it_fits() {
+  eq "$(default_for core 4096 16000)" qwen35-4b; eq "$(default_for core 24576 64000)" qwen35-4b      # bigger only by hand
+  eq "$(default_for fast 8192 32000)" qwen35-4b-mtp; eq "$(default_for abl 4096 16000)" qwen35-4b-heretic
+  eq "$(default_for uabl 4096 16000)" qwen35-4b-heretic-zuzett; eq "$(default_for uabl 24576 64000)" qwen35-4b-heretic-zuzett
+  eq "$(default_for uabl 3000 16000)" qwen35-2b-heretic-uabl      # the tuned one does not fit: the largest that does
+  eq "$(default_for core 2048 16000)" qwen35-4b                   # nothing fits the GPU: the smallest
+  eq "$(default_for nothing 4096 16000)" skip
+  for s in core fast abl; do eq "$(cat_rows | awk -F'\t' -v s=$s '$2 == s' | wc -l)" 3; done
+  eq "$(cat_rows | awk -F'\t' '$2 == "uabl"' | wc -l)" 5
+  cat_rows | awk -F'\t' '{ if (prev[$2] != "" && $4 < prev[$2]) { print "not weakest-first: " $1; exit 1 } prev[$2] = $4 }'; }
 t_wizard_auto_writes_answers() { ENCY_YES=1; ENCY_CONFIG="$TMP/a.env"; laptop
   wizard 2>/dev/null; for k in DATA_DIR VRAM_MIB BACKEND SLOT_core SLOT_fast SLOT_abl SLOT_uabl KIWIX LOOKUP_BUILD; do [ -n "$(kv_get "$ENCY_CONFIG" $k)" ] || { echo "missing $k"; return 1; }; done
   grep -q '^KIWIX_DIR=$' "$ENCY_CONFIG" || { echo "missing KIWIX_DIR"; return 1; }

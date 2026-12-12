@@ -30,11 +30,11 @@ render_profile() {
   local id=$1 slot=$2 vram=$3 mdir=$4 tpl file size need layers nc
   tpl=$(cat_field "$id" 10); file=$(cat_field "$id" 7); size=$(cat_field "$id" 4); need=$(cat_field "$id" 5); layers=$(cat_field "$id" 6)
   [ -n "$file" ] || return 1
-  if [ "$tpl" != generic ] && [ -f "$ENCY_REPO/templates/$tpl.conf.in" ] && [ "$vram" -ge "$need" ]; then
+  if [ "${tpl#profiles/}" != "$tpl" ] && [ -f "$ENCY_REPO/templates/$tpl.conf.in" ] && [ "$vram" -ge "$need" ]; then
     sed -e "s|@MODELS@|$mdir|g" -e "s|@MODEL@|$mdir/$file|g" -e "s|@LABEL@|$(cat_field "$id" 3)|g" "$ENCY_REPO/templates/$tpl.conf.in"
   else
     nc=$(ngl_ctx "$size" "$need" "$layers" "$vram")
     sed -e "s|@MODEL@|$mdir/$file|g" -e "s|@SLOT@|$slot|g" -e "s|@LABEL@|$(cat_field "$id" 3)|g" \
-        -e "s|@NGL@|${nc% *}|g" -e "s|@CTX@|${nc#* }|g" "$ENCY_REPO/templates/generic.conf.in"
+        -e "s|@NGL@|${nc% *}|g" -e "s|@CTX@|${nc#* }|g" "$ENCY_REPO/templates/$(case "$tpl" in generic*) [ -f "$ENCY_REPO/templates/$tpl.conf.in" ] && echo "$tpl" || echo generic ;; *) echo generic ;; esac).conf.in"
   fi
 }
