@@ -1,8 +1,11 @@
-# EncycloPIdia
+# Central Operating System
+Imagine a personal assistant that addresses your every verbal or written request without arguement, complaint, or personal reservations against what it is you're asking. It needn't formulate a fake response, but it also doesn't require the internet to produce an accurate response: the limit of local models is typically the latter.
+COS is an AI system (despite what the name entails, its actually a reference to [this](https://youtu.be/bChktIGvVAEA)). It describes an agent that runs on your own machine, dictates your speech, responds verbally, and carries out tasks without any friction, only bound by your locally downloaded information bank. The ideal default is an abliterated model such that you never must feel it is trying to fight you. I find this the only way to truly own your "Central Operating System."
+The strength compared to other local systems is that the accuracy and knowledge of local models is bound by their weights and their information available, and the solution prescribed here is to give it the largest general knowledge base you reasonably can to get a somewhat intelligent system. Surely there will be better ideas in the future of how to really enable local models as personal assistants, and I look forward to seeing them. For now however, this is my solution
+This project is about shaping your AI system as YOUR own agent, or work "companion," which you set the rules for and control.
 
-A local AI research and coding assistant: the Pi coding agent on a llama.cpp model server, with offline knowledge
-(Kiwix ZIMs, books, ESP-IDF docs) and checked tools for C99/embedded, assembly, electronics and maths. The pure-bash
-setup wizard (`install.sh`) reproduces the setup on any Linux machine:
+## Technical Overview
+This is essentially an "expansion pack" of sorts for the pi AI harness, as it lends itself very well to highly customized local setups. You as the user however, should be able to use it right out of the box without worrying about tracking down dependencies.
 - NVIDIA cards run on a prebuilt CUDA build;
 - graphics built into the CPU, Intel Arc and AMD cards run on Vulkan;
 - with no GPU, the model runs on the CPU.
