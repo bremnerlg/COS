@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Live end-to-end check of the context budget on the real stack (Pi, the extensions, qwen-server, lookup): one long
 session that mixes lookups with large file reads until Pi has compacted. Not part of tests/run.sh
-(it needs the model and takes several minutes). Pi runs on a copy of ~/.pi/agent without the voice extension.
+(it needs the model and takes several minutes). COS's Pi runs on a copy of COS's Pi folder without the voice extension.
 Checks, on the session file and the server:
   - no reply stops on the output limit with fewer than 1024 output tokens (the old "cut-off reply" failure)
   - no compaction follows the previous one without an answered turn in between (compaction thrash)
   - after a lookup, the next request reuses at least 80% of the conversation from the server's cache
   - the server's own memory stays under its cache-ram + 1 GiB, and at least 100 MiB of VRAM stay free (the
     server grows by ~230 MiB of buffers after loading)
-Usage: tests/context_live.py [--model local/qwen3.5-4b-uabl] [--pi pi] [--keep DIR]   (DIR: where the session file is kept)"""
+Usage: tests/context_live.py [--model local/qwen3.5-4b-uabl] [--pi PI] [--keep DIR]   (DIR: where the session file is kept)"""
 import glob, json, os, re, shutil, subprocess, sys, tempfile, time, uuid
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -67,12 +67,13 @@ def vram_free():
 
 def main(a):
     opt = lambda k, d: a[a.index(k) + 1] if k in a else d
-    model, pi = opt("--model", "local/qwen3.5-4b-uabl"), opt("--pi", "pi")
+    model, pi = opt("--model", "local/qwen3.5-4b-uabl"), opt("--pi", os.environ.get("COS_PI") or os.path.expanduser("~/.local/share/cos/pi/bin/pi"))
     work = tempfile.mkdtemp(prefix="context-live-")
     agent = os.path.join(work, "agent")
-    shutil.copytree(os.path.expanduser("~/.pi/agent"), agent, symlinks=True, ignore=shutil.ignore_patterns("sessions", "voice", "*.bak-*"))
+    shutil.copytree(os.environ.get("COS_AGENT_DIR") or os.path.expanduser("~/.local/share/cos/agent"), agent, symlinks=True, ignore=shutil.ignore_patterns("sessions", "voice", "*.bak-*"))
     env = {**os.environ, "PI_CODING_AGENT_DIR": agent, "CART_NO_CASEBOOK": "1",
-           "PATH": os.path.expanduser("~/.local/share/cartridges/bin") + ":" + os.path.expanduser("~/.local/bin") + ":" + os.environ["PATH"]}
+           "PATH": ":".join(p for p in (os.path.expanduser("~/.local/share/cartridges/bin"), os.environ.get("COS_NODE"),
+                                     os.path.expanduser("~/.local/bin"), os.environ["PATH"]) if p)}
     sid, fails, peak_rss, min_free = str(uuid.uuid4()), [], 0, 1 << 30
     try:
         for i, q in enumerate(PROMPTS, 1):

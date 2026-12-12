@@ -1,6 +1,6 @@
 // usage: node analyse.mjs FILE.jsonl...   -- checks Pi --mode json runs against the search-guard goals
 import { readFileSync } from "node:fs";
-const { normalize, isNearDup } = await import(`${process.env.HOME}/.pi/agent/extensions/loop-guard.ts`);
+const { normalize, isNearDup } = await import(`${process.env.COS_AGENT_DIR ?? `${process.env.HOME}/.local/share/cos/agent`}/extensions/loop-guard.ts`);
 const FIELD = { lookup: "question", kb_search: "query" };
 const txt = (c) => (Array.isArray(c) ? c.map((x) => (x?.type === "text" ? x.text ?? "" : "")).join("\n") : String(c ?? ""));
 let allOk = true;

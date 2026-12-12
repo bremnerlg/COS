@@ -15,7 +15,7 @@
  *    off and silences the rest of that reply; the reply to what you said or typed next is spoken.
  *  - /voice opens a menu of every setting; each change is saved as the default in ~/.config/cos/voice.json
  *    (install.sh writes the first one). SUBCOMMANDS are typed shortcuts; /say TEXT speaks anything.
- *  - pi --voice (or pi-local --voice) speaks replies for this session only.
+ *  - cos --voice speaks replies for this session only.
  * Installed as extensions/voice/index.ts only when voice is chosen in install.sh; speech-text.ts holds the text rules
  * (tests/speech_text.test.ts). While the voice is on, the model gets spoken-answer rules: answer first with an example,
  * references after it, and a lookup announced before it runs. The voice does not depend on the model: it follows
@@ -249,9 +249,11 @@ export default function (pi: ExtensionAPI) {
   let wakeChild: ChildProcess | null = null;
   let waking = false;
   let requestFromWake = false;       // the next dictation was asked for by the name: send it
+  let wakeFailures = 0;              // wake recordings that failed in a row
+  let hasUI = true;                  // false in json and print runs: nobody is there to call the assistant
   let wakeTimer: ReturnType<typeof setTimeout> | undefined;
   const wakeName = () => loadIdentity(model).name;
-  const wakeReady = () => settings.wake && !!wakeName() && !converse && idle() && !rec && !transcribing && !pumping && !speaking;
+  const wakeReady = () => settings.wake && hasUI && !!wakeName() && !converse && idle() && !rec && !transcribing && !pumping && !speaking;
 
   function resumeWake(delay = 300): void {
     if (wakeTimer) clearTimeout(wakeTimer);
@@ -275,7 +277,16 @@ export default function (pi: ExtensionAPI) {
         const r = await voice(["listen", "--stop", "pause", "--wait", String(WAKE_WAIT_S)], { ...ctxEnv, VOICE_EARCONS: "0" }, (c) => (wakeChild = c));
         wakeChild = null;
         if (r.code === 130) break;                                   // cancelled: whoever cancelled resumes it
-        if (r.code !== 0) { notify(r.err || `wake word: listening failed (exit ${r.code})`, "warning"); settings.wake = false; break; }
+        if (r.code !== 0) {
+          // 2: no speech recognition, 3: the microphone cannot be opened: no point in trying again. Anything else (a
+          // recording that could not be read) is tried again after a pause, and gives up after three in a row
+          wakeFailures++;
+          if (r.code === 2 || r.code === 3 || wakeFailures >= 3) {
+            notify(`wake word off: ${r.err || `listening failed (exit ${r.code})`}`, "warning"); settings.wake = false; wakeFailures = 0;
+          } else resumeWake(5000);
+          break;
+        }
+        wakeFailures = 0;
         const request = names.map((n) => addressed(r.out, n)).find((x) => x !== null) ?? null;
         if (request === null || !settings.wake) continue;            // not addressed to the assistant
         if (request) { send(request); break; }
@@ -418,7 +429,7 @@ export default function (pi: ExtensionAPI) {
     hushRun = !idle();                                              // the model may still be writing
   }
 
-  const remember = (ctx: ExtensionContext) => { ui = ctx.ui; idle = () => ctx.isIdle(); model = ctx.model?.id ?? model; };
+  const remember = (ctx: ExtensionContext) => { ui = ctx.ui; idle = () => ctx.isIdle(); model = ctx.model?.id ?? model; hasUI = ctx.hasUI !== false; };
 
   // ---------- events ----------
   pi.registerFlag("voice", { description: "Speak replies aloud (robot voice)", type: "boolean", default: false });

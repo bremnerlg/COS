@@ -6,14 +6,14 @@ do alone: looking facts up (your books, the ESP-IDF v6.1 docs, the ISA manuals),
 tools (compilers, assemblers, ESP32/ESP32-C3 emulators, SymPy, ngspice), and re-solving maths answers to vote.
 
 ## Daily use
-    pi-local                    # in any project folder: starts the model server if needed, opens Pi
+    cos                         # in any project folder: starts the model server if needed, opens COS's Pi
 Ask normally: there are no modes. Every tool and every source (books, ESP-IDF docs, cards, Wikipedia, Stack
 Exchange) is always available; AGENTS.md holds the research playbook, the domain rules and the library map.
 The topic is still detected invisibly for sampling, the accuracy gates and the casebook. In Pi:
     /model                      # Normal (core) | Normal (fast: 2x code/maths) | Abliterated | Ultra-abliterated:
                                 # picking one switches the model server (footer shows "model: <profile>")
     /fast                       # skip the maths vote for the next question (faster, less checked)
-The detected topic's PROMPT.md is injected as a hidden message (CART_DOCTRINE=0 pi-local turns that off).
+The detected topic's PROMPT.md is injected as a hidden message (CART_DOCTRINE=0 cos turns that off).
 
 ## Model server (qwen-server)
     qwen-server status | start | stop | restart | log
@@ -42,12 +42,12 @@ Model-written code always runs inside a bubblewrap sandbox: no network, home fol
 Books live under the data folder chosen in the installer (LOOKUP_BOOKS in ~/.config/cos/env), in any subfolder and
 any format docs/INSTALL.md lists (PDF, EPUB, HTML, XML, DOCX, ODT, RTF, text, DjVu, calibre formats). After adding books:
     books-index && library-map   # extract new or changed books and re-index them for kb, then refresh the
-                                 # library map in ~/.pi/agent/AGENTS.md
+                                 # library map in ~/.local/share/cos/agent/AGENTS.md
 
 ## Where things are
 - Cartridges: ~/.local/share/cartridges/<id>/ (cartridge.json = triggers/tools/settings, PROMPT.md = procedure,
   cards/ = verified reference notes, evals/ = test questions, casebook/ = verified past solutions it learns from)
-- Pi configuration: ~/.pi/agent/ (AGENTS.md, extensions/, models.json, settings.json; no skills)
+- Pi configuration: ~/.local/share/cos/agent/ (AGENTS.md, extensions/, models.json, settings.json; no skills)
 - Server profiles: ~/.local/share/llm-models/profiles/; models: ~/.local/share/llm-models/
 
 ## Checking that everything works

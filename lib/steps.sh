@@ -1,7 +1,10 @@
 # shellcheck shell=bash
 # steps: each step_X is idempotent; install_all runs them in order and records progress in $ENCY_STATE.
-# Layout matches the original machine, so every script works unchanged:
-#   ~/.local/share/cartridges  ~/.pi/agent  ~/.local/bin  ~/.local/share/llm-models  ~/.local/opt/llama.cpp-TAG
+# Layout:
+#   ~/.local/share/cartridges  ~/.local/share/cos/{pi,agent}  ~/.local/bin  ~/.local/share/llm-models
+#   ~/.local/opt/llama.cpp-TAG  ~/.local/opt/node-vVERSION-linux-ARCH
+# COS runs its own Pi (cos/pi) on its own Pi folder (cos/agent, through PI_CODING_AGENT_DIR): a Pi of the user's,
+# its pi command and its ~/.pi/agent, is neither used nor changed.
 #   voice (optional): ~/.local/opt/whisper.cpp-TAG  ~/.local/share/llm-models/whisper  ~/.local/share/cos-voice
 ENCY_HOME=${ENCY_HOME:-$HOME}
 ENCY_STATE=${ENCY_STATE:-$ENCY_HOME/.local/state/cos/state}
@@ -13,6 +16,12 @@ STEPS="packages files llama models node_pi python books kiwix lookup voice verif
 models_dir() { echo "$ENCY_HOME/.local/share/llm-models"; }
 llama_dir()  { echo "$ENCY_HOME/.local/opt/llama.cpp-$LLAMA_TAG/$1/llama-$LLAMA_TAG"; }
 whisper_dir() { echo "$ENCY_HOME/.local/opt/whisper.cpp-$WHISPER_TAG"; }
+cos_dir()       { echo "$ENCY_HOME/.local/share/cos"; }
+cos_agent_dir() { echo "$(cos_dir)/agent"; }
+node_dir() {
+  local a; case "$(arch)" in x86_64) a=x64 ;; aarch64) a=arm64 ;; *) return 1 ;; esac
+  echo "$ENCY_HOME/.local/opt/node-v$NODE_VERSION-linux-$a"
+}
 # cfg KEY: an answer. "auto" (for GPU, GPU_VENDOR, GPU_KIND, BACKEND, VRAM_MIB and SLOT_*) means "what suits this
 # machine", so one answers file can be reused on different hardware.
 cfg() {
@@ -54,6 +63,7 @@ step_stamp() {
     voice) echo "done:$(cfg VOICE):$(cfg VOICE_DICTATION):$(cfg VOICE_SPEAK):$(cfg VOICE_PRESETS):$(cfg VOICE_PRESET):$(cfg VOICE_DOMAINS):$(cfg VOICE_MODEL):$(cfg VOICE_STT):$(tree_sum \
       "$ENCY_REPO"/manifests/voice*.tsv "$ENCY_REPO/manifests/voice-vocab")" ;;
     books) echo "done:$(cfg DATA_DIR)" ;;
+    node_pi) echo "done:$NODE_VERSION:$PI_VERSION:$(cos_dir)/pi" ;;
     lookup) echo "done:$(cfg LOOKUP_BUILD):$(lookup_tools_ok && echo built || echo missing):$(tree_sum "$ENCY_REPO/cartridges/lookup/src")" ;;
     files) echo "done:$(cfg VOICE):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl):$(tree_sum "$ENCY_REPO/cartridges" "$ENCY_REPO/pi-agent" "$ENCY_REPO/bin")" ;;
     *) echo done ;;
@@ -87,8 +97,8 @@ step_packages() {
 gpu_packages() { awk -F'\t' -v f="$1" -v v="${2:-none}" '!/^#/ && $1 == f && $2 == v { print $3 }' "$ENCY_REPO/manifests/gpu-packages.tsv"; }
 
 # copy_tree SRC DEST: copy a repo folder into place without touching runtime data already there.
-# --remove-destination replaces an existing symlink instead of writing through it (a shared ~/.agents
-# AGENTS.md linked into ~/.pi/agent must never be overwritten by the Pi copy).
+# --remove-destination replaces an existing symlink instead of writing through it (a shared AGENTS.md linked into
+# the Pi folder must never be overwritten by the copy).
 copy_tree() {
   run mkdir -p "$2"
   run cp -a --remove-destination "$1/." "$2/"
@@ -96,6 +106,7 @@ copy_tree() {
 
 step_files() {
   copy_tree "$ENCY_REPO/cartridges" "$ENCY_HOME/.local/share/cartridges"
+  adopt_pi_agent && release_pi_agent || return 1
   install_pi_agent                                                # auth.json and sessions/ are never in the repo
   copy_tree "$ENCY_REPO/bin" "$ENCY_HOME/.local/bin"
   [ "$(cfg VOICE)" = yes ] || remove_voice_files
@@ -124,21 +135,81 @@ migrate_old_names() {
   done
   if [ -f "$ENCY_HOME/.config/cos/env" ]; then run sed -i 's|/ency-voice|/cos-voice|g' "$ENCY_HOME/.config/cos/env"; fi
   if [ -e "$ENCY_HOME/.local/bin/ency-voice" ]; then run rm -f "$ENCY_HOME/.local/bin/ency-voice"; fi
+  # the launcher is cos; an install put its Node on PATH as ~/.local/bin/node, where it could shadow the user's
+  if [ -e "$ENCY_HOME/.local/bin/pi-local" ]; then run rm -f "$ENCY_HOME/.local/bin/pi-local"; fi
+  case "$(readlink "$ENCY_HOME/.local/bin/node" 2>/dev/null)" in "$ENCY_HOME/.local/opt/node-v"*) run rm -f "$ENCY_HOME/.local/bin/node" ;; esac
   return 0
 }
 
-# install_pi_agent: copy pi-agent/ into ~/.pi/agent without losing what is the user's there. settings.json keeps the
+# adopt_pi_agent: an install that put COS into ~/.pi/agent moves into COS's own Pi folder: the whole folder is
+# copied there once (rules, memory, sessions, keys, skills and extensions of the user's), so COS starts as it was
+adopt_pi_agent() {
+  local old="$ENCY_HOME/.pi/agent" new; new=$(cos_agent_dir)
+  [ -f "$old/extensions/cartridges.ts" ] && [ ! -e "$new/settings.json" ] || return 0
+  run mkdir -p "$new" && run cp -a "$old/." "$new/" || return 1
+  log "COS now has its own Pi folder: $new (a copy of $old)"
+}
+
+# release_pi_agent: take COS out of ~/.pi/agent, so the user's own Pi is as it was without COS: COS's extensions,
+# the cos block of AGENTS.md, the local models in models.json and settings.json that point at them. Everything
+# else there (the user's rules, sessions, keys, other extensions) stays. The folder is first saved to
+# ~/.cache/cos/pi-agent-before-cos.tar.gz.
+release_pi_agent() {
+  local old="$ENCY_HOME/.pi/agent" e found=""
+  [ -d "$old" ] || return 0
+  for e in "$ENCY_REPO"/pi-agent/extensions/*; do [ -e "$old/extensions/${e##*/}" ] && [ ! -L "$old/extensions/${e##*/}" ] && found=1; done
+  grep -qs -e '<!-- cos:begin -->' -e '<!-- encyclopidia:begin -->' "$old/AGENTS.md" && found=1
+  [ -n "$found" ] || return 0
+  if [ "$ENCY_DRY_RUN" = 1 ]; then log "[dry-run] take COS out of $old"; return 0; fi
+  mkdir -p "$ENCY_HOME/.cache/cos"
+  [ -e "$ENCY_HOME/.cache/cos/pi-agent-before-cos.tar.gz" ] || tar -czf "$ENCY_HOME/.cache/cos/pi-agent-before-cos.tar.gz" -C "$old" . || return 1
+  for e in "$ENCY_REPO"/pi-agent/extensions/*; do [ -L "$old/extensions/${e##*/}" ] || rm -rf "$old/extensions/${e##*/}"; done
+  have python3 || { warn "python3 is missing: remove the cos block from $old/AGENTS.md by hand"; return 0; }
+  python3 - "$old" <<'PY'
+import json, os, re, sys
+d = sys.argv[1]
+f = os.path.join(d, "AGENTS.md")
+if os.path.isfile(f):
+    t = open(f).read()
+    t = re.sub(r"<!-- (cos|encyclopidia):begin -->.*?<!-- \1:end -->\n?", "", t, flags=re.S).strip("\n")
+    if t.strip():
+        open(f, "w").write(t + "\n")
+    else:
+        os.remove(f)
+f = os.path.join(d, "models.json")
+if os.path.isfile(f):
+    m = json.load(open(f))
+    m.get("providers", {}).pop("local", None)
+    json.dump(m, open(f, "w"), indent=2); open(f, "a").write("\n")
+f = os.path.join(d, "settings.json")
+if os.path.isfile(f):
+    st = json.load(open(f))
+    over = st.get("compaction", {}).get("modelOverrides", {})
+    for k in [k for k in over if k.startswith("local/")]:
+        del over[k]
+    if not over:
+        st.get("compaction", {}).pop("modelOverrides", None)
+    if "compaction" in st and not st["compaction"]:
+        del st["compaction"]
+    if st.get("defaultProvider") == "local":
+        st.pop("defaultProvider"); st.pop("defaultModel", None)
+    json.dump(st, open(f, "w"), indent=2); open(f, "a").write("\n")
+PY
+  log "COS was taken out of $old (saved first: ~/.cache/cos/pi-agent-before-cos.tar.gz)"
+}
+
+# install_pi_agent: copy pi-agent/ into COS's Pi folder without losing what is the user's there. settings.json keeps the
 # user's values (the repo's fill only missing keys). AGENTS.md is the repo's text between the cos:begin and
 # cos:end markers, and the user's own text outside them, which is never replaced; this machine's generated
 # library map is kept. A file without the markers is backed up, and its lines that no version of the repo's copy
 # has (git history) are kept below the block.
 install_pi_agent() {
-  local dir="$ENCY_HOME/.pi/agent" save="$ENCY_HOME/.cache/cos/pi-agent-user" f
+  local dir save="$ENCY_HOME/.cache/cos/pi-agent-user" f; dir=$(cos_agent_dir)
   if [ "$ENCY_DRY_RUN" = 1 ]; then copy_tree "$ENCY_REPO/pi-agent" "$dir"; log "[dry-run] keep your settings and AGENTS.md rules"; return 0; fi
   rm -rf "$save"; mkdir -p "$save"
   for f in settings.json AGENTS.md; do [ ! -e "$dir/$f" ] || cp -L "$dir/$f" "$save/$f"; done   # -L: a linked file is read, not written
   copy_tree "$ENCY_REPO/pi-agent" "$dir" || return 1
-  have python3 || { warn "python3 is missing, so ~/.pi/agent/settings.json and AGENTS.md were replaced by COS's"; return 0; }
+  have python3 || { warn "python3 is missing, so $dir/settings.json and AGENTS.md were replaced by COS's"; return 0; }
   python3 - "$ENCY_REPO/pi-agent" "$dir" "$save" <<'PY'
 import difflib, json, os, subprocess, sys, time
 repo, dest, save = sys.argv[1:]
@@ -200,7 +271,7 @@ PY
 
 # remove_voice_files: voice off means Pi has no voice extension (no voice keys) and there is no cos-voice
 remove_voice_files() {
-  local ext="$ENCY_HOME/.pi/agent/extensions/voice" bin="$ENCY_HOME/.local/bin/cos-voice"
+  local ext bin="$ENCY_HOME/.local/bin/cos-voice"; ext="$(cos_agent_dir)/extensions/voice"
   if [ -e "$ext" ] || [ -e "$bin" ]; then run rm -rf "$ext" "$bin" || return 1; log "voice is off: no voice extension in Pi"; fi
   return 0
 }
@@ -212,6 +283,8 @@ write_env() {
     printf '# written by COS install.sh\n'
     printf 'LLAMA_DIR="%s"\nLLAMA_DEVICE="%s"\nLOOKUP_BOOKS="%s"\nexport LLAMA_DIR LLAMA_DEVICE LOOKUP_BOOKS\n' \
       "$(llama_dir "$(llama_backend)")" "$(kv_get "$ENCY_STATE" llama_device)" "$(cfg DATA_DIR)"
+    printf 'COS_PI="%s"\nCOS_NODE="%s"\nCOS_AGENT_DIR="%s"\nexport COS_PI COS_NODE COS_AGENT_DIR\n' \
+      "$(cos_dir)/pi/bin/pi" "$(node_dir)/bin" "$(cos_agent_dir)"
     if [ "$(cfg VOICE)" = yes ]; then
       local stt; stt=$(cfg VOICE_STT); [ "$(voice_feature dictation)" = yes ] || stt=none
       printf 'VOICE_STT="%s"\nVOICE_WHISPER_DIR="%s"\nVOICE_MODEL="%s"\nVOICE_VAD="%s"\nVOICE_PRESET="%s"\nVOICE_DOMAINS="%s"\n' \
@@ -379,7 +452,7 @@ step_models() {
 # its default is the first of them. Each also gets compaction budgets sized to its window (see pi_budget). Leaves Pi's
 # files alone until a profile exists.
 pi_models() {
-  local md slot pairs=() ctx dir="$ENCY_HOME/.pi/agent"
+  local md slot pairs=() ctx dir; dir=$(cos_agent_dir)
   md=$(models_dir)
   for slot in core fast abl uabl; do
     [ -f "$md/profiles/$slot.conf" ] || continue
@@ -431,16 +504,15 @@ json.dump(st, open(settings, "w"), indent=2); open(settings, "a").write("\n")
 PY
 }
 
+# step_node_pi: Node and Pi for COS alone: Node in its own folder (on PATH only inside cos) and Pi in COS's own npm
+# prefix, so neither replaces a node or pi the user has
 step_node_pi() {
-  local nd="$ENCY_HOME/.local/opt/node-v$NODE_VERSION-linux-x64" a
-  case "$(arch)" in x86_64) a=x64 ;; aarch64) a=arm64 ;; *) die "no Node build for $(arch)" ;; esac
-  nd="${nd%-x64}-$a"
+  local nd; nd=$(node_dir) || die "no Node build for $(arch)"
   if [ ! -x "$nd/bin/node" ]; then
-    fetch "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-$a.tar.xz" "$ENCY_HOME/.cache/cos/node.tar.xz"
+    fetch "https://nodejs.org/dist/v$NODE_VERSION/${nd##*/}.tar.xz" "$ENCY_HOME/.cache/cos/node.tar.xz"
     run mkdir -p "$ENCY_HOME/.local/opt"; run tar -xJf "$ENCY_HOME/.cache/cos/node.tar.xz" -C "$ENCY_HOME/.local/opt"
   fi
-  run mkdir -p "$ENCY_HOME/.local/bin"; run ln -sf "$nd/bin/node" "$ENCY_HOME/.local/bin/node"
-  run env PATH="$nd/bin:$PATH" npm install -g --prefix "$ENCY_HOME/.local/npm-global" "$PI_PACKAGE@$PI_VERSION"
+  run env PATH="$nd/bin:$PATH" npm install -g --prefix "$(cos_dir)/pi" "$PI_PACKAGE@$PI_VERSION"
 }
 
 step_python() {
@@ -582,5 +654,5 @@ install_all() {
     log "== $_ency_step"; "step_$_ency_step" || die "step $_ency_step failed (re-run install.sh to resume)"; mark_done "$_ency_step"
   done
   lookup_report
-  log "COS is installed. Start it with: pi-local"
+  log "COS is installed. Start it with: cos"
 }

@@ -7,9 +7,9 @@ t_step_packages_installs_only_missing_packages() { setup_cfg; fake_root debian; 
   has "$(cat "$TMP/sudo")" "apt-get update"; has "$(cat "$TMP/sudo")" "apt-get install -y cmake"
   case "$(cat "$TMP/sudo")" in *build-essential*) echo "installed packages reinstalled"; return 1 ;; esac
   fake_root nixos; has "$(step_packages 2>&1)" "unknown distro"; }
-t_copy_tree_and_step_files_keep_runtime_data() { setup_cfg; mkdir -p "$HOME/.pi/agent/sessions"; echo secret >"$HOME/.pi/agent/auth.json"
-  step_files 2>/dev/null; [ -f "$HOME/.pi/agent/extensions/loop-guard.ts" ]; [ -x "$HOME/.local/bin/qwen-server" ]; [ -d "$HOME/.local/share/cartridges/lookup" ]
-  eq "$(cat "$HOME/.pi/agent/auth.json")" secret; copy_tree "$TMP/data2" "$TMP/x" 2>/dev/null || true
+t_copy_tree_and_step_files_keep_runtime_data() { setup_cfg; mkdir -p "$HOME/.local/share/cos/agent/sessions"; echo secret >"$HOME/.local/share/cos/agent/auth.json"
+  step_files 2>/dev/null; [ -f "$HOME/.local/share/cos/agent/extensions/loop-guard.ts" ]; [ -x "$HOME/.local/bin/qwen-server" ]; [ -d "$HOME/.local/share/cartridges/lookup" ]
+  eq "$(cat "$HOME/.local/share/cos/agent/auth.json")" secret; copy_tree "$TMP/data2" "$TMP/x" 2>/dev/null || true
   # a destination symlink is replaced, never written through (e.g. a linked ~/.agents/AGENTS.md)
   mkdir -p "$TMP/src2" "$TMP/dest2"; echo new >"$TMP/src2/AGENTS.md"; echo global >"$TMP/outside"
   ln -s "$TMP/outside" "$TMP/dest2/AGENTS.md"
@@ -20,7 +20,55 @@ t_step_models_dry_and_real() { setup_cfg; mkdir -p "$TMP/seed"; for f in Qwen3.5
   ENCY_SEED_DIR="$TMP/seed"; sha_ok() { return 0; }; step_models 2>/dev/null; has "$(cat "$(models_dir)/profiles/core.conf")" "model $(models_dir)/Qwen3.5-4B-UD-Q4_K_XL.gguf"
   [ ! -f "$(models_dir)/profiles/fast.conf" ]; ENCY_DRY_RUN=1; has "$(step_models 2>&1)" "render profile core"; }
 t_step_node_pi() { setup_cfg; ENCY_DRY_RUN=1; arch() { echo x86_64; }; out=$(step_node_pi 2>&1); has "$out" "node-v$NODE_VERSION-linux-x64.tar.xz"; has "$out" "$PI_PACKAGE@$PI_VERSION"
+  # Pi goes into COS's own prefix, and no node is put on the user's PATH
+  has "$out" "--prefix $(cos_dir)/pi"; case "$out" in *npm-global*|*"ln -sf"*) echo "shared prefix or node link"; return 1 ;; esac
+  eq "$(node_dir)" "$HOME/.local/opt/node-v$NODE_VERSION-linux-x64"; has "$(step_stamp node_pi)" "$PI_VERSION:$(cos_dir)/pi"
   arch() { echo aarch64; }; has "$(step_node_pi 2>&1)" linux-arm64; arch() { echo riscv64; }; fails step_node_pi; }
+
+t_cos_runs_its_own_pi_on_its_own_folder() { setup_cfg; local h="$TMP/h" out; mkdir -p "$h/.local/share/cos/pi/bin" "$h/.config/cos"
+  printf '#!/usr/bin/env bash\necho "dir=$PI_CODING_AGENT_DIR args=$* path=${PATH%%%%:*}"\n' >"$h/.local/share/cos/pi/bin/pi"; chmod +x "$h/.local/share/cos/pi/bin/pi"
+  stub qwen-server 'echo started >>"$TMP/qs"'; stub pi 'echo "the user'"'"'s own pi"'
+  # a PI_CODING_AGENT_DIR the user set for their own Pi is not the one COS runs on
+  out=$(HOME="$h" PI_CODING_AGENT_DIR=/mine PATH="$TMP/bin:$PATH" "$ENCY_REPO/bin/cos" --model local/x)
+  eq "$out" "dir=$h/.local/share/cos/agent args=--model local/x path=$h/.local/share/cartridges/bin"; eq "$(cat "$TMP/qs")" started
+  # the env file written by install.sh names the places
+  printf 'COS_PI="%s"\nCOS_AGENT_DIR="%s"\n' "$h/.local/share/cos/pi/bin/pi" "$TMP/agent" >"$h/.config/cos/env"
+  has "$(HOME="$h" PATH="$TMP/bin:$PATH" "$ENCY_REPO/bin/cos")" "dir=$TMP/agent"
+  rm "$h/.local/share/cos/pi/bin/pi"; out=$(HOME="$h" PATH="$TMP/bin:$PATH" "$ENCY_REPO/bin/cos" 2>&1) && return 1; has "$out" "run install.sh"
+  # write_env records them
+  write_env; has "$(cat "$ENCY_ENV")" "COS_AGENT_DIR=\"$(cos_agent_dir)\""; has "$(cat "$ENCY_ENV")" "COS_PI=\"$(cos_dir)/pi/bin/pi\""
+  has "$(cat "$ENCY_ENV")" "COS_NODE=\"$(node_dir)/bin\""; }
+
+# an install that had put COS into ~/.pi/agent: COS's extensions, the cos block, the local models, the user's own things
+old_pi_agent() { local a="$HOME/.pi/agent"; mkdir -p "$a/extensions/persona" "$a/sessions" "$a/skills"
+  : >"$a/extensions/cartridges.ts"; : >"$a/extensions/persona/index.ts"; echo mine >"$a/extensions/mine.ts"
+  ln -s "$TMP" "$a/extensions/voice"                                         # a link of the user's, though named like COS's
+  echo hi >"$a/sessions/s1.jsonl"; echo '{"k":1}' >"$a/auth.json"; echo "fact" >"$a/memory.md"
+  printf '<!-- cos:begin -->\nCOS rules\n<!-- cos:end -->\n\nAddress me as Sir.\n' >"$a/AGENTS.md"
+  printf '{"providers": {"local": {"models": []}, "openai": {"apiKey": "x"}}}\n' >"$a/models.json"
+  printf '{"defaultProvider": "local", "defaultModel": "qwen3.5-4b", "theme": "dark", "compaction": {"modelOverrides": {"local/qwen3.5-4b": {"reserveTokens": 1}}}}\n' >"$a/settings.json"; }
+
+t_adopt_pi_agent_copies_an_earlier_cos_setup_once() { setup_cfg; local n; n=$(cos_agent_dir); old_pi_agent
+  adopt_pi_agent 2>/dev/null
+  eq "$(cat "$n/sessions/s1.jsonl")" hi; eq "$(cat "$n/memory.md")" fact; has "$(cat "$n/AGENTS.md")" "Address me as Sir."
+  [ -f "$n/extensions/cartridges.ts" ]; [ -L "$n/extensions/voice" ]
+  # once: COS's folder, once it has settings, is never replaced
+  echo changed >"$n/memory.md"; adopt_pi_agent 2>/dev/null; eq "$(cat "$n/memory.md")" changed
+  # a Pi folder COS was never in is not copied
+  rm -rf "$n" "$HOME/.pi/agent/extensions/cartridges.ts"; adopt_pi_agent 2>/dev/null; [ ! -e "$n" ]; }
+
+t_release_pi_agent_leaves_the_users_pi_without_cos() { setup_cfg; local a="$HOME/.pi/agent" b="$HOME/.cache/cos/pi-agent-before-cos.tar.gz"; old_pi_agent
+  release_pi_agent 2>/dev/null
+  [ ! -e "$a/extensions/cartridges.ts" ]; [ ! -e "$a/extensions/persona" ]; eq "$(cat "$a/extensions/mine.ts")" mine; [ -L "$a/extensions/voice" ]
+  eq "$(cat "$a/AGENTS.md")" "Address me as Sir."; eq "$(cat "$a/sessions/s1.jsonl")" hi; eq "$(cat "$a/memory.md")" fact
+  eq "$(python3 -c 'import json,sys; print(sorted(json.load(open(sys.argv[1]))["providers"]))' "$a/models.json")" "['openai']"
+  eq "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])))' "$a/settings.json")" "{'theme': 'dark'}"
+  # saved first, and the saved copy has what was taken out
+  tar -tzf "$b" | grep -q "extensions/cartridges.ts"
+  # again: nothing of COS is left, so nothing changes; an AGENTS.md that was only the cos block goes
+  release_pi_agent 2>/dev/null; eq "$(cat "$a/AGENTS.md")" "Address me as Sir."
+  printf '<!-- encyclopidia:begin -->\nold\n<!-- encyclopidia:end -->\n' >"$a/AGENTS.md"; release_pi_agent 2>/dev/null; [ ! -e "$a/AGENTS.md" ]
+  ENCY_DRY_RUN=1; old_pi_agent; has "$(release_pi_agent 2>&1)" "[dry-run] take COS out"; [ -e "$a/extensions/cartridges.ts" ]; }
 t_step_python() { setup_cfg; ENCY_DRY_RUN=1; out=$(step_python 2>&1); has "$out" "python3 -m venv"; has "$out" requirements.txt; }
 t_step_kiwix() { setup_cfg; ENCY_DRY_RUN=1; kiwix_latest() { echo "${2}_2026-10.zim"; }; kiwix_sha() { echo "sha-of-$1"; }
   fetch() { echo "fetch $*"; }; out=$(step_kiwix 2>&1); has "$out" "electronics.stackexchange.com_en_all_2026-10.zim"
@@ -80,7 +128,7 @@ t_newest_zim_and_ticked() { local z="$TMP/z"; mkdir -p "$z/sub"
   eq "$(newest_zim "$z" wikipedia_en_all 2)" "$z/wikipedia_en_all_nopic_2026-06.zim"
   eq "$(newest_zim "$z" stackoverflow.com_)" ""; eq "$(newest_zim "$TMP/none" x)" ""
   ticked "dictation speak" speak; fails ticked "dictation speak" spea; fails ticked "" x; }
-t_install_pi_agent_keeps_user_settings_and_rules() { setup_cfg; local a="$HOME/.pi/agent"; mkdir -p "$a"
+t_install_pi_agent_keeps_user_settings_and_rules() { setup_cfg; local a="$HOME/.local/share/cos/agent"; mkdir -p "$a"
   printf '{"defaultModel": "qwen3.5-4b-uabl", "theme": "dark"}\n' >"$a/settings.json"
   { sed -n '1,4p' "$ENCY_REPO/pi-agent/AGENTS.md"; printf '\n# Personality\nAddress the user as Sir.\n\n'; sed -n '5,$p' "$ENCY_REPO/pi-agent/AGENTS.md"; } >"$a/AGENTS.md"
   install_pi_agent 2>/dev/null
@@ -96,7 +144,7 @@ t_install_pi_agent_keeps_user_settings_and_rules() { setup_cfg; local a="$HOME/.
   has "$(cat "$a/AGENTS.md")" "MAP OF THIS MACHINE"; eq "$(tail -1 "$a/AGENTS.md")" "One more rule."
   eq "$(grep -c 'Address the user as Sir' "$a/AGENTS.md")" 1; eq "$(ls "$a"/AGENTS.md.bak-* | wc -l)" 1
   ENCY_DRY_RUN=1; has "$(install_pi_agent 2>&1)" "keep your settings"; }
-t_install_pi_agent_ignores_lines_of_older_repo_versions() { setup_cfg; local a="$HOME/.pi/agent" first; mkdir -p "$a"
+t_install_pi_agent_ignores_lines_of_older_repo_versions() { setup_cfg; local a="$HOME/.local/share/cos/agent" first; mkdir -p "$a"
   first=$(git -C "$ENCY_REPO" log --reverse --format=%H -- pi-agent/AGENTS.md | head -1)
   { git -C "$ENCY_REPO" show "$first:pi-agent/AGENTS.md"; printf '\nMy own rule.\n'; } >"$a/AGENTS.md"
   install_pi_agent 2>/dev/null
@@ -109,8 +157,12 @@ t_migrate_old_names_moves_once_and_keeps_new() { setup_cfg; local h=$ENCY_HOME
   eq "$(cat "$h/.config/cos/answers.env")" old; [ ! -e "$h/.config/encyclopidia" ]; [ -d "$h/.local/state/cos-voice" ]
   has "$(cat "$h/.config/cos/env")" "/cos-voice/vocab"; [ ! -e "$h/.local/bin/ency-voice" ]
   eq "$(cat "$h/.local/state/cos/state")" new; [ -d "$h/.local/state/encyclopidia" ]      # an existing new place is never overwritten
-  migrate_old_names 2>/dev/null; eq "$(cat "$h/.config/cos/answers.env")" old; }
-t_install_pi_agent_reads_the_old_markers() { setup_cfg; local a="$HOME/.pi/agent"; mkdir -p "$a"
+  migrate_old_names 2>/dev/null; eq "$(cat "$h/.config/cos/answers.env")" old
+  # the old launcher and an old link to COS's Node go; a node link of the user's stays
+  : >"$h/.local/bin/pi-local"; ln -s "$h/.local/opt/node-v1-linux-x64/bin/node" "$h/.local/bin/node"; migrate_old_names 2>/dev/null
+  [ ! -e "$h/.local/bin/pi-local" ]; [ ! -L "$h/.local/bin/node" ]
+  ln -s /usr/bin/node "$h/.local/bin/node"; migrate_old_names 2>/dev/null; [ -L "$h/.local/bin/node" ]; }
+t_install_pi_agent_reads_the_old_markers() { setup_cfg; local a="$HOME/.local/share/cos/agent"; mkdir -p "$a"
   printf '<!-- encyclopidia:begin -->\nold block\n<!-- encyclopidia:end -->\n\nMy rule.\n' >"$a/AGENTS.md"
   install_pi_agent 2>/dev/null; eq "$(sed -n '1p' "$a/AGENTS.md")" "<!-- cos:begin -->"; eq "$(tail -1 "$a/AGENTS.md")" "My rule."
   case "$(cat "$a/AGENTS.md")" in *encyclopidia*|*"old block"*) echo "old block kept"; return 1 ;; esac; ! ls "$a"/AGENTS.md.bak-* >/dev/null 2>&1; }

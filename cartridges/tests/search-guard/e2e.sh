@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# usage: e2e.sh PROFILE   -- runs 3 prompts through pi-local (JSON mode), then analyse.mjs. OUT defaults to /tmp/search-guard-e2e
+# usage: e2e.sh PROFILE   -- runs 3 prompts through cos (JSON mode), then analyse.mjs. OUT defaults to /tmp/search-guard-e2e
 set -uo pipefail
 profile="${1:?usage: e2e.sh PROFILE}"
 OUT="${OUT:-/tmp/search-guard-e2e}"
@@ -16,7 +16,7 @@ files=()
 for i in 0 1 2; do
   n=$((i + 1)); f="$OUT/$profile-$n.jsonl"
   d="$(mktemp -d)"
-  (cd "$d" && timeout 600 pi-local --mode json "${prompts[$i]}" >"$f" 2>"$f.err" </dev/null)
+  (cd "$d" && timeout 600 cos --mode json "${prompts[$i]}" >"$f" 2>"$f.err" </dev/null)
   echo "run $n exit=$? -> $f"
   files+=("$f")
 done

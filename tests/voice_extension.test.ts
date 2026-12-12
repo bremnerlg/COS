@@ -61,7 +61,9 @@ before(async () => {
 echo "$*" >>"${log}"
 case "$1" in
   listen) [ -n "\${VOICE_CONTEXT:-}" ] && cp "\$VOICE_CONTEXT" "${home}/context.seen"
-          if [ -s "${heard}.queue" ]; then head -1 "${heard}.queue"; sed -i 1d "${heard}.queue"; else cat "${heard}"; fi ;;
+          if [ -s "${heard}.queue" ]; then l=$(head -1 "${heard}.queue"); sed -i 1d "${heard}.queue"
+            case $l in "EXIT "*) echo "cannot read the recording" >&2; exit "\${l#EXIT }";; esac; printf '%s\\n' "$l"
+          else cat "${heard}"; fi ;;
   presets) printf 'robot\\tclassic\\ndalek\\tharsh\\n' ;;
   say) [ ! -e "${home}/slow" ] || sleep 5 ;;
   status) printf 'stt=whisper\nmodel=/m/ggml-base.en-q8_0.bin\nespeak=yes\n' ;;
@@ -299,6 +301,41 @@ test("with the wake word on, only phrases that call the assistant by name are se
   assert.ok(calls().includes("beep start"));
   await v.handler("wake off", ctx); assert.equal(notes.at(-1), "wake word off");
   writeFileSync(heard, "");
+});
+
+test("a failed wake recording is tried again; a missing recognizer turns the wake word off", async () => {
+  const v = commands.get("voice")!;
+  const before = sent.length;
+  writeFileSync(heard, "");
+  writeFileSync(heard + ".queue", "EXIT 1\nSkynet, are you there?\n");
+  await v.handler("wake on", ctx);
+  await until(() => sent.length > before, 8000);                     // after the 5 s pause
+  assert.equal(sent.at(-1)!.text, "are you there?");
+  assert.ok(!notes.some((n) => n.startsWith("wake word off:")));
+  writeFileSync(heard + ".queue", "EXIT 2\n");
+  await emit("agent_settled", { aborted: false });
+  await until(() => notes.at(-1)!.startsWith("wake word off:"));
+  assert.equal(notes.at(-1), "wake word off: cannot read the recording");
+  writeFileSync(heard + ".queue", "Skynet, hello\n");
+  const n = sent.length;
+  await emit("agent_settled", { aborted: false });
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(sent.length, n);                                       // off: nothing more is heard
+  writeFileSync(heard + ".queue", "");
+});
+
+test("a run without a UI (json or print mode) never listens for the wake word", async () => {
+  const v = commands.get("voice")!;
+  (ctx as any).hasUI = false;
+  await emit("session_start");
+  const n = calls().filter((c) => c.startsWith("listen")).length;
+  await v.handler("wake on", ctx);
+  await emit("agent_settled", { aborted: false });
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(calls().filter((c) => c.startsWith("listen")).length, n);
+  await v.handler("wake off", ctx);
+  (ctx as any).hasUI = true;
+  await emit("session_start");
 });
 
 test("/voice stop stops the voice like alt+s", async () => {

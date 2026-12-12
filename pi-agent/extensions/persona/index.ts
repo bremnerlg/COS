@@ -1,5 +1,5 @@
 /**
- * persona: the user's own rules in ~/.pi/agent/AGENTS.md (everything outside the cos:begin/end block that
+ * persona: the user's own rules in AGENTS.md (everything outside the cos:begin/end block that
  * install.sh manages) are what a small model forgets first: in the middle of the system prompt they sit thousands of
  * tokens away from the conversation, behind tool schemas and harness rules. This extension
  *  - takes them out of the AGENTS.md copy in the system prompt and places them last, right before the conversation,

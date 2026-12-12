@@ -4,7 +4,7 @@
   cart-eval [--module M ...] [--quick] [--ids a,b] [--label NAME] [--timeout SECONDS] [--vanilla] [--check-only DIR]
   --set NAME: question set to run (default core; also holdout = questions not covered by cards/skills)
   --vanilla: plain Pi without extensions, AGENTS.md or skills (baseline for comparison)
-  --snapshot [DIR]: freeze AGENTS.md + extensions (from DIR, default ~/.pi/agent) into the run directory at start,
+  --snapshot [DIR]: freeze AGENTS.md + extensions (from DIR, default COS's Pi folder) into the run directory at start,
              so editing the live configuration during a long run cannot change what is being measured
 
 Each item runs in a fresh directory under ~/.local/share/cartridges/evalruns/<label>/<id>/ (events.jsonl and
@@ -114,7 +114,7 @@ def main(a):
     if "--snapshot" in a and not recheck:
         import glob
         i = a.index("--snapshot")
-        src = a[i + 1] if i + 1 < len(a) and not a[i + 1].startswith("-") else os.path.join(HOME, ".pi/agent")
+        src = a[i + 1] if i + 1 < len(a) and not a[i + 1].startswith("-") else (os.environ.get("COS_AGENT_DIR") or os.path.join(HOME, ".local/share/cos/agent"))
         snap = os.path.join(root, "_config"); os.makedirs(os.path.join(snap, "extensions"), exist_ok=True)
         for f in glob.glob(os.path.join(src, "extensions", "*.ts")): shutil.copy(f, os.path.join(snap, "extensions"))
         if os.path.exists(os.path.join(src, "AGENTS.md")): shutil.copy(os.path.join(src, "AGENTS.md"), snap)
@@ -151,7 +151,7 @@ def main(a):
             t0 = time.time()
             try:
                 with open(ev, "w") as fo, open(os.devnull) as fi:
-                    subprocess.run([os.path.join(HOME, ".local/bin/pi-local"), *extra, "--mode", "json", it["prompt"]],
+                    subprocess.run([os.path.join(HOME, ".local/bin/cos"), *extra, "--mode", "json", it["prompt"]],
                                    cwd=wd, stdin=fi, stdout=fo, stderr=subprocess.DEVNULL, timeout=tmo,
                                    env={**os.environ, "CART_NO_CASEBOOK": "1"})
             except subprocess.TimeoutExpired:

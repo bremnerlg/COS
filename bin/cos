@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# Start the local Qwen3.5-4B server if needed, then run Pi with any arguments.
+# cos: COS, the Central Operating System. Starts the local model server if needed, then runs COS's own Pi (installed
+# by install.sh in ~/.local/share/cos/pi) on COS's own Pi folder (~/.local/share/cos/agent), with any arguments.
+# A Pi of your own, its pi command and its ~/.pi/agent, is neither used nor changed.
 set -euo pipefail
 [ -f "$HOME/.config/cos/env" ] && . "$HOME/.config/cos/env"
-export PATH="$HOME/.local/share/cartridges/bin:$HOME/.local/npm-global/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+pi=${COS_PI:-$HOME/.local/share/cos/pi/bin/pi}
+[ -x "$pi" ] || { echo "cos: COS's Pi is not installed ($pi): run install.sh" >&2; exit 1; }
+export PI_CODING_AGENT_DIR=${COS_AGENT_DIR:-$HOME/.local/share/cos/agent}
+export PATH="$HOME/.local/share/cartridges/bin:${COS_NODE:+$COS_NODE:}$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 qwen-server start >/dev/null
-exec pi "$@"
+exec "$pi" "$@"

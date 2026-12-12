@@ -159,6 +159,11 @@ transcribe() {
       args+=(-ac "$(audio_ctx "$wav")")
       [ "${VOICE_DECODE:-beam}" = greedy ] && args+=(-bs 1 -bo 1)
       out=$("$(whisper_cli)" -m "$VOICE_MODEL" -f "$wav" -l en -nt -np -sns -t "$threads" "${args[@]}" 2>"$STATE/stt.err") || rc=$?
+      # a recorder stopped before it closed the file leaves the header's length at 0: rebuild it from the file size
+      if [ "$rc" -ne 0 ] && have sox && sox -V1 --ignore-length "$wav" "$wav.fixed.wav" 2>>"$STATE/stt.err"; then
+        rc=0; out=$("$(whisper_cli)" -m "$VOICE_MODEL" -f "$wav.fixed.wav" -l en -nt -np -sns -t "$threads" "${args[@]}" 2>>"$STATE/stt.err") || rc=$?
+        rm -f "$wav.fixed.wav"
+      fi
       if [ "$rc" -ne 0 ]; then err "speech recognition failed (exit $rc): $(tail -n 2 "$STATE/stt.err" | tr '\n' ' ')"; return 1; fi
       printf '%s\n' "$out" | clean_transcript ;;
     superwhisper)
@@ -216,7 +221,7 @@ MIN_SPEECH=9644
 # VOICE_MAX_SEG seconds without sox hearing a pause (the room is louder than the level) is closed and the recorder
 # restarted, so the stop phrase keeps being looked for.
 listen_segments() {
-  local max=$1 wait=$2 mode=$3 dir="$STATE/seg" run=0 k=1 cur next rpid rrc=0 text="" t heard=0 start gap="" sz capped=0
+  local max=$1 wait=$2 mode=$3 dir="$STATE/seg" run=0 k=1 cur next rpid rrc=0 text="" t heard=0 start gap="" sz capped=0 bad=0
   local log="$STATE/rec.err" wait_us hold_us cap_bytes first
   wait_us=$(usecs "$wait"); hold_us=$(usecs "$VOICE_PAUSE" "$VOICE_SEGMENT")
   cap_bytes=$(awk -v s="$VOICE_MAX_SEG" 'BEGIN { printf "%d", s * 32000 }')
@@ -237,7 +242,9 @@ listen_segments() {
       [ ! -f "$STATE/cancel" ] || break
       if ! kill -0 "$rpid" 2>/dev/null; then rec_done; fi
       if [ "$(size_of "$cur")" -ge "$MIN_SPEECH" ]; then
-        t=$(transcribe "$cur") || { stop_rec; return 1; }               # VAD trims the room tone sox's level missed
+        # VAD trims the room tone sox's level missed. A part whisper cannot read (one cut off by a restart of the
+        # recorder) is skipped; three in a row mean recognition itself is broken
+        if t=$(transcribe "$cur"); then bad=0; else t=""; bad=$((bad + 1)); [ "$bad" -lt 3 ] || { stop_rec; return 1; }; fi
         [ -z "$t" ] || { text="${text:+$text }$t"; heard=1; }
         if [ "$mode" != key ] && [ -n "$t" ] && ends_with_stop "$t"; then break; fi
       fi

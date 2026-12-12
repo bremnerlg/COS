@@ -15,6 +15,7 @@ This project is about shaping your AI system as YOUR own agent, or work "compani
 
 ## Technical Overview
 This is essentially an "expansion pack" of sorts for the pi AI harness, as it lends itself very well to highly customized local setups. You as the user however, should be able to use it right out of the box without worrying about tracking down dependencies.
+COS runs as a Pi of its own: the `cos` command starts COS's own Pi on its own configuration folder, so a Pi you already have, and its `~/.pi/agent`, is never touched.
 - NVIDIA cards run on a prebuilt CUDA build;
 - graphics built into the CPU, Intel Arc and AMD cards run on Vulkan;
 - with no GPU, the model runs on the CPU.
@@ -24,7 +25,7 @@ This is essentially an "expansion pack" of sorts for the pi AI harness, as it le
 | `cartridges/` | Domain modules, tools, the lookup engine (C++/Python), evals, benchmarks, harness |
 | `pi-agent/` | Pi config: AGENTS.md, extensions, models.json, settings |
 | `templates/` | llama-server profiles for each model |
-| `bin/` | `qwen-server`, `pi-local`, `cos-index`, `books-index`, `book-search`, `ccheck`, `cos-voice` |
+| `bin/` | `cos`, `qwen-server`, `cos-index`, `books-index`, `book-search`, `ccheck`, `cos-voice` |
 | `lib/`, `manifests/` | the installer's steps, and the models, archives and packages it installs |
 | `docs/` | installing, voice and porting |
 
@@ -37,6 +38,8 @@ see [docs/VOICE.md](docs/VOICE.md).
 ```bash
 git clone https://github.com/bremnerlg/COS.git && cd COS && ./install.sh
 ```
+
+Then start it with `cos` in any folder.
 
 It needs bash, git, sudo, and curl or wget; on an NVIDIA card it also needs the proprietary driver (`nvidia-smi`
 must work). The installer installs every other package it needs, only those that are missing, and asks for your

@@ -1,14 +1,14 @@
 /**
  * memory: persistent memory file for Pi.
  *
- * Reads ~/.pi/agent/memory.md and injects it into the system prompt at the
+ * Reads memory.md in Pi's folder (PI_CODING_AGENT_DIR, which cos sets) and injects it into the system prompt at the
  * start of every agent run, so facts persist across sessions.
  *
  * Commands:
  *   /remember <fact>   Append a fact to the memory file
  *   /recall            Show the current memory file contents
  *
- * Installed by COS install.sh (step_files copies pi-agent/ to ~/.pi/agent/).
+ * Installed by COS install.sh (step_files copies pi-agent/ to COS's Pi folder).
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -22,7 +22,7 @@ import {
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 
-const MEMORY_PATH = join(homedir(), ".pi", "agent", "memory.md");
+const MEMORY_PATH = join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "memory.md");
 
 function ensureMemoryFile(): void {
   const dir = dirname(MEMORY_PATH);

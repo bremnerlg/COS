@@ -43,7 +43,7 @@ open the source: `lookup open wp:Lake_Baikal#11` or the `lookup_open` tool.
 |---|---|
 | Indexes (shared, synced, read-only) | `~/Documents/notes/Books/index/<source>/` with `manifest.json` |
 | Code | `~/.local/share/cartridges/lookup/` (`lk/` Python, `src/` C++, `pi/index.ts`, `bin/`) |
-| Pi extension | `~/.pi/agent/extensions/lookup/index.ts` (copy of `pi/index.ts`) |
+| Pi extension | `~/.local/share/cos/agent/extensions/lookup/index.ts` (copy of `pi/index.ts`) |
 | Models | `~/.local/share/llm-models/lookup/` (pinned in `SHA256SUMS`) |
 | Local state: logs, traces, scratch | `~/.local/state/lookup/` |
 | Book classes (what counts as evidence) | `books-classes.tsv` |

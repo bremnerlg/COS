@@ -5,8 +5,8 @@ each final reply:
   signoff   the last line is "Sir." (the rule as written in the user's rules)
   ends_sir  the reply ends with "Sir" in any form ("…, Sir.", "Sir!")
   answer    when a reply has an ANSWER: line, it comes right before the last line
-Usage: eval_persona.py [--agent-dir DIR] [--model local/qwen3.5-4b-uabl] [--pi pi] [--tag NAME] [--quick]
---agent-dir runs Pi on another agent folder (a copy of ~/.pi/agent with other rules or extensions), so a setup can
+Usage: eval_persona.py [--agent-dir DIR] [--model local/qwen3.5-4b-uabl] [--pi PI] [--tag NAME] [--quick]
+--pi defaults to COS's own Pi. --agent-dir runs it on another agent folder (default: COS's), so a setup can
 be compared with another. The voice extension is never loaded (the eval must not speak). Needs qwen-server; Pi's
 model picker switches it to the model's profile. Results: cartridges/bench/persona-<tag>-<time>.json."""
 import json, os, re, shutil, subprocess, sys, tempfile, time, uuid
@@ -77,14 +77,15 @@ def ask(pi, model, env, cwd, prompt, sid):
 
 def main(a):
     opt = lambda k, d: a[a.index(k) + 1] if k in a else d
-    agent = opt("--agent-dir", os.path.expanduser("~/.pi/agent"))
-    model, pi, tag = opt("--model", "local/qwen3.5-4b-uabl"), opt("--pi", "pi"), opt("--tag", "")
+    agent = opt("--agent-dir", os.environ.get("COS_AGENT_DIR") or os.path.expanduser("~/.local/share/cos/agent"))
+    model, pi, tag = opt("--model", "local/qwen3.5-4b-uabl"), opt("--pi", os.environ.get("COS_PI") or os.path.expanduser("~/.local/share/cos/pi/bin/pi")), opt("--tag", "")
     work = tempfile.mkdtemp(prefix="persona-eval-")
     # the agent folder without the voice extension, so nothing is spoken
     run_dir = os.path.join(work, "agent")
     shutil.copytree(agent, run_dir, symlinks=True, ignore=shutil.ignore_patterns("sessions", "voice", "*.bak-*"))
     env = {**os.environ, "PI_CODING_AGENT_DIR": run_dir, "CART_NO_CASEBOOK": "1",
-           "PATH": os.path.expanduser("~/.local/share/cartridges/bin") + ":" + os.path.expanduser("~/.local/bin") + ":" + os.environ["PATH"]}
+           "PATH": ":".join(p for p in (os.path.expanduser("~/.local/share/cartridges/bin"), os.environ.get("COS_NODE"),
+                                     os.path.expanduser("~/.local/bin"), os.environ["PATH"]) if p)}
     singles = SINGLE[:6] if "--quick" in a else SINGLE
     convs = TURNS[:1] if "--quick" in a else TURNS
     results = []

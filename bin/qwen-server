@@ -99,7 +99,7 @@ idle() {  # wait until no slot is processing
   return 1
 }
 
-# Serialize mutating commands (pi-local, cart-eval and extensions may race). The lock is taken once here;
+# Serialize mutating commands (cos, cart-eval and extensions may race). The lock is taken once here;
 # stop/start calls inside the script run under it, so nothing nests.
 case "${1:-start}" in
   start|switch|stop|restart) exec 9>"$STATE/lock"; flock 9 ;;

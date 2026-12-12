@@ -34,10 +34,12 @@ install it (`whiptail`, `newt` or `libnewt`); answer no to get plain questions i
    generation 12 to 18%), but it takes about 150 MiB more VRAM, which on a 4 GB card leaves room for less context
    (`cartridges/bench/SUMMARY.md`).
 2. **Assistants:** tick the entries for Pi's `/model` picker: Normal (R2D2), Normal fast (WALL-E), Abliterated (COS)
-   and Ultra-abliterated (Skynet). Each gets the largest model from `manifests/models.tsv` that fits the chosen device, and the
-   checklist shows it with its size and fit ("fits GPU", "partial offload, slower", "CPU only, slow"). Normal and
-   Normal (fast) are ticked by default. Answering yes to "Choose the exact model for each assistant?" opens a menu of
-   every model that can run, for each ticked entry. The picker lists only the ticked assistants, each with the
+   and Ultra-abliterated (Skynet). `manifests/models.tsv` offers three models for each, from the weakest hardware to
+   the strongest (4B, 9B, 27B), and five for Skynet (2B to 35B-A3B). Each gets its tuned 4B model when that fits the
+   GPU (the setup measured on a 4 GB card), else the largest that fits, else the smallest; the checklist shows it
+   with its size and fit ("fits GPU", "partial offload, slower", "CPU only, slow"). Normal and Normal (fast) are
+   ticked by default. Answering yes to "Choose the exact model for each assistant?" opens a menu of every model that
+   can run, for each ticked entry; the larger models are chosen there. The picker lists only the ticked assistants, each with the
    context size of its profile.
 3. **Library:**
    1. **Existing Kiwix folder (optional):** a folder that already has ZIM archives (searched two levels deep). Any
@@ -140,18 +142,35 @@ The steps run in this order: `packages files llama models node_pi python books k
 - To redo a step, delete its line from that file.
 - The log is `~/.local/state/cos/install.log`.
 
-Everything installs to the same places as on the original machine, so all the scripts work unchanged:
-- `~/.local/share/cartridges`
-- `~/.pi/agent`
-- `~/.local/bin`
-- `~/.local/share/llm-models`
-- `~/.local/opt/llama.cpp-<tag>`
+Everything installs into your home folder:
+- `~/.local/share/cartridges`: the cartridges, the lookup and their Python environment
+- `~/.local/share/cos/pi`: COS's own Pi, the version COS is tested with
+- `~/.local/share/cos/agent`: COS's own Pi folder (rules, extensions, models, settings, sessions)
+- `~/.local/bin`: `cos`, `qwen-server`, `cos-voice` and the indexing commands
+- `~/.local/share/llm-models`: models and server profiles
+- `~/.local/opt/llama.cpp-<tag>`, `~/.local/opt/node-v<version>-linux-<arch>`
 
-Machine-specific paths are in `~/.config/cos/env`, which `qwen-server`, `pi-local` and the lookup read.
+Machine-specific paths are in `~/.config/cos/env`, which `cos`, `qwen-server` and the lookup read.
 The lookup's reranker and query embedder run on the same llama.cpp build and device as the assistant (`LLAMA_DIR`,
 `LLAMA_DEVICE`).
 
-Start it with `pi-local`.
+Start it with `cos`, in any folder. `cos` takes every option Pi takes (`cos --voice`, `cos -c`, `cos --mode json`).
+
+### COS beside your own Pi
+COS is a Pi of its own, the way a Python virtual environment is a Python of its own. `cos` starts the model server
+if needed, then runs COS's Pi with `PI_CODING_AGENT_DIR` set to `~/.local/share/cos/agent`. A Pi you installed
+yourself is never used or changed: its `pi` command, its version and `~/.pi/agent` stay yours. COS's Node is on the
+PATH only inside `cos`.
+
+An earlier COS installed itself into `~/.pi/agent`. The installer moves such an install, once:
+- `~/.pi/agent` is copied to `~/.local/share/cos/agent`, so COS keeps your rules, memory, sessions and keys.
+- `~/.pi/agent` is saved to `~/.cache/cos/pi-agent-before-cos.tar.gz`.
+- COS's parts are taken out of `~/.pi/agent`: its extensions, the cos block of `AGENTS.md`, the `local` models in
+  `models.json` and the settings that point at them. Your own rules, sessions, keys and other extensions stay.
+- The old `pi-local` launcher goes, and so does the `~/.local/bin/node` link an earlier install made.
+
+To use the local models in your own Pi as well, copy the `local` provider from `~/.local/share/cos/agent/models.json`
+into `~/.pi/agent/models.json`.
 
 ### Changing the books later
 Edit `BOOKS_DIR`/`KIWIX_DIR` in the answers file (or re-run the wizard) and run `./install.sh --config FILE`: the
@@ -204,9 +223,9 @@ Kiwix archives and the indexes kept in the data folder are skipped. List more to
 no text: run OCR on it first (for example with `ocrmypdf`). Indexing needs no network.
 
 ## Pi's context budget
-Pi sends each model's window (`contextWindow` in `~/.pi/agent/models.json`, taken from its profile's `ctx-size`) and
+Pi sends each model's window (`contextWindow` in `~/.local/share/cos/agent/models.json`, taken from its profile's `ctx-size`) and
 compacts a conversation when fewer than `reserveTokens` are free. The installer writes both budgets per model in
-`~/.pi/agent/settings.json` (`compaction.modelOverrides["local/<model>"]`), derived from the window:
+`~/.local/share/cos/agent/settings.json` (`compaction.modelOverrides["local/<model>"]`), derived from the window:
 - `reserveTokens` = min(10240, window ÷ 3): Pi's own 4096-token safety margin plus room for an answer, thinking
   included;
 - `keepRecentTokens` = 45% of what the window leaves after the reserve and Pi's fixed prompt (about 8,000 tokens of
@@ -216,7 +235,7 @@ For agent turns, the cartridges extension asks the local server for the model's 
 Pi's own limit subtracts an estimate of the prompt that runs high, while llama-server stops at its real context size.
 
 ## AGENTS.md, your own rules, the name and the style
-- `~/.pi/agent/AGENTS.md` holds COS's instructions between `<!-- cos:begin -->` and
+- `~/.local/share/cos/agent/AGENTS.md` holds COS's instructions between `<!-- cos:begin -->` and
   `<!-- cos:end -->`; a reinstall replaces only that block. Write your own rules outside it, below the end
   marker. They are yours: no reinstall changes them. The first install over a file without the markers backs it up
   (`AGENTS.md.bak-<time>`) and keeps the lines that no version of COS's file has below the block.

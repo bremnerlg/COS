@@ -1,7 +1,7 @@
 // Unit tests for the search guard in loop-guard.ts. Run: node unit.mjs
 process.env.SEARCH_GUARD_URL = "http://127.0.0.1:1"; // closed port: the local model is "unreachable"
 import assert from "node:assert";
-const G = await import(`${process.env.HOME}/.pi/agent/extensions/loop-guard.ts`);
+const G = await import(`${process.env.COS_AGENT_DIR ?? `${process.env.HOME}/.local/share/cos/agent`}/extensions/loop-guard.ts`);
 const { normalize, isNearDup, pickCandidate, keywordQuery } = G;
 
 let fails = 0;

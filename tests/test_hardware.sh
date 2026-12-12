@@ -102,7 +102,7 @@ t_gpu_packages_and_system_packages_for_vulkan() { eq "$(gpu_packages arch intel)
   kv_set "$ENCY_CONFIG" BACKEND cuda13; : >"$TMP/sudo"; step_packages 2>/dev/null; case "$(cat "$TMP/sudo")" in *vulkan*) echo "Vulkan packages for CUDA"; return 1 ;; esac; }
 
 
-t_pi_models_lists_only_chosen_assistants() { setup_cfg; local a="$HOME/.pi/agent" p; p=$(models_dir)/profiles
+t_pi_models_lists_only_chosen_assistants() { setup_cfg; local a="$HOME/.local/share/cos/agent" p; p=$(models_dir)/profiles
   mkdir -p "$a" "$p"; cp "$ENCY_REPO/pi-agent/models.json" "$ENCY_REPO/pi-agent/settings.json" "$a/"
   pi_models; cmp -s "$a/models.json" "$ENCY_REPO/pi-agent/models.json"                       # no profiles yet: untouched
   printf 'model x\nctx-size 8192\n' >"$p/fast.conf"; printf 'model y\nctx-size 24576\n' >"$p/abl.conf"
@@ -145,7 +145,7 @@ t_answers_summary_and_wizard_screens() { laptop; ENCY_YES=1; ENCY_CONFIG="$TMP/a
   case "$(os_family)" in debian) has "$out" "to install with sudo: build-essential cmake" ;; arch) has "$out" "to install with sudo: cmake" ;; esac
   case "$out" in *Abliterated*) echo "unticked assistant in the summary"; return 1 ;; esac
   kv_set "$ENCY_CONFIG" VOICE yes; kv_set "$ENCY_CONFIG" VOICE_PRESETS "robot hal"; has "$(answers_summary)" "default voice robot"; }
-t_pi_models_writes_compaction_budgets_per_window() { setup_cfg; local a="$HOME/.pi/agent" p; p=$(models_dir)/profiles
+t_pi_models_writes_compaction_budgets_per_window() { setup_cfg; local a="$HOME/.local/share/cos/agent" p; p=$(models_dir)/profiles
   mkdir -p "$a" "$p"; cp "$ENCY_REPO/pi-agent/models.json" "$a/"; printf '{"theme": "dark", "defaultProvider": "local"}\n' >"$a/settings.json"
   printf 'ctx-size 8192\n' >"$p/core.conf"; printf 'ctx-size 24576\n' >"$p/fast.conf"; printf 'ctx-size 32768\n' >"$p/abl.conf"; printf 'ctx-size 40960\n' >"$p/uabl.conf"
   pi_models
@@ -156,7 +156,7 @@ t_pi_models_writes_compaction_budgets_per_window() { setup_cfg; local a="$HOME/.
   # what compaction keeps leaves the prompt, a summary and room for turns under the threshold
   pi_json "$a/settings.json" "all(v['keepRecentTokens'] + $PI_PROMPT_TOKENS + 1500 < c - v['reserveTokens'] for c, v in zip([32768, 24576, 40960], [$o['local/qwen3.5-4b-abl'], $o['local/qwen3.5-4b-fast'], $o['local/qwen3.5-4b-uabl']]))" | grep -qx True
   rm "$p/core.conf"; pi_models; eq "$(pi_json "$a/settings.json" "'local/qwen3.5-4b' in $o")" False; }
-t_pi_models_shows_each_models_name() { setup_cfg; local a="$HOME/.pi/agent" p; p=$(models_dir)/profiles
+t_pi_models_shows_each_models_name() { setup_cfg; local a="$HOME/.local/share/cos/agent" p; p=$(models_dir)/profiles
   mkdir -p "$a" "$p" "$HOME/.config/cos"; cp "$ENCY_REPO/pi-agent/models.json" "$ENCY_REPO/pi-agent/settings.json" "$a/"
   printf 'ctx-size 24576\n' >"$p/core.conf"; printf 'ctx-size 24576\n' >"$p/uabl.conf"
   printf '{"names": {"qwen3.5-4b-uabl": "Mother"}}\n' >"$HOME/.config/cos/agent.json"; pi_models

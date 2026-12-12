@@ -19,7 +19,7 @@ the model, so it works the same with every model in the `/model` picker (`tests/
 | Voice | espeak-ng, plus sox effects for some presets | system packages (`manifests/voice-packages.tsv`) |
 | Recording | sox `rec`, split at pauses; `pw-record` or `arecord` when sox is missing (these record until alt+v) | system |
 | Engine | `bin/cos-voice` | `~/.local/bin` |
-| Pi extension | `pi-agent/extensions/voice/` | `~/.pi/agent/extensions/voice/` |
+| Pi extension | `pi-agent/extensions/voice/` | `~/.local/share/cos/agent/extensions/voice/` |
 
 ## Using it in Pi
 - **alt+v** starts dictation and plays a rising beep. Press it again to finish, or let it end by itself (see
@@ -68,7 +68,7 @@ Other commands:
 - `/say TEXT` says anything in the current voice.
 
 Tab completion lists the typed shortcuts with a line on what each does. To speak replies only for one session, start
-Pi with `pi-local --voice`.
+Pi with `cos --voice`.
 
 ### Names and the wake word
 Each model in the `/model` picker has a name, and the assistant answers to the name of the model that is loaded:
@@ -93,6 +93,11 @@ While the model works and while the voice speaks, the microphone is off, so the 
 listens again when the reply is finished. alt+v dictation and conversation mode take the microphone over and give it
 back afterwards. The name is in whisper's prompt, so it is spelled the way it was set, and it may be heard as two
 words ("Sky net"). Whisper runs only on stretches of sound, on the CPU.
+
+The wake word listens only in Pi's interactive screen (and over `--mode rpc`), never in a `--mode json` or `-p` run.
+A part of a recording that whisper cannot read (one cut off when the recorder restarts) is first repaired with sox
+and otherwise skipped. A failed wake recording is tried again after 5 s. The wake word turns itself off, with the
+reason, only when there is no speech recognizer, the microphone cannot be opened, or three recordings in a row fail.
 
 ### What ends dictation
 The recorder splits speech at every pause of 0.8 s (`VOICE_SEGMENT`) and transcribes each finished part while you
@@ -214,6 +219,6 @@ needs deleting.
 - Terminals report no key release, so push-to-talk is press-to-start and press-to-stop rather than hold-to-talk.
 - Dictation and the models are English only.
 - The wake word listens only while Pi is open. A voice-only device with no terminal would need a separate program
-  that drives Pi through `pi --mode rpc` and uses `cos-voice` for audio.
+  that drives COS through `cos --mode rpc` and uses `cos-voice` for audio.
 - A short or common name (one syllable, or an ordinary word) is heard by mistake more often; two or three syllables
   work best.

@@ -4,7 +4,7 @@ setup_voice_cfg() { ENCY_CONFIG="$TMP/answers.env"; export ENCY_HOME="$HOME" ENC
     LOOKUP_BUILD=no VOICE=yes VOICE_MODEL=base VOICE_STT=auto; do kv_set "$ENCY_CONFIG" "${kv%%=*}" "${kv#*=}"; done; }
 # ev ARGS...: run the engine with only $TMP/bin stubs and basic system tools on PATH (so real espeak-ng,
 # whisper-cli or superwhisper on this machine stay invisible), a private state folder and no earcons
-EV_TOOLS="bash env cat tr sed awk rm mkdir stat nproc grep timeout pgrep flock readlink dirname sleep head tail wc touch seq date printf"
+EV_TOOLS="bash env cat cp tr sed awk rm mkdir stat nproc grep timeout pgrep flock readlink dirname sleep head tail wc touch seq date printf"
 ev() { local t; if [ ! -d "$TMP/sys" ]; then mkdir -p "$TMP/sys"; for t in $EV_TOOLS; do ln -s "$(command -v "$t")" "$TMP/sys/$t"; done; fi
   PATH="$TMP/bin:$TMP/sys" XDG_STATE_HOME="$TMP/state" VOICE_EARCONS=0 VOICE_DATA="$TMP/nodata" "$ENCY_REPO/bin/cos-voice" "$@"; }
 unstub() { rm -f "$TMP/bin/$1"; }
@@ -82,10 +82,10 @@ t_step_stamp_reruns_voice_when_answers_change() { setup_voice_cfg; has "$(step_s
   kv_set "$ENCY_STATE" step_voice done; fails step_done voice; mark_done files; step_done files; }
 
 t_remove_voice_files_and_step_files_respect_voice_off() { setup_voice_cfg; step_files 2>/dev/null
-  [ -f "$HOME/.pi/agent/extensions/voice/index.ts" ]; [ -x "$HOME/.local/bin/cos-voice" ]
-  kv_set "$ENCY_CONFIG" VOICE no; step_files 2>/dev/null; [ ! -e "$HOME/.pi/agent/extensions/voice" ]; [ ! -e "$HOME/.local/bin/cos-voice" ]
+  [ -f "$HOME/.local/share/cos/agent/extensions/voice/index.ts" ]; [ -x "$HOME/.local/bin/cos-voice" ]
+  kv_set "$ENCY_CONFIG" VOICE no; step_files 2>/dev/null; [ ! -e "$HOME/.local/share/cos/agent/extensions/voice" ]; [ ! -e "$HOME/.local/bin/cos-voice" ]
   [ -x "$HOME/.local/bin/qwen-server" ]; remove_voice_files 2>/dev/null
-  mkdir -p "$HOME/.pi/agent/extensions/voice"; ENCY_DRY_RUN=1; has "$(remove_voice_files 2>&1)" "rm -rf"; [ -d "$HOME/.pi/agent/extensions/voice" ]; }
+  mkdir -p "$HOME/.local/share/cos/agent/extensions/voice"; ENCY_DRY_RUN=1; has "$(remove_voice_files 2>&1)" "rm -rf"; [ -d "$HOME/.local/share/cos/agent/extensions/voice" ]; }
 
 t_step_voice_on_off_and_superwhisper() { setup_voice_cfg; kv_set "$ENCY_CONFIG" VOICE no; has "$(step_voice 2>&1)" "skipping voice"
   kv_set "$ENCY_CONFIG" VOICE yes; ENCY_DRY_RUN=1; out=$(step_voice 2>&1); has "$out" "git clone --depth 1 --branch $WHISPER_TAG"; has "$out" "-DBUILD_SHARED_LIBS=OFF"
@@ -94,10 +94,10 @@ t_step_voice_on_off_and_superwhisper() { setup_voice_cfg; kv_set "$ENCY_CONFIG" 
   ENCY_DRY_RUN=0; kv_set "$ENCY_CONFIG" VOICE_STT superwhisper; step_files 2>/dev/null; out=$(step_voice 2>&1)
   has "$out" "Superwhisper (whisper.cpp not built)"
   [ -f "$HOME/.local/share/cos-voice/voices.tsv" ]; [ -f "$HOME/.local/share/cos-voice/vocab/chemistry.txt" ]
-  [ -f "$HOME/.pi/agent/extensions/voice/index.ts" ]; [ -f "$HOME/.pi/agent/extensions/voice/speech-text.ts" ]; [ -x "$HOME/.local/bin/cos-voice" ]
+  [ -f "$HOME/.local/share/cos/agent/extensions/voice/index.ts" ]; [ -f "$HOME/.local/share/cos/agent/extensions/voice/speech-text.ts" ]; [ -x "$HOME/.local/bin/cos-voice" ]
   has "$(cat "$ENCY_ENV")" 'VOICE_STT="superwhisper"'
   # voice off again: everything Pi-facing goes, env loses the VOICE_* lines
-  kv_set "$ENCY_CONFIG" VOICE no; has "$(step_voice 2>&1)" "no voice extension in Pi"; [ ! -e "$HOME/.pi/agent/extensions/voice" ]
+  kv_set "$ENCY_CONFIG" VOICE no; has "$(step_voice 2>&1)" "no voice extension in Pi"; [ ! -e "$HOME/.local/share/cos/agent/extensions/voice" ]
   case "$(cat "$ENCY_ENV")" in *VOICE*) echo "env still has voice settings"; return 1 ;; esac; }
 
 t_step_voice_build_failure_and_model() { setup_voice_cfg; stub espeak-ng 'exit 0'; stub sox 'exit 0'; stub git 'exit 1'; fails step_voice
@@ -183,6 +183,25 @@ t_ency_voice_listen_capped_segments_still_end() { echo_whisper; fake_rec; local 
   awk -v s="$SECS" 'BEGIN { exit !(s < 3) }' || { echo "stop phrase took ${SECS}s"; return 1; }
   unset VOICE_SEGMENT VOICE_PAUSE VOICE_MAX_SEG; }
 
+t_ency_voice_listen_skips_an_unreadable_segment() { fake_rec; mkdir -p "$TMP/w"; local out rc
+  # a whisper-cli that cannot read a segment starting with BAD (a recording cut off by a restart of the recorder)
+  printf '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do [ "$1" = -f ] && { t=$(head -n1 "$2" | tr -d "\\000"); [ "${t#BAD}" = "$t" ] || { echo "failed to read audio" >&2; exit 11; }; echo "$t"; }; shift; done\n' >"$TMP/w/whisper-cli"
+  chmod +x "$TMP/w/whisper-cli"; : >"$TMP/w/model.bin"; export VOICE_WHISPER_DIR="$TMP/w" VOICE_MODEL="$TMP/w/model.bin" VOICE_SEGMENT=0.2
+  unstub sox; out=$(SEGS="BAD one|Skynet, what time is it?" GAP=0.3 ev listen 2>/dev/null); eq "$out" "Skynet, what time is it?"
+  # three unreadable segments in a row: recognition itself is broken, and listen says so
+  rc=0; out=$(SEGS="BAD one|BAD two|BAD three|never heard" GAP=0.3 ev listen 2>&1) || rc=$?; eq "$rc" 1; has "$out" "speech recognition failed (exit 11)"
+  unset VOICE_WHISPER_DIR VOICE_MODEL VOICE_SEGMENT; }
+
+t_ency_voice_transcribe_repairs_an_unclosed_recording() { mkdir -p "$TMP/w"; local out
+  # whisper rejects the file as recorded (header length 0); sox rebuilds the header and the copy is read
+  printf '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do [ "$1" = -f ] && case $2 in *.fixed.wav) echo repaired;; *) exit 11;; esac; shift; done\n' >"$TMP/w/whisper-cli"
+  chmod +x "$TMP/w/whisper-cli"; : >"$TMP/w/model.bin"
+  stub sox 'cp "$3" "$4"'
+  out=$(VOICE_WHISPER_DIR="$TMP/w" VOICE_MODEL="$TMP/w/model.bin" ev transcribe "$(WAV)"); eq "$out" "repaired"
+  [ ! -e "$(WAV).fixed.wav" ] || { echo "repaired copy left behind"; return 1; }
+  # no sox: the failure is reported
+  unstub sox; rc=0; VOICE_WHISPER_DIR="$TMP/w" VOICE_MODEL="$TMP/w/model.bin" ev transcribe "$(WAV)" >/dev/null 2>&1 || rc=$?; eq "$rc" 1; }
+
 t_ency_voice_segments_are_transcribed_with_vad() { fake_rec; mkdir -p "$TMP/w"; local out
   printf '#!/usr/bin/env bash\necho "$*"\n' >"$TMP/w/whisper-cli"; chmod +x "$TMP/w/whisper-cli"; : >"$TMP/w/m.bin"; : >"$TMP/w/vad.bin"
   export VOICE_SEGMENT=0.2
@@ -192,7 +211,7 @@ t_ency_voice_segments_are_transcribed_with_vad() { fake_rec; mkdir -p "$TMP/w"; 
 
 t_ency_voice_listen_records_at_the_set_level() { fake_whisper hi; local out
   stub rec 'trap '"'"'kill $s 2>/dev/null; exit 0'"'"' INT TERM; echo "$*" >"$TMP/recargs"
-    head -c 44 /dev/zero >"$(printf "%s" "${1%.wav}")001.wav"; sleep 30 & s=$!; wait'
+    for a; do case $a in *.wav) f=$a;; esac; done; head -c 44 /dev/zero >"${f%.wav}001.wav"; sleep 30 & s=$!; wait'
   out=$(ev listen --wait 0.6); has "$(cat "$TMP/recargs")" "silence 1 0.1 1% 1 0.8 1%"
   # a level set by hand is what the recorder gets, unchanged
   VOICE_LEVEL=5%; export VOICE_LEVEL; out=$(ev listen --wait 0.6); has "$(cat "$TMP/recargs")" "silence 1 0.1 5% 1 0.8 5%"
