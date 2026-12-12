@@ -1,4 +1,4 @@
-# Installing EncycloPIdia
+# Installing COS
 
 ```bash
 git clone <this repo> encyclopidia && cd encyclopidia
