@@ -14,8 +14,8 @@ The ideal default is an abliterated model such that you never must feel it is tr
 
 I've included various selections of Qwen 3.5 models tweaked to these ideals, but you may change them to any model you choose.
 
-The strength compared to other local systems is that the accuracy and knowledge of local models is bound by their weights and their information available, and the solution prescribed here is to give it the largest general knowledge base you reasonably can to get a somewhat intelligent system. Surely there will be better ideas in the future of how to really enable local models as personal assistants, and I look forward to seeing them. For now however, this is my solution.
-This project is about shaping your AI system as YOUR own agent, or work "companion," which you set the rules for and control.
+The strength compared to other local systems is that the accuracy and knowledge of local models is bound by their weights and their information available, and the solution prescribed here is to give it the largest general knowledge base you reasonably can to get a strong research companion. Surely there will be better ideas in the future of how to really enable local models as personal assistants, and I look forward to seeing them. For now however, this is my solution.
+This project is about shaping your AI system as YOUR own agent which you set the rules for and control.
 
 ## Technical Overview
 This is essentially an "expansion pack" of sorts for the pi AI harness, as it lends itself very well to highly customized local setups. You as the user however, should be able to use it right out of the box without worrying about tracking down dependencies.
