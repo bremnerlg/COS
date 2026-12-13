@@ -5,7 +5,7 @@
 # Central Operating System
 Imagine a personal assistant that addresses your every verbal or written request without argument, complaint, or personal reservations against what it is you're asking. The "cans and cannots," are set by you and you alone, not a board of directors.
 
-COS is an AI system (despite what the name entails, it's actually a reference to [this](https://youtu.be/bChktIGvVAE)). It describes an agent that runs on your own machine, takes dictation of your speech, responds verbally, and carries out tasks without any friction, only bound by your locally downloaded information bank.
+COS is a large RAG system for self-hosted AI (despite what the name entails, it's actually a reference to [this](https://youtu.be/bChktIGvVAE)). It is composes of a model+modified harness+indexer that runs on your own machine, takes dictation of your speech, responds verbally, and carries out tasks without any friction, only bound by your locally downloaded information bank.
 The ideal default is an abliterated model such that you never must feel it is trying to fight you. I find this the only way to truly own your "Central Operating System." However, by default you're given four model tiers:
 - WALL-E (Clean, fast, a little dumb)
 - C3P0 (Most accurate, but sanitized)
