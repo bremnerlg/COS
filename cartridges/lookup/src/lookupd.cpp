@@ -38,6 +38,7 @@
 #include <thread>
 
 #include "books.h"
+#include "pagecache.h"
 #include "text.h"
 #include "zimraw.h"
 
@@ -345,14 +346,47 @@ std::string book_search(Source& s, const std::vector<std::string>& f) {
     return o;
 }
 
+struct BookPage { std::string path; std::vector<Chunk> chunks; };
+struct Loaded { std::string path, title; std::vector<Passage> ps; SePage se; bool creative = false; size_t html_size = 0; };
+
+constexpr size_t PAGE_CACHE_MAX_ENTRIES = 512;
+constexpr size_t PAGE_CACHE_MAX_BYTES = 128u << 20;
+static LruCache<Loaded> page_cache(PAGE_CACHE_MAX_ENTRIES, PAGE_CACHE_MAX_BYTES);
+static LruCache<BookPage> book_cache(PAGE_CACHE_MAX_ENTRIES, PAGE_CACHE_MAX_BYTES / 2);
+
+static size_t page_bytes(const Loaded& l) {
+    size_t n = l.path.size() + l.title.size() + 256;
+    for (auto& p : l.ps) n += p.kind.size() + p.head.size() + p.text.size() + 64;
+    n += l.se.title.size() + l.se.asked.size() + l.se.active.size();
+    for (auto& t : l.se.tags) n += t.size() + 8;
+    for (auto& a : l.se.answers) n += a.date.size() + a.edited.size() + 32;
+    return n;
+}
+static size_t book_bytes(const BookPage& b) {
+    size_t n = b.path.size() + 64;
+    for (auto& c : b.chunks) n += c.kind.size() + c.head.size() + c.text.size() + 48;
+    return n;
+}
 // All chunks of one page, in order.
-std::vector<Chunk> book_page(Source& s, const std::string& path) {
+std::vector<Chunk> book_page_uncached(Source& s, const std::string& path) {
     Xapian::Database* db = handles().get(s, false);
     std::vector<Chunk> v;
     std::string term = "Q" + path;
     for (auto i = db->postlist_begin(term); i != db->postlist_end(term); ++i) v.push_back(chunk_of(db->get_document(*i).get_data()));
-    std::sort(v.begin(), v.end(), [](const Chunk& a, const Chunk& b) { return a.part < b.part; });
+    std::sort(v.begin(), v.end(), [](const Chunk& a, const Chunk& c) { return a.part < c.part; });
     return v;
+}
+
+std::vector<Chunk> book_page(Source& s, const std::string& path) {
+    std::string key = s.key;
+    key += '\0';
+    key += path;
+    if (auto hit = book_cache.get(key)) return hit->chunks;
+    auto b = std::make_shared<BookPage>();
+    b->path = path;
+    b->chunks = book_page_uncached(s, path);
+    book_cache.put(key, b, book_bytes(*b));
+    return b->chunks;
 }
 
 void put_book_passage(std::string& o, const Source& s, const std::string& path, const Chunk& c, double ov) {
@@ -666,47 +700,6 @@ std::string page_html(Source& s, const std::string& path, std::string& real, std
     return std::string(it.getData());
 }
 
-std::string op_snip(Source& s, const std::vector<std::string>& f) {
-    if (s.bk()) return book_snip(s, f);
-    auto t0 = Clock::now();
-    std::vector<std::string> paths(f.begin() + 3, f.end());
-    TermSet ts = term_set(s, f[2]);
-    std::vector<std::string> out(paths.size());
-    parallel(paths.size(), [&](size_t i) {
-        Xapian::Stem stem("english");
-        try {
-            std::string real, title, html = page_html(s, paths[i], real, title), x;
-            if (s.se()) {
-                SePage p = se_parse(html, true);
-                for (auto& t : p.tags) x += (x.empty() ? "[" : ", ") + t;
-                if (!x.empty()) x += "] ";
-                std::string body;
-                for (auto& q : se_passages(html, p, 0)) { body += q.text + " "; if (body.size() > 900) break; }
-                x += trunc(body, 700);
-            } else {
-                auto ps = wiki_passages(html, 400);
-                std::string lead, best;
-                double bs = -1;
-                for (auto& p : ps) {
-                    if (p.kind == "p" && lead.empty() && p.text.size() > 60) { lead = trunc(p.text, 450); continue; }
-                    double v = overlap(ts, p.text, stem) + (p.kind == "row" ? 0.2 : 0);
-                    if (v > bs) { bs = v; best = (p.head == "(lead)" || p.kind == "row" ? std::string() : p.head + ": ") + trunc(p.text, 520); }
-                }
-                x = lead + (best.empty() ? "" : " ... " + best);
-            }
-            std::string o = "{\"p\":"; js(o, paths[i]); o += ",\"t\":"; js(o, title); o += ",\"x\":"; js(o, x);
-            o += ",\"z\":" + std::to_string(html.size()) + "}";
-            out[i] = o;
-        } catch (...) {}
-    });
-    std::string o = "{\"pages\":[";
-    for (auto& x : out) if (!x.empty()) { if (o.back() != '[') o += ","; o += x; }
-    o += "],\"ms\":"; put_num(o, ms_since(t0), "%.0f"); o += "}";
-    return o;
-}
-
-struct Loaded { std::string path, title; std::vector<Passage> ps; SePage se; bool creative = false; };
-
 // Is this Wikipedia page about a creative work (novel, film, game...)? Read from its category list.
 bool creative_work(const std::string& html) {
     size_t a = html.find("\"wgCategories\":[");
@@ -721,12 +714,77 @@ bool creative_work(const std::string& html) {
     return false;
 }
 
-Loaded load_page(Source& s, const std::string& path, size_t answers) {
+Loaded parse_loaded(Source& s, const std::string& /*path*/, const std::string& html, std::string real, std::string title) {
     Loaded l;
-    std::string html = page_html(s, path, l.path, l.title);
-    if (s.se()) { l.se = se_parse(html, true); l.ps = se_passages(html, l.se, answers); l.path = "questions/" + std::to_string(l.se.qid); if (!l.se.title.empty()) l.title = l.se.title; }
-    else { l.ps = wiki_passages(html); l.creative = creative_work(html); }
+    l.path = real; l.title = title; l.html_size = html.size();
+    if (s.se()) {
+        l.se = se_parse(html, true);
+        l.ps = se_passages(html, l.se, 12);               // superset: op_open needs 12; op_pass filters to 5
+        l.path = "questions/" + std::to_string(l.se.qid);
+        if (!l.se.title.empty()) l.title = l.se.title;
+    } else {
+        l.ps = wiki_passages(html);
+        l.creative = creative_work(html);
+    }
     return l;
+}
+
+std::shared_ptr<const Loaded> load_page(Source& s, const std::string& path) {
+    std::string key = s.key;
+    key += '\0';
+    key += path;
+    if (auto hit = page_cache.get(key)) return hit;
+    std::string real, title, html = page_html(s, path, real, title);
+    auto loaded = std::make_shared<Loaded>(parse_loaded(s, path, html, std::move(real), std::move(title)));
+    page_cache.put(key, loaded, page_bytes(*loaded));
+    // Also cache under the resolved path when it differs (same page, different alias/path form).
+    if (loaded->path != path) {
+        std::string rkey = s.key;
+        rkey += '\0';
+        rkey += loaded->path;
+        page_cache.put(rkey, loaded, page_bytes(*loaded));
+    }
+    return loaded;
+}
+
+std::string op_snip(Source& s, const std::vector<std::string>& f) {
+    if (s.bk()) return book_snip(s, f);
+    auto t0 = Clock::now();
+    std::vector<std::string> paths(f.begin() + 3, f.end());
+    TermSet ts = term_set(s, f[2]);
+    std::vector<std::string> out(paths.size());
+    parallel(paths.size(), [&](size_t i) {
+        Xapian::Stem stem("english");
+        try {
+            auto l = load_page(s, paths[i]);
+            std::string x;
+            if (s.se()) {
+                for (auto& t : l->se.tags) x += (x.empty() ? "[" : ", ") + t;
+                if (!x.empty()) x += "] ";
+                std::string body;
+                for (auto& q : l->ps) { if (q.group != 0) continue; body += q.text + " "; if (body.size() > 900) break; }
+                x += trunc(body, 700);
+            } else {
+                std::string lead, best;
+                double bs = -1;
+                size_t seen = 0;
+                for (auto& p : l->ps) {
+                    if (++seen > 400) break;                 // preserve previous snip window
+                    if (p.kind == "p" && lead.empty() && p.text.size() > 60) { lead = trunc(p.text, 450); continue; }
+                    double v = overlap(ts, p.text, stem) + (p.kind == "row" ? 0.2 : 0);
+                    if (v > bs) { bs = v; best = (p.head == "(lead)" || p.kind == "row" ? std::string() : p.head + ": ") + trunc(p.text, 520); }
+                }
+                x = lead + (best.empty() ? "" : " ... " + best);
+            }
+            std::string o = "{\"p\":"; js(o, paths[i]); o += ",\"t\":"; js(o, l->title); o += ",\"x\":"; js(o, x);
+            o += ",\"z\":" + std::to_string(l->html_size) + "}";
+            out[i] = o;
+        } catch (...) {}
+    });
+    std::string o = "{\"pages\":[";
+    for (auto& x : out) if (!x.empty()) { if (o.back() != '[') o += ","; o += x; }
+    o += "],\"ms\":"; put_num(o, ms_since(t0), "%.0f"); o += "}";
+    return o;
 }
 
 void put_passage(std::string& o, const Source& s, const Loaded& l, size_t i, double ov) {
@@ -747,44 +805,45 @@ std::string op_pass(Source& s, const std::vector<std::string>& f) {
     size_t limit = size_t(atoi(f[2].c_str())), per = size_t(atoi(f[3].c_str()));
     TermSet ts = term_set(s, f[4]);
     std::vector<std::string> paths(f.begin() + 5, f.end());
-    std::vector<Loaded> pages(paths.size());
-    std::vector<std::vector<std::pair<double, size_t>>> sc(paths.size());
+    struct PageScore { std::shared_ptr<const Loaded> page; std::vector<std::pair<double, size_t>> sc; }; // score, index in cached page
+    std::vector<PageScore> pages(paths.size());
     parallel(paths.size(), [&](size_t i) {
         Xapian::Stem stem("english");
         try {
-            pages[i] = load_page(s, paths[i], 5);
-            auto& ps = pages[i].ps;
+            pages[i].page = load_page(s, paths[i]);
+            const auto& ps = pages[i].page->ps;
             for (size_t j = 0; j < ps.size(); j++) {
+                if (s.se() && size_t(ps[j].group) > 5) continue;   // same as before: top 5 SE answers
                 // the page title and heading give context that the passage itself often lacks
                 double v = overlap(ts, ps[j].text, stem) + 0.35 * overlap(ts, ps[j].head, stem);
                 if (ps[j].kind == "row" && ps[j].head.compare(0, 7, "infobox") == 0) v += v > 0 ? 4.0 : 0.6;
                 if (!s.se() && j < 40 && ps[j].kind == "p" && ps[j].head == "(lead)") v += 1.5;
                 if (s.se() && ps[j].group > 0) v += 0.5;
-                sc[i].push_back({v, j});
+                pages[i].sc.push_back({v, j});
             }
-            std::stable_sort(sc[i].begin(), sc[i].end(), [](auto& a, auto& b) { return a.first > b.first; });
-            if (sc[i].size() > per) sc[i].resize(per);
+            std::stable_sort(pages[i].sc.begin(), pages[i].sc.end(), [](auto& a, auto& b) { return a.first > b.first; });
+            if (pages[i].sc.size() > per) pages[i].sc.resize(per);
         } catch (...) {}
     });
     struct E { double v; size_t page, idx; };
     std::vector<E> all;
-    for (size_t i = 0; i < pages.size(); i++) for (auto& x : sc[i]) all.push_back({x.first, i, x.second});
+    for (size_t i = 0; i < pages.size(); i++) for (auto& x : pages[i].sc) all.push_back({x.first, i, x.second});
     std::stable_sort(all.begin(), all.end(), [](const E& a, const E& b) { return a.v > b.v; });
     if (all.size() > limit) all.resize(limit);
     std::string o = "{\"pass\":[";
-    for (auto& e : all) { if (o.back() != '[') o += ","; put_passage(o, s, pages[e.page], e.idx, e.v); }
+    for (auto& e : all) { if (o.back() != '[') o += ","; if (pages[e.page].page) put_passage(o, s, *pages[e.page].page, e.idx, e.v); }
     o += "],\"ms\":"; put_num(o, ms_since(t0), "%.0f"); o += "}";
     return o;
 }
 
 std::string op_open(Source& s, const std::vector<std::string>& f) {
     if (s.bk()) return book_open(s, f);
-    Loaded l = load_page(s, f[2], 12);
+    auto l = load_page(s, f[2]);
     size_t from = size_t(std::max(0, atoi(f[3].c_str()))), n = size_t(std::max(1, atoi(f[4].c_str())));
-    std::string o = "{\"total\":" + std::to_string(l.ps.size()) + ",\"title\":"; js(o, l.title); o += ",\"path\":"; js(o, l.path);
-    if (s.se()) { o += ",\"score\":" + std::to_string(l.se.score) + ",\"asked\":"; js(o, l.se.asked); o += ",\"views\":" + std::to_string(l.se.views); }
+    std::string o = "{\"total\":" + std::to_string(l->ps.size()) + ",\"title\":"; js(o, l->title); o += ",\"path\":"; js(o, l->path);
+    if (s.se()) { o += ",\"score\":" + std::to_string(l->se.score) + ",\"asked\":"; js(o, l->se.asked); o += ",\"views\":" + std::to_string(l->se.views); }
     o += ",\"pass\":[";
-    for (size_t i = from; i < l.ps.size() && i < from + n; i++) { if (o.back() != '[') o += ","; put_passage(o, s, l, i, 0); }
+    for (size_t i = from; i < l->ps.size() && i < from + n; i++) { if (o.back() != '[') o += ","; put_passage(o, s, *l, i, 0); }
     return o + "]}";
 }
 
@@ -804,7 +863,11 @@ std::string op_status() {
         o += ",\"meta\":" + std::to_string(s.meta.n / sizeof(SeMeta)) + ",\"aliases\":" + std::to_string(s.alias.n / sizeof(AliasRow));
         o += ",\"note\":"; js(o, s.note); o += "}";
     }
-    return o + "]}";
+    auto pc = page_cache.stats();
+    auto bc = book_cache.stats();
+    o += "],\"cache\":{\"page\":{\"hits\":" + std::to_string(pc.hits) + ",\"misses\":" + std::to_string(pc.misses) + ",\"entries\":" + std::to_string(pc.entries) + ",\"bytes\":" + std::to_string(pc.bytes) + "}";
+    o += ",\"book\":{\"hits\":" + std::to_string(bc.hits) + ",\"misses\":" + std::to_string(bc.misses) + ",\"entries\":" + std::to_string(bc.entries) + ",\"bytes\":" + std::to_string(bc.bytes) + "}}}";
+    return o;
 }
 
 std::string handle(const std::string& line) {

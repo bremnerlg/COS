@@ -28,8 +28,8 @@ class GpuRoom(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as d, mock.patch.object(conf, "MODELS", d):
             with open(os.path.join(d, "r.gguf"), "wb") as f: f.truncate(160 * 2**20)
-            self.assertEqual(svc.gpu_need("r.gguf"), 470)
-            self.assertEqual(svc.gpu_need("missing.gguf"), 500)
+            self.assertEqual(svc.gpu_need("r.gguf"), 295)
+            self.assertEqual(svc.gpu_need("missing.gguf"), 300)
 
 
 if __name__ == "__main__":

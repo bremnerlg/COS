@@ -41,12 +41,14 @@ def free_vram():
 
 
 def gpu_need(model):
-    """free VRAM (MiB) the reranker needs before it may use the GPU: about twice its file in use, plus 150 MiB the model
-    server still allocates while it works (a reranker that takes those spills the server to system memory)"""
+    """free VRAM (MiB) the reranker needs before it may use the GPU: its weights, the 45 MiB it allocates while
+    reranking, and 90 MiB to spare. Measured on the RTX 3050 (Vulkan): 141 + 45 MiB for the English reranker,
+    68 + 43 for the multilingual one; with either loaded, the model server ran at its usual speed. A reranker that
+    cannot get this much spills the model server to system memory."""
     try:
-        return 2 * os.path.getsize(f"{conf.MODELS}/{model}") // 2**20 + 150
+        return os.path.getsize(f"{conf.MODELS}/{model}") // 2**20 + 135
     except OSError:
-        return 500
+        return 300
 
 
 def _pids(name):

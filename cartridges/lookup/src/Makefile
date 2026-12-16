@@ -17,7 +17,7 @@ $(BIN)/lkbooks: lkbooks.cpp books.h words.h text.h
 	@mkdir -p $(BIN)
 	$(CXX) $(CXXFLAGS) lkbooks.cpp -o $@ -lxapian
 
-$(BIN)/lookupd: lookupd.cpp books.h words.h text.h zimraw.h
+$(BIN)/lookupd: lookupd.cpp books.h words.h text.h pagecache.h zimraw.h
 	@mkdir -p $(BIN)
 	$(CXX) $(CXXFLAGS) lookupd.cpp -o $@ -lzim -lxapian -lpthread
 
