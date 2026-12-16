@@ -185,20 +185,17 @@ export default function (pi: ExtensionAPI) {
     name: "vote",
     label: "Majority vote",
     description:
-      "Solve a problem several times independently with the local model (half by step-by-step reasoning, half by " +
+      "Optional: solve a problem several times independently with the local model (half by step-by-step reasoning, half by " +
       "writing and running a SymPy program) and report every answer, the majority answer and the agreement. " +
-      "Use it to check a final math answer: STRONG agreement that matches yours means you can answer.",
-    promptSnippet: "Re-solve a problem 4x independently and report the majority answer",
-    promptGuidelines: [
-      "Use vote with the complete problem statement before giving a final math answer; if its majority disagrees with you, find the error first.",
-    ],
+      "Only use it when the user explicitly asks for a majority vote; it is not required before answering a maths question.",
+    promptSnippet: "Optional majority vote: re-solve a problem N times independently",
     parameters: Type.Object({
       problem: Type.String({ description: "the complete problem statement, self-contained" }),
       kind: Type.Optional(StringEnum(["math", "number", "choice"] as const)),
       n: Type.Optional(Type.Number({ minimum: 2, maximum: 6 })),
     }),
     async execute(_id, p, signal, _u, ctx) {
-      return run("vote", ["--kind", p.kind ?? "math", "--n", String(p.n ?? 4), p.problem], signal, ctx.cwd, 900_000);
+      return run("vote", ["--kind", p.kind ?? "math", "--n", String(p.n ?? 4), p.problem], signal, ctx.cwd, 360_000);
     },
   });
 

@@ -6,14 +6,17 @@ math   : half of the samples reason step by step (chain of thought), half write 
          the answer (program of thought, executed in the sandbox); answers are grouped by symbolic equality.
 number : chain of thought only; answers grouped by relative tolerance 1e-6.
 choice : chain of thought; answers grouped by exact (case-insensitive) text.
-Prints every candidate, the majority answer and the agreement (e.g. 3/4). Uses parallel requests.
+Prints every candidate, the majority answer and the agreement (e.g. 3/4). Runs samples one at a time with
+a per-sample timeout and an overall time budget (VOTE_SAMPLE_TIMEOUT, VOTE_BUDGET seconds).
 """
-import concurrent.futures as cf, json, os, re, subprocess, sys, tempfile, time, urllib.request
+import json, os, re, subprocess, sys, tempfile, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.environ.get("VOTE_SERVER", "http://127.0.0.1:9931")
 MODEL = os.environ.get("VOTE_MODEL", "qwen3.5-4b")
+SAMPLE_TIMEOUT = float(os.environ.get("VOTE_SAMPLE_TIMEOUT", "180"))
+TOTAL_BUDGET = float(os.environ.get("VOTE_BUDGET", "300"))
 
 COT_SYS = ("You are a careful mathematician. Solve the problem step by step, double-check the arithmetic, "
            "and finish with a single final line exactly of the form: ANSWER: <final answer>. Give exact values "
@@ -22,14 +25,14 @@ POT_SYS = ("Solve the problem by writing ONE short Python 3 program that uses sy
            "only the final answer on the last line. Reply with the program in a single ```python code block and "
            "nothing else.")
 
-def ask(system, user, temperature, max_tokens=2048, think=True, budget=1024):
+def ask(system, user, temperature, max_tokens=2048, think=True, budget=1024, timeout=SAMPLE_TIMEOUT):
     body = {"model": MODEL, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "temperature": temperature, "top_p": 0.95, "top_k": 20, "max_tokens": max_tokens,
             "chat_template_kwargs": {"enable_thinking": think}, "thinking_budget_tokens": budget,
             "cache_prompt": False}       # one-off samples: keep the server's prompt cache for the Pi conversation
     req = urllib.request.Request(f"{SERVER}/v1/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
-    r = json.load(urllib.request.urlopen(req, timeout=900))
+    r = json.load(urllib.request.urlopen(req, timeout=timeout))
     return r["choices"][0]["message"].get("content") or ""
 
 def answer_line(text):
@@ -57,9 +60,14 @@ def same(kind, a, b):
         except Exception:
             return False
     try:
-        import _mcheck
-        return _mcheck.compare(a, b) is True
-    except Exception:
+        # symbolic comparison can be slow on pathological expressions: run it with a time limit
+        p = subprocess.run([sys.executable, "-I", os.path.join(BIN, "_mcheck.py"), a, b], capture_output=True, text=True, timeout=15)
+        out = p.stdout.strip()
+        if out.startswith("EQUAL"): return True
+        if out.startswith("NOT EQUAL"): return False
+        if "could not parse" in out: return a.replace(" ", "") == b.replace(" ", "")
+        return False
+    except (OSError, subprocess.TimeoutExpired):
         return a.replace(" ", "") == b.replace(" ", "")
 
 def main(argv):
@@ -70,21 +78,26 @@ def main(argv):
     skip = {"--kind", "--n", "--server"}
     q = " ".join(x for i, x in enumerate(argv) if x not in skip and (i == 0 or argv[i - 1] not in skip))
     t0 = time.time()
-    jobs = []
-    with cf.ThreadPoolExecutor(max_workers=n) as ex:
-        for i in range(n):
-            pot = kind == "math" and i % 2 == 1
+    deadline = t0 + TOTAL_BUDGET
+    cands = []
+    print(f"vote ({kind}, {n} samples):", flush=True)
+    for i in range(n):
+        pot = kind == "math" and i % 2 == 1
+        style = "program" if pot else "reasoning"
+        remaining = deadline - time.time()
+        if remaining < 5:
+            print(f"  ... sample {i + 1}/{n} ({style}) skipped: time budget spent", flush=True)
+            cands.append((style, None)); continue
+        print(f"  ... sample {i + 1}/{n} ({style})", flush=True)
+        try:
             # program-of-thought samples need little thinking: the program does the work
-            jobs.append((("program" if pot else "reasoning"),
-                         ex.submit(ask, POT_SYS if pot else COT_SYS, q, 0.8 if i else 0.6, 2048, True, 512 if pot else 1024)))
-        cands = []
-        for style, fut in jobs:
-            try:
-                text = fut.result()
-                a = run_program(text) if style == "program" else answer_line(text)
-            except Exception as e:
-                a = None; text = f"error: {e}"
-            cands.append((style, a))
+            text = ask(POT_SYS if pot else COT_SYS, q, 0.8 if i else 0.6, 2048, True, 512 if pot else 1024,
+                       timeout=min(SAMPLE_TIMEOUT, remaining))
+            a = run_program(text) if style == "program" else answer_line(text)
+        except Exception as e:
+            a = None
+            print(f"      failed: {type(e).__name__}: {e}", flush=True)
+        cands.append((style, a))
     groups = []                                     # [representative, [indices]]
     for i, (_, a) in enumerate(cands):
         if a is None: continue

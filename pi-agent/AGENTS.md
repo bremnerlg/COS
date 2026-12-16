@@ -28,8 +28,7 @@ If a search finds nothing, that name may not exist: never invent names, numbers 
 - Electronics: formula from kb_search, every number with ecalc (pyrun if ecalc lacks it), numbers WITH UNITS,
   nearest standard part (E12/E24/E96) and ratings with 2x margin; simulate non-trivial circuits (.cir +
   verify). Mention mains, Li-ion and inductive-kick hazards when relevant.
-- Maths: compute with SymPy via pyrun, check a second way (math_check), then call vote with the full problem
-  and fix any disagreement. Exact answers unless a decimal is asked for.
+- Maths: compute with SymPy via pyrun, check a second way (math_check). Exact answers unless a decimal is asked for.
 - When the question asks for one value, give it on its own line as "ANSWER: <value>".
 
 # Working rules (small context, compacted often)

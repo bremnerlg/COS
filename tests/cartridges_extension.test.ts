@@ -31,7 +31,7 @@ const tools = [{ type: "function", function: { name: "read" } }];
 before(async () => {
   mkdirSync(join(root, "math"), { recursive: true });
   writeFileSync(join(root, "math", "cartridge.json"), JSON.stringify({
-    id: "math", triggers: ["\\bintegral\\b"], sampling: { temperature: 0.3 }, thinkingBudget: 512, vote: { auto: false },
+    id: "math", triggers: ["\\bintegral\\b"], sampling: { temperature: 0.3 }, thinkingBudget: 512, vote: { auto: true },
   }));
   mkdirSync(join(root, "lookup"), { recursive: true });
   writeFileSync(join(root, "lookup", "cartridge.json"), JSON.stringify({
@@ -65,6 +65,12 @@ test("an active cartridge adds its sampling and thinking budget next to the outp
   assert.equal(r.max_tokens, 8192);
   assert.equal(r.temperature, 0.3);
   assert.equal(r.thinking_budget_tokens, 512);
+});
+
+test("a maths answer settles without a vote, even if its cartridge still carries the old auto-vote flag", async () => {
+  await emit("before_agent_start", { messageType: "user", prompt: "Evaluate the integral of x^2" });
+  await emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: "ANSWER: 1/3" }] } });
+  assert.equal(await emit("agent_before_settle", { outcome: "completed", entries: [] }), undefined);
 });
 
 const toolMsgs = (n: number, chars: number) =>

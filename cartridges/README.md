@@ -2,8 +2,8 @@
 
 One resident model (Qwen3.5-4B on the RTX 3050) plus swappable domain "cartridges" for C99/ESP32, x86-64,
 RISC-V and Xtensa assembly, electronics and mathematics. Accuracy comes from three things the 4B model cannot
-do alone: looking facts up (your books, the ESP-IDF v6.1 docs, the ISA manuals), checking its work with real
-tools (compilers, assemblers, ESP32/ESP32-C3 emulators, SymPy, ngspice), and re-solving maths answers to vote.
+do alone: looking facts up (your books, the ESP-IDF v6.1 docs, the ISA manuals) and checking its work with real
+tools (compilers, assemblers, ESP32/ESP32-C3 emulators, SymPy, ngspice).
 
 ## Daily use
     cos                         # in any project folder: starts the model server if needed, opens COS's Pi
@@ -12,7 +12,6 @@ Exchange) is always available; AGENTS.md holds the research playbook, the domain
 The topic is still detected invisibly for sampling, the accuracy gates and the casebook. In Pi:
     /model                      # Normal (core) | Normal (fast: 2x code/maths) | Abliterated | Ultra-abliterated:
                                 # picking one switches the model server (footer shows "model: <profile>")
-    /fast                       # skip the maths vote for the next question (faster, less checked)
 The detected topic's PROMPT.md is injected as a hidden message (CART_DOCTRINE=0 cos turns that off).
 
 ## Model server (qwen-server)
@@ -35,7 +34,7 @@ The detected topic's PROMPT.md is injected as a hidden message (CART_DOCTRINE=0 
 | ccheck / crun / asm-run | the individual checkers behind verify |
 | ecalc ... | electronics calculator (Ohm, LED, dividers, RC/LC, E-series, dB, ADC) |
 | pyrun FILE.py / mcheck A B | sandboxed SymPy/NumPy/SciPy/NetworkX/Z3 scripts; maths answer equality |
-| vote "problem" | re-solve a maths problem 4x with the model and report the majority |
+| vote "problem" | optional: re-solve a maths problem 4x with the model and report the majority (only on request) |
 Model-written code always runs inside a bubblewrap sandbox: no network, home folder hidden, time/memory limits.
 
 ## Your books

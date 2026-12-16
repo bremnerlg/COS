@@ -7,14 +7,13 @@
  *    The topic's PROMPT.md is also injected once as a hidden message (re-injected after compaction);
  *    CART_DOCTRINE=0 turns that off, leaving only AGENTS.md (playbook, domain rules, library map).
  *  - Model picker: /model lists qwen3.5-4b (core), -fast, -abl, -uabl; picking one switches qwen-server.
- *  - Gates before a run settles (max 2 forced continuations): unverified files, math answers without a vote,
- *    hardware addresses in the answer that no tool returned.
+ *  - Gates before a run settles (max 2 forced continuations): unverified files, hardware addresses in the
+ *    answer that no tool returned.
  *  - Folds old tool output in large chunks when the context is filling up (keeps the cached prefix stable).
  *  - Agent turns to the local server ask for the model's full output limit: Pi's own limit subtracts an estimate
  *    of the prompt that runs high and cut replies to a few tokens near a full window; llama-server stops at its
  *    real context size instead, and Pi's length recovery handles a window that is really full.
  *  - Saves verified solutions to a per-cartridge casebook indexed by kb (off when CART_NO_CASEBOOK=1).
- * Commands: /fast (skip the vote gate for the next prompt).
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -38,16 +37,16 @@ const ORDER = ["asm-xtensa", "asm-riscv", "asm-x86", "electronics", "math", "c99
 
 type Cart = {
   id: string; triggers: RegExp[]; sampling: Record<string, number>; thinkingBudget: number;
-  vote: { auto?: boolean }; doctrine: string;
+  doctrine: string;
 };
 type Run = {
   prompt: string; written: Set<string>; lastWrite: Map<string, number>; verifiedOk: Map<string, number>;
-  seq: number; voted: boolean; verifyPassed: boolean; strongVote: boolean; toolText: string; finalText: string;
+  seq: number; verifyPassed: boolean; strongVote: boolean; toolText: string; finalText: string;
   gates: number;
 };
 
 const freshRun = (prompt = ""): Run => ({
-  prompt, written: new Set(), lastWrite: new Map(), verifiedOk: new Map(), seq: 0, voted: false,
+  prompt, written: new Set(), lastWrite: new Map(), verifiedOk: new Map(), seq: 0,
   verifyPassed: false, strongVote: false, toolText: "", finalText: "", gates: 0,
 });
 
@@ -64,7 +63,7 @@ function loadCarts(): Cart[] {
       out.push({
         id: j.id, triggers: (j.triggers ?? []).map((t: string) => new RegExp(t, "i")),
         sampling: j.sampling ?? {}, thinkingBudget: j.thinkingBudget ?? 0,
-        vote: j.vote ?? {}, doctrine: existsSync(p) ? readFileSync(p, "utf8").trim() : "",
+        doctrine: existsSync(p) ? readFileSync(p, "utf8").trim() : "",
       });
     } catch {
       // a broken cartridge must not break Pi
@@ -89,7 +88,6 @@ export default function (pi: ExtensionAPI) {
   let carts: Cart[] = [];
   let active: string[] = [];
   let injectedKey = "";
-  let skipVoteOnce = false;
   let run = freshRun();
   let cwd = process.cwd();
 
@@ -141,11 +139,6 @@ export default function (pi: ExtensionAPI) {
   });
   pi.on("session_compact", async () => {
     injectedKey = ""; // the summary may have dropped the doctrine: inject again on the next prompt
-  });
-
-  pi.registerCommand("fast", {
-    description: "Skip the vote accuracy check for the next prompt",
-    handler: async (_a, ctx) => { skipVoteOnce = true; ctx.ui.notify("vote check skipped for the next prompt", "info"); },
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
@@ -206,10 +199,7 @@ export default function (pi: ExtensionAPI) {
       if (ok) { run.verifiedOk.set(p, ++run.seq); run.verifyPassed = true; }
       else run.verifiedOk.delete(p);
     }
-    if (name === "vote" && !event.isError) {
-      run.voted = true;
-      if (/\(STRONG\)/.test(out)) run.strongVote = true;
-    }
+    if (name === "vote" && !event.isError && /\(STRONG\)/.test(out)) run.strongVote = true;
     return undefined;
   });
 
@@ -232,11 +222,7 @@ export default function (pi: ExtensionAPI) {
     );
     if (unverified.length)
       issues.push(`These files were written but have not passed verify since their last change: ${unverified.join(", ")}. Call verify on each and fix them until they pass.`);
-    // 2. math answers need a vote (accuracy-first policy)
-    const needVote = active.some((id) => byId(id)?.vote?.auto);
-    if (needVote && !skipVoteOnce && !run.voted && /ANSWER\s*:/i.test(run.finalText))
-      issues.push("Accuracy check required: call vote with the complete problem statement, compare its majority answer with yours, and fix any disagreement before giving the final answer.");
-    // 3. hardware addresses in the answer must come from a tool result (or the user's prompt)
+    // 2. hardware addresses in the answer must come from a tool result (or the user's prompt)
     if (active.some((id) => id === "c99" || id.startsWith("asm-"))) {
       const seen = (run.toolText + "\n" + run.prompt).toLowerCase();
       const hex = [...new Set((run.finalText.match(/0x[0-9a-fA-F]{6,8}\b/g) ?? []).map((h) => h.toLowerCase()))];
@@ -256,7 +242,6 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("agent_settled", async (event) => {
     const r = run;
-    skipVoteOnce = false;
     if ((event as { aborted?: boolean }).aborted || process.env.CART_NO_CASEBOOK === "1") return;
     if (!active.length || !r.finalText || !(r.verifyPassed || r.strongVote)) return;
     try {
