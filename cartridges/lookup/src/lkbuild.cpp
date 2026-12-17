@@ -218,6 +218,38 @@ std::string url_unescape(sv s) {
     return o;
 }
 
+// Archives with categories list "Disambiguation pages" in <head>; others (nopic) carry no marker, so the title or the
+// opening "X may refer to:" line identifies the page.
+const sv DISAMBIG_CATEGORY = "isambiguation pages\"";
+const sv DISAMBIG_TITLE = "(disambiguation)";
+const sv DISAMBIG_LEAD = "may refer to";
+const size_t DISAMBIG_LEAD_WITHIN = 200;
+
+bool ends_with(sv s, sv tail) { return s.size() >= tail.size() && s.substr(s.size() - tail.size()) == tail; }
+
+bool is_disambiguation(sv head, sv title, sv lead) {
+    if (head.find(DISAMBIG_CATEGORY) != sv::npos) return true;
+    if (ends_with(title, DISAMBIG_TITLE)) return true;
+    size_t m = lead.find(DISAMBIG_LEAD);
+    return m != sv::npos && m < DISAMBIG_LEAD_WITHIN;
+}
+
+// Start of the href value of the next link in h[p, stop), or npos. Both archive styles are found: maxi writes
+// <a rel="mw:WikiLink" href="./Title">, nopic <a href="Title" title="...">. A link that names no article (external,
+// geo:, the archive's own _mw_ files, an anchor in the page) does not resolve, and the caller skips it.
+const sv HREF = " href=\"";
+size_t next_link(sv h, size_t& p, size_t stop) {
+    for (;;) {
+        size_t a = h.find("<a ", p);
+        if (a == sv::npos || a >= stop) return sv::npos;
+        size_t end = h.find('>', a);
+        if (end == sv::npos || end >= stop) return sv::npos;
+        p = end;
+        size_t at = h.substr(a, end - a).find(HREF);
+        if (at != sv::npos) return a + at + HREF.size();
+    }
+}
+
 // First real paragraph, references removed, at most n bytes.
 std::string lead_of(sv h, size_t n) {
     size_t a = h.find("id=\"mw-content-text\"");
@@ -296,9 +328,9 @@ int build_wp(const std::string& file, const std::string& out) {
         articles++;
         art[t].push_back(r.idx);
         Dirent d = z.dirent(r.idx);
-        bool dis = h.substr(0, bo).find("isambiguation pages\"") != sv::npos;
-        if (dis) disamb++;
         std::string lead = lead_of(h, 520);
+        bool dis = is_disambiguation(h.substr(0, bo), d.title, lead);
+        if (dis) disamb++;
         text[t] += std::to_string(r.idx); text[t] += dis ? "\tD\t" : "\tA\t";
         text[t] += one_line(std::string(d.title)); text[t] += '\t'; text[t] += one_line(lead); text[t] += '\n';
         if (text[t].size() > (8u << 20)) { fwrite(text[t].data(), 1, text[t].size(), tf[t]); text[t].clear(); }
@@ -309,9 +341,9 @@ int build_wp(const std::string& file, const std::string& out) {
         static thread_local std::vector<uint32_t> seen;
         seen.clear();
         for (size_t p = bo;;) {
-            size_t a = h.find("<a rel=\"mw:WikiLink\" href=\"", p);
-            if (a == sv::npos || a >= stop) break;
-            size_t s = a + 27, e = h.find('"', s);
+            size_t s = next_link(h, p, stop);
+            if (s == sv::npos) break;
+            size_t e = h.find('"', s);
             if (e == sv::npos) break;
             size_t g = h.find('>', e), q = g == sv::npos ? sv::npos : h.find("</a>", g);
             if (q == sv::npos) break;

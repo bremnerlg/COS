@@ -82,11 +82,17 @@ import hashlib, json, os, sys, time
 k, d, z, models, emb = sys.argv[1:]
 books = os.path.exists(f"{d}/books.xapian")
 n = lambda f, w: os.path.getsize(f"{d}/{f}") // w if os.path.exists(f"{d}/{f}") else 0
-sums = {l.split()[1]: l.split()[0] for l in open(f"{models}/SHA256SUMS")}
+def model_sha256(path):
+    """the embedding model's hash, recorded with the vectors it made (none without vectors or the model)"""
+    if not n("vec1.bin", 48) or not os.path.exists(path): return None
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""): h.update(block)
+    return h.hexdigest()
 m = {"format": 1, "source": k, "archive": "Books library" if books else os.path.basename(z), "archive_uuid": None if books else open(f"{d}/zim.uuid").read().strip(),
      "documents": sum(1 for _ in open(f"{d}/docs.tsv")) if books else None,
      "built": time.strftime("%Y-%m-%d"), "meta_rows": n("meta.bin", 24), "alias_rows": n("alias.bin", 16), "vectors": n("vec1.bin", 48),
-     "vector": {"dims": 384, "bits": 1, "bit_order": "little", "model": emb, "model_sha256": sums.get(emb), "pooling": "mean",
+     "vector": {"dims": 384, "bits": 1, "bit_order": "little", "model": emb, "model_sha256": model_sha256(f"{models}/{emb}"), "pooling": "mean",
                 "text": "title (tags)" if n("meta.bin", 24) else "book, section. chunk" if books else "title. first paragraph"},
      "note": "little-endian, no paths; valid only with the archive that has this UUID"}
 tmp = f"{d}/manifest.json.new"
