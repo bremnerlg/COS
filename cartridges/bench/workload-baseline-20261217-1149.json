@@ -1,0 +1,35 @@
+[
+ {
+  "layout": "vulkan:49152:1",
+  "turn1_s": 34.05,
+  "lookups": [
+   {
+    "q": "which metal is liquid at room temperature",
+    "tier": "CONFIRMED",
+    "s": 26.7
+   },
+   {
+    "q": "who discovered that stomach ulcers are caused by bacteria",
+    "tier": "CONFIRMED",
+    "s": 23.5
+   },
+   {
+    "q": "In which year did Marie Curie win the Nobel Prize in Literature?",
+    "tier": "NOT FOUND",
+    "s": 21.4
+   },
+   {
+    "q": "Of which country was Albert Einstein the prime minister?",
+    "tier": "NOT FOUND",
+    "s": 26.9
+   }
+  ],
+  "lookup_s": 98.5,
+  "reranker_gpu": true,
+  "turn2_s": 32.04,
+  "turn2_reread": 1.0,
+  "tg_tok_s": 34.8,
+  "rss_mib": 4916,
+  "vram_min_free": 177
+ }
+]

@@ -1,14 +1,17 @@
 """Judging: a cross-encoder scores candidates (title first for large pools, then title + snippet), then passages."""
 import math, time
+from concurrent.futures import ThreadPoolExecutor
 
-from . import conf, net, svc
+from . import conf, net, svc, timing
 from .retrieve import links, votes
 
 T = conf.T
+RERANK_IN_FLIGHT = 4                                   # batches sent together; the reranker scores them on its svc.RERANK_SLOTS slots
+_batches = ThreadPoolExecutor(RERANK_IN_FLIGHT)
 
 
 def rerank(q, docs, batch=48):
-    out = [0.0] * len(docs)
+    out, t = [0.0] * len(docs), time.time()
 
     def one(i):
         part = docs[i:i + batch]
@@ -20,7 +23,8 @@ def rerank(q, docs, batch=48):
                 try: r["results"].append({"index": j, "relevance_score": net.post(conf.RERANK, "/v1/rerank", {"query": q[:400], "documents": [d[:500]]})["results"][0]["relevance_score"]})
                 except RuntimeError: r["results"].append({"index": j, "relevance_score": -9.0})
         for x in r["results"]: out[i + x["index"]] = x["relevance_score"]
-    for i in range(0, len(docs), batch): one(i)
+    list(_batches.map(one, range(0, len(docs), batch)))
+    timing.add(rerank_calls=1, rerank_s=time.time() - t, rerank_docs=len(docs))
     return out
 
 
@@ -42,7 +46,6 @@ def model_for(plan):
 
 def pages(q, plan, pool, trace=None):
     """Scored candidates, best first."""
-    t0 = time.time()
     svc.start_rerank(model_for(plan))
     cap = 1.0 if svc.RR["gpu"] else 0.3                      # a CPU reranker gets a much smaller pool
     q2 = q if plan["lang"] == "en" or svc.RR["model"] == conf.RERANK_ML else plan.get("english") or q
@@ -79,7 +82,6 @@ def pages(q, plan, pool, trace=None):
         c["rr"] = v
         c["score"] = v + prior(c)
     keep.sort(key=lambda c: -c["score"])
-    if trace is not None: trace["judge_pages_s"] = round(time.time() - t0, 2)
     return keep
 
 
@@ -99,7 +101,6 @@ def choose_pages(cands, n):
 
 def passages(q, plan, chosen, limit=170, per_page=34, trace=None):
     """Scored passages of the chosen pages, best first, each with its page's candidate record."""
-    t0 = time.time()
     q2 = q if plan["lang"] == "en" or svc.RR["model"] == conf.RERANK_ML else plan.get("english") or q
     qtext = " ".join([q2, plan.get("attribute", ""), plan.get("passage", "")[:200]])
     if not svc.RR["gpu"]: limit, per_page = 40, 10
@@ -122,7 +123,7 @@ def passages(q, plan, chosen, limit=170, per_page=34, trace=None):
         p["rr"] = v
         p["score"] = v + 0.25 * max(-4.0, min(4.0, p["c"]["score"])) + (0.15 * math.log10(1 + max(0, p.get("as") or 0)) if p.get("g") else 0) + (0.25 if p.get("aa") else 0)
     ps.sort(key=lambda p: -p["score"])
-    if trace is not None: trace["judge_passages_s"] = round(time.time() - t0, 2); trace["passages_scored"] = len(ps)
+    if trace is not None: trace["passages_scored"] = len(ps)
     return ps
 
 

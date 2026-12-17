@@ -1,5 +1,6 @@
 """Start, stop and check the helper services (lookupd, reranker, query embedder) and the existing model server."""
-import os, signal, socket, subprocess, time
+import fcntl, os, signal, socket, subprocess, time
+from contextlib import contextmanager
 
 from . import conf, net
 
@@ -40,13 +41,17 @@ def free_vram():
         return 0
 
 
+RERANK_SLOTS, RERANK_BATCH = 8, 1024
+RERANK_WORK_MIB = 65          # allocated while reranking with those settings (English reranker: 247 MiB in all)
+SPARE_MIB = 90
+
+
 def gpu_need(model):
-    """free VRAM (MiB) the reranker needs before it may use the GPU: its weights, the 45 MiB it allocates while
-    reranking, and 90 MiB to spare. Measured on the RTX 3050 (Vulkan): 141 + 45 MiB for the English reranker,
-    68 + 43 for the multilingual one; with either loaded, the model server ran at its usual speed. A reranker that
-    cannot get this much spills the model server to system memory."""
+    """free VRAM (MiB) the reranker needs before it may use the GPU: its weights, what it allocates while reranking,
+    and some to spare. With it loaded the model server ran at its usual speed; a reranker that cannot get this much
+    spills the model server to system memory."""
     try:
-        return os.path.getsize(f"{conf.MODELS}/{model}") // 2**20 + 135
+        return os.path.getsize(f"{conf.MODELS}/{model}") // 2**20 + RERANK_WORK_MIB + SPARE_MIB
     except OSError:
         return 300
 
@@ -102,7 +107,9 @@ def start_rerank(model=None):
     if cur == model and net.healthy(conf.RERANK):
         RR.update(model=cur, gpu=gpu); return gpu
     stop("lookup-rerank")
-    extra = ["--reranking", "-c", "4096", "-b", "512", "-ub", "512", "-np", "2"]       # small buffers: leave the model server room
+    # 1024-token batches hold any document judge sends (at most 1,050 characters) in one pass; 8 slots score 8 at once.
+    # Measured next to the 48K model on the RTX 3050 (CUDA): 247 MiB in use, 593 ms per 100 documents.
+    extra = ["--reranking", "-c", str(RERANK_SLOTS * RERANK_BATCH), "-b", str(RERANK_BATCH), "-ub", str(RERANK_BATCH), "-np", str(RERANK_SLOTS)]
     for gpu in ((True, False) if free_vram() >= gpu_need(model) else (False,)):
         p = _llama("lookup-rerank", model, conf.RERANK, extra, gpu)
         if _wait(p, conf.RERANK):
@@ -134,6 +141,36 @@ def stop(name):
     for pid in _pids(name):
         try: os.kill(pid, signal.SIGKILL)
         except OSError: pass
+
+
+def _slot(action, name):
+    """Save or restore the conversation slot; the number of tokens moved, or 0 when the server cannot (no save
+    folder, not running)."""
+    try:
+        d = net.post(conf.LLM, f"/slots/{conf.CONVERSATION_SLOT}?action={action}", {"filename": name}, timeout=60)
+        return d.get("n_saved", d.get("n_restored", 0))
+    except (RuntimeError, OSError, ValueError):
+        return 0
+
+
+@contextmanager
+def conversation_parked():
+    """Parks the model server's conversation slot during a lookup and puts it back afterwards. Qwen3.5 is a hybrid
+    model: it resumes a prompt only from a saved state, so without this the next reply reads the whole conversation
+    again once the lookup's own prompts have passed through the slot. Lookups running together take turns: a second
+    one would otherwise save the first one's prompts instead of the conversation, and restore those over it."""
+    name = f"lookup-{os.getpid()}.bin"
+    os.makedirs(os.path.dirname(conf.PARK_LOCK), exist_ok=True)
+    with open(conf.PARK_LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)                     # released when the file closes, also on SIGTERM's exit
+        saved = net.healthy(conf.LLM) and _slot("save", name)
+        try:
+            yield
+        finally:
+            if saved:
+                _slot("restore", name)
+                try: os.remove(f"{conf.SLOT_DIR}/{name}")
+                except OSError: pass
 
 
 def ensure(llm=True, rerank=None):

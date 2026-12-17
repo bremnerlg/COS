@@ -25,6 +25,7 @@ const ROOT = process.env.CART_ROOT || DATA;                         // cartridge
 const VERIFIABLE = new Set([".c", ".s", ".asm", ".py", ".cir", ".sp", ".net"]);
 const MAX_GATES = 2;
 const STICKLESS = new Set(["lookup"]);                             // cartridges that do not carry over to follow-ups
+const THINKING_AFTER_TOOL = 512;                                      // thinking tokens for a turn that follows a tool result
 const FOLD_AT = 0.6;                                               // share of the context window
 const DOCTRINE = process.env.CART_DOCTRINE !== "0";   // V1 (AGENTS.md only) lost 14/22 vs 17/22: keep it on
 // Pi model id -> qwen-server profile (models.json lists the ids; every profile serves the alias qwen3.5-4b,
@@ -172,11 +173,13 @@ export default function (pi: ExtensionAPI) {
     if (Array.isArray(p.tools) && p.tools.length && typeof limit === "number" && typeof p.max_tokens === "number" && p.max_tokens < limit)
       out.max_tokens = limit;
     const prim = active.length ? byId(active[0]) : undefined;
-    if (prim) {
-      const budget = Math.max(...active.map((id) => byId(id)?.thinkingBudget ?? 0));
-      Object.assign(out, prim.sampling, budget > 0 ? { thinking_budget_tokens: budget } : {});
-    }
-    return out.max_tokens === p.max_tokens && !prim ? undefined : out;
+    const budget = Math.max(0, ...active.map((id) => byId(id)?.thinkingBudget ?? 0));
+    if (prim) Object.assign(out, prim.sampling, budget > 0 ? { thinking_budget_tokens: budget } : {});
+    // after a tool result the model mostly decides the next step; long thinking there was rare and mostly runaway
+    const msgs = Array.isArray(p.messages) ? (p.messages as { role?: string }[]) : [];
+    const afterTool = msgs.length > 0 && msgs[msgs.length - 1].role === "tool";
+    if (afterTool) out.thinking_budget_tokens = Math.max(THINKING_AFTER_TOOL, budget);
+    return out.max_tokens === p.max_tokens && !prim && !afterTool ? undefined : out;
   });
 
   pi.on("tool_result", async (event) => {

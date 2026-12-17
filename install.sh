@@ -37,6 +37,13 @@ gpu_memory_label() {
 
 # wizard: ask everything, write the answers file. Five screens: hardware, assistants, library, voice, options.
 wizard() {
+  local saved_backend
+  # a run that cannot see the graphics card (driver not loaded, a sandbox) must not quietly turn a GPU setup into a CPU one
+  saved_backend=$(kv_get "$ENCY_CONFIG" BACKEND)
+  if [ -n "$saved_backend" ] && [ "$saved_backend" != cpu ] && [ -z "$(gpu_list)" ] \
+    && ! ui_yesno "No graphics card is visible now, but $ENCY_CONFIG runs the model on it ($saved_backend). Switch to the CPU?" n; then
+    die "no graphics card found; $ENCY_CONFIG is unchanged. Check the graphics driver and run the installer again."
+  fi
   # the earlier answers (hand-set keys included) are kept, since the wizard starts from an empty file
   [ ! -s "$ENCY_CONFIG" ] || cp "$ENCY_CONFIG" "$ENCY_CONFIG.bak-$(date +%Y%m%d-%H%M%S)"
   : >"$ENCY_CONFIG"

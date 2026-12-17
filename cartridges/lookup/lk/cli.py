@@ -5,10 +5,11 @@
   lookup find [--scope ..] [--plan] [-n 10] QUERY      ranked pages, no generated text
   lookup open REF [FROM] [COUNT]                       read a page, e.g. lookup open wp:Lake_Baikal#0
   lookup why                                           evidence trail of the last answer
+  lookup stats                                         median time per result and per stage, from the traces log
   lookup status | start | stop                         helper services
 Sources: wp Wikipedia, so Stack Overflow, ee Electronics SE, de German SE, es Spanish SE, bk Books.
 """
-import json, subprocess, sys
+import json, signal, subprocess, sys
 
 
 def opt(a, name, default=None, flag=False):
@@ -21,6 +22,8 @@ def opt(a, name, default=None, flag=False):
 
 
 def main(a):
+    # a cancelled lookup (Pi sends SIGTERM) still runs its cleanup, which puts the parked conversation back
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
     if not a or a[0] in ("-h", "--help"): print(__doc__); return 0
     cmd, a = a[0], a[1:]
     from . import conf, svc
@@ -35,7 +38,9 @@ def main(a):
         pl = t.get("plan", {})
         print(f"Q: {r.get('question')}\nresult: {r.get('tier')}  {r.get('answer', '')[:200]}")
         print(f"plan: kind {pl.get('kind')}, sources {', '.join(pl.get('sources', []))}; titles {pl.get('titles')}; questions {pl.get('questions')}; attribute {pl.get('attribute')!r}")
-        print(f"time: plan {t.get('plan_s')} s, search {t.get('nominate_s')} s ({t.get('pool')} candidates), pages {t.get('judge_pages_s')} s, passages {t.get('judge_passages_s')} s, total {t.get('total_s')} s, model calls {t.get('llm', {}).get('calls')}")
+        sp = t.get("spent", {})
+        print(f"time: total {t.get('total_s')} s; " + ", ".join(f"{n} {v['s']} s" for n, v in t.get("stages", {}).items())
+              + f"; {sp.get('llm_calls')} model calls {sp.get('llm_s')} s, reranker {sp.get('rerank_s')} s ({t.get('pool')} candidates)")
         print("best pages:")
         for c in t.get("top_pages", [])[:8]: print(f"  {c['score']:6.2f}  {c['src']}:{c['t'][:70]}  (found by {', '.join(c['ch'][:5])})")
         if t.get("jury"):
@@ -44,6 +49,11 @@ def main(a):
         if t.get("compose_suff") is not None: print(f"combined sources sufficient: {t['compose_suff']}")
         if t.get("recover"): print(f"second search: {t['recover'].get('plan', {}).get('titles')}")
         return 0
+    if cmd == "stats":
+        from . import timing
+        try: lines = open(f"{conf.STATE}/traces/log.jsonl", encoding="utf8").read().splitlines()
+        except OSError: print("no lookups logged yet"); return 1
+        print(timing.summary(lines)); return 0
     scope = opt(a, "--scope")
     scope = [s for s in scope.split(",") if s in conf.SOURCES] if scope and scope != "all" else None
     if scope == []: raise ValueError("--scope names no known source (use " + ", ".join(conf.SOURCES) + ", or all)")
@@ -51,7 +61,7 @@ def main(a):
     from . import engine, net
     if cmd == "ask":
         prog = (lambda s: print(f"... {s}", file=sys.stderr, flush=True)) if opt(a, "--progress", flag=True) or sys.stderr.isatty() else None
-        r = engine.ask(" ".join(a), scope, progress=prog)
+        with svc.conversation_parked(): r = engine.ask(" ".join(a), scope, progress=prog)
         engine.save_trace(r)
         if as_json: print(json.dumps({k: r.get(k) for k in ("question", "tier", "answer", "why", "pages", "text")}, ensure_ascii=False))
         else: print(r["text"]); print(f"({r['trace']['total_s']:.0f} s)")
@@ -59,7 +69,7 @@ def main(a):
     if cmd == "research":
         from . import hops
         prog = (lambda s: print(f"... {s}", file=sys.stderr, flush=True)) if opt(a, "--progress", flag=True) or sys.stderr.isatty() else None
-        r = hops.research(" ".join(a), scope, progress=prog)
+        with svc.conversation_parked(): r = hops.research(" ".join(a), scope, progress=prog)
         engine.save_trace(r)
         if as_json: print(json.dumps({k: r.get(k) for k in ("question", "tier", "answer", "why", "text")}, ensure_ascii=False))
         else: print(r["text"]); print(f"({r['trace']['total_s']:.0f} s)")

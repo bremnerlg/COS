@@ -1,9 +1,7 @@
 """Calls to the 4B model: grammar-constrained JSON, and yes/no judgements read from token probabilities."""
 import json, math, subprocess, time, urllib.request
 
-from . import conf, net
-
-STAT = {"calls": 0, "secs": 0.0}
+from . import conf, net, timing
 
 
 def _stuck():
@@ -25,12 +23,13 @@ def _chat(messages, **kw):
         t = time.time()
         try:
             d = net.post(conf.LLM, "/v1/chat/completions", body, timeout=limit)
-            STAT["calls"] += 1; STAT["secs"] += time.time() - t
+            use = d.get("usage") or {}
+            timing.add(llm_calls=1, llm_s=time.time() - t, prompt_tokens=use.get("prompt_tokens", 0), gen_tokens=use.get("completion_tokens", 0))
             return d
         except (TimeoutError, OSError) as e:
             if attempt or not _stuck(): raise RuntimeError(f"model server did not answer within {limit} s") from e
             subprocess.run([f"{conf.HOME}/.local/bin/qwen-server", "restart"], capture_output=True, timeout=400)
-            STAT["restarts"] = STAT.get("restarts", 0) + 1
+            timing.add(restarts=1)
 
 
 def obj(props, **extra):

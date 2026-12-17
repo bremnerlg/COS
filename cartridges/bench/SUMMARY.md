@@ -31,3 +31,22 @@ start. After loading, the server allocates ~230 MiB more while working (about 14
 # Persona rules (eval_persona.py, uabl, 18 questions and 2 conversations)
 Last line "Sir." as the user's rules ask: 7/26 with the rules inside AGENTS.md; 24/26 with them placed last in the
 system prompt, reworded, and a Reminder: line on every message.
+
+# Workload: conversation, lookups, next turn (bench_workload.py, uabl 48K q4_0, reranker on the GPU)
+A 30K-token conversation turn, 4 lookups (2 from wiki30, 2 traps), then the next conversation turn. Re-read = share of
+turn 2's prompt processed again; VRAM = least free during the run.
+
+| layout | turn 1 | 4 lookups | turn 2 | re-read | tok/s | VRAM free | notes |
+|---|---|---|---|---|---|---|---|
+| Vulkan, 1 slot | 34.0 s | 98.5 s | 32.0 s | 100% | 34.8 | 177 MiB | lookups push the conversation out of the slot |
+| Vulkan, 1 slot, conversation parked | 32.9 s | 101.0 s | 7.8 s | 1% | 35.1 | 177 MiB | saved before each lookup, restored after (0.13 s each way at 12K tokens) |
+| CUDA 13, 1 slot, parked | 26.5 s | 79.9 s | 7.2 s | 0% | 36.8 | 152 MiB | chosen backend |
+| CUDA 13 at 40K, parked | 26.0 s | 80.4 s | 7.3 s | 0% | 36.3 | 260 MiB | no faster than 48K |
+| CUDA 13, parked, reranker 8 slots x 1024 | 26.5 s | 78.5 s | 7.3 s | 0% | 36.2 | 138 MiB | current setup |
+
+Extra slots do not help this hybrid model: with `--kv-unified` a request in slot 1 erased slot 0's saved states (the
+conversation was read again in full), and without it each slot gets only its share of the context. Parking the
+conversation (`/slots/0?action=save|restore`, folder `--slot-save-path`) gets the same result with one slot and no VRAM.
+Disabling n-gram drafts on lookup calls made no measurable difference. Reranker, next to the 48K model on CUDA: 2 slots
+x 512 tokens 696 ms per 100 documents (229 MiB); 8 x 1024 593 ms (247 MiB); 8 x 2048 586 ms (285 MiB); 16 x 4096 ran
+out of memory.

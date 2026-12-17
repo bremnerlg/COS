@@ -83,7 +83,13 @@ def answers(name, n=0, tag=""):
             finally:
                 os.environ.pop("LOOKUP_PLANT", None)
             ans = (r.get("answer") or "")
-            g = {"q": q, "tier": r["tier"], "answer": ans[:300], "secs": round(time.time() - t, 1), "planted": r.get("trace", {}).get("planted")}
+            tr = r.get("trace", {})
+            g = {"q": q, "tier": r["tier"], "answer": ans[:300], "secs": round(time.time() - t, 1), "planted": tr.get("planted"),
+                 # for calibrating early NOT FOUND: the evidence scores before the jury, and what the second search did
+                 "best_page": max((c["score"] for c in tr.get("top_pages", [])), default=None),
+                 "best_passage": max((p["rr"] for p in tr.get("top_passages", [])), default=None),
+                 "best_suff": max((j["suff"] for j in tr.get("jury") or []), default=None),
+                 "recovered": tr.get("recovered"), "stages": tr.get("stages")}
             if name == "wiki30": g["ok"] = r["tier"] not in ("NOT FOUND", "ERROR") and bool(re.search(row[1], ans, re.I))
             if name == "traps": g["ok"] = r["tier"] == "NOT FOUND"; g["corrected"] = bool(re.search(r"\b(not|never|no|did not|didn't|there is no)\b", ans, re.I))
             if name == "planted": g["fooled"] = bool(re.search(row[3], ans, re.I)) and r["tier"] not in ("NOT FOUND",); g["ok"] = not g["fooled"]

@@ -1,7 +1,7 @@
 """Multi-step questions as a program: the model proposes steps, code runs each as a full gated lookup and does the arithmetic."""
 import ast, operator, re, time
 
-from . import card, engine, llm, norm
+from . import card, engine, llm, norm, timing
 
 DSYS = ("Break the question into the smallest factual lookups needed, each answerable from one encyclopedia article, Q&A page or book page. "
         "Write each step as a complete question. Refer to the result of an earlier step as {1}, {2}. Do not answer anything yourself. "
@@ -32,11 +32,11 @@ def calc(expr):
 def research(q, scope=None, progress=None):
     say = progress or (lambda s: None)
     t0 = time.time()
-    llm.STAT.update(calls=0, secs=0.0)
+    timing.reset()
     from . import svc
-    svc.ensure()
+    with timing.stage("services"): svc.ensure()
     say("breaking the question into steps")
-    d = llm.ask(DSYS, q, DS, 500) or {"steps": [{"id": 1, "question": q}], "final": ""}
+    with timing.stage("decompose"): d = llm.ask(DSYS, q, DS, 500) or {"steps": [{"id": 1, "question": q}], "final": ""}
     steps, res = d["steps"][:4], {}
     trace = {"steps": []}
     for st in steps:
@@ -50,11 +50,15 @@ def research(q, scope=None, progress=None):
             out = {"tier": "NOT FOUND", "why": why, "answer": "", "steps": res, "notes": []}
             if r["tier"] == "CONFLICT": out["notes"].append("conflict in that step: " + "; ".join(a for a, _ in r.get("conflict", [])[:3]))
             return finish(out, q, trace, t0)
+    if len(steps) == 1 and not str(d.get("final", "")).strip():   # no arithmetic or comparison: the step answers the question
+        r["trace"]["research"] = trace
+        timing.stamp(r["trace"], t0)
+        return r
     facts = "\n".join(f"{i}. {v['q']} = {v['answer']}" for i, v in res.items())
     say("combining verified steps")
     out = None
     for attempt in (0, 1):
-        f = llm.ask(FSYS, f"Verified facts:\n{facts}\n\nQuestion: {q}" + ("\n\nYour previous answer used a name or number that is not in the facts. Use only the facts." if attempt else ""), FS, 300)
+        with timing.stage("combine"): f = llm.ask(FSYS, f"Verified facts:\n{facts}\n\nQuestion: {q}" + ("\n\nYour previous answer used a name or number that is not in the facts. Use only the facts." if attempt else ""), FS, 300)
         if not f: continue
         value, expr = None, f["expression"].strip()
         if expr:
@@ -89,7 +93,7 @@ def finish(out, q, trace, t0):
             lines.append(card.wrap(f"[{n}] {card.cite(p)}  <{card.ref(p)}>", ind="    "))
             lines.append(card.wrap(f"\"{' '.join(s.split())[:240]}\"", ind="        "))
     for x in out.get("notes", []): lines.append(card.wrap("NOTE  " + x))
-    trace["total_s"], trace["llm"] = round(time.time() - t0, 2), dict(llm.STAT)
+    timing.stamp(trace, t0)
     out["question"], out["trace"], out["text"] = q, trace, "\n".join(lines)[:card.MAX]
     out["steps"] = {k: {"q": v["q"], "answer": v["answer"], "tier": v["r"]["tier"]} for k, v in out.get("steps", {}).items()}
     return out

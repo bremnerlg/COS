@@ -19,6 +19,8 @@ PROFILES="$HOME/.local/share/llm-models/profiles"
 PORT="${QWEN_PORT:-9931}"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/qwen-server"
 PIDFILE="$STATE/pid"; LOG="$STATE/server.log"; PROFFILE="$STATE/profile"
+# where a slot's state is parked while another job (a lookup) uses the model; in RAM, and private to this user
+SLOTS="${XDG_RUNTIME_DIR:-/tmp}/qwen-server-slots"
 DEFAULT_PROFILE=core
 [[ -f "$PROFILES/core.conf" ]] || DEFAULT_PROFILE=$(ls "$PROFILES" 2>/dev/null | sed -n 's/\.conf$//p' | head -1 || true)
 mkdir -p "$STATE"
@@ -72,7 +74,11 @@ start() {
   if [[ -n "$free" && "$free" -lt "$need_vram" ]]; then
     echo "warning: only ${free} MiB VRAM free; profile '$prof' needs ~${need_vram} MiB. Programs using the GPU:"; gpu_apps
   fi
-  LD_LIBRARY_PATH="$LLAMA_DIR" nohup "$LLAMA_DIR/llama-server" "${args[@]}" --host 127.0.0.1 --port "$PORT" >"$LOG" 2>&1 9>&- &
+  local park=()
+  # parking needs a folder only this user can reach: another user's (or a link) in a shared /tmp is not used
+  mkdir -p -m 700 "$SLOTS" 2>/dev/null || true
+  if [[ -d "$SLOTS" && ! -L "$SLOTS" && -O "$SLOTS" ]]; then chmod 700 "$SLOTS"; park=(--slot-save-path "$SLOTS"); fi
+  LD_LIBRARY_PATH="$LLAMA_DIR" nohup "$LLAMA_DIR/llama-server" "${args[@]}" "${park[@]}" --host 127.0.0.1 --port "$PORT" >"$LOG" 2>&1 9>&- &
   echo $! >"$PIDFILE"; echo "$prof" >"$PROFFILE"
   for _ in $(seq 240); do
     if healthy; then echo "ready: $prof on http://127.0.0.1:$PORT (pid $(cat "$PIDFILE"))"; return; fi

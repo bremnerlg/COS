@@ -37,6 +37,9 @@ MODELS = setting("LOOKUP_MODELS", f"{HOME}/.local/share/llm-models/lookup")
 STATE = f"{HOME}/.local/state/lookup"
 RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 SOCK = f"{RUN}/lookupd.sock"
+SLOT_DIR = f"{RUN}/qwen-server-slots"            # where qwen-server parks a slot's state (its --slot-save-path)
+CONVERSATION_SLOT = 0                            # the model server's only slot, which holds the Pi conversation
+PARK_LOCK = f"{STATE}/park.lock"                # one lookup at a time parks the conversation (not in a shared /tmp)
 LLAMA = llama_dir()
 LLAMA_DEVICE = setting("LLAMA_DEVICE")                # e.g. CUDA0 or Vulkan1: the GPU the installer chose
 LLM, RERANK, EMBED = 9931, 9932, 9933            # model server (existing), reranker, query embedder
@@ -46,6 +49,9 @@ EMBED_MODEL = "bekko-embedding-v1-a25m-Q8_0.gguf"
 # Tuned values; an optional thresholds.json next to lk/ overrides them
 T = {
     "suff": 0.50, "supp": 0.50,                  # gate thresholds (probability of Yes)
+    # a second search runs only if some source came this close to sufficient in the first: in the evals it never
+    # rescued a question whose best source scored below 0.11, and once answered a trap from a novel
+    "recover_suff": 0.25,
     "pool_se": 90, "pool_wp": 80, "pool_bk": 60, # candidates per source family sent to the snippet reranker
     "pages": 8, "passages": 8,
     "vote_w": 0.35, "link_w": 0.25,              # popularity added to the reranker logit (per decade)

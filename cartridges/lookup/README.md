@@ -21,7 +21,23 @@ The model also has two tools, `lookup` and `lookup_open`, and the `lookup` cartr
 questions to them. If a reply after a lookup contains numbers that are in no lookup result, Pi asks the model once to
 fix or remove them.
 
-From the shell: `lookup ask|research|find|open|why|status|start|stop` (see `lookup --help`).
+From the shell: `lookup ask|research|find|open|why|stats|status|start|stop` (see `lookup --help`).
+
+## Speed
+
+A lookup shares the model server with the Pi conversation. Qwen3.5 is a hybrid model: it can resume a prompt only
+from a saved state, so a lookup's own prompts would otherwise force the next reply to read the whole conversation
+again (about 30 s at 30K tokens). `lookup ask` and `lookup research` therefore park the conversation: they save the
+server's slot to `$XDG_RUNTIME_DIR/qwen-server-slots/` (in RAM) before they start and restore it when they finish or
+are cancelled, which takes about 0.1 s per 10K tokens. `qwen-server` starts the server with that folder.
+
+When no source answers, a second search with new terms runs only if some source came close in the first round
+(sufficiency at least `recover_suff`, 0.25). In the evals the second search never rescued a question below that, and
+once took an answer from a novel; skipping it halves the time of a NOT FOUND (traps: 24 s to 9-13 s).
+
+Every trace records the time of each stage (services, plan, search, passages, jury, recovery; for `research` also
+decompose and combine), the model's calls and tokens, and the reranker's time. `lookup stats` prints the medians by
+result and by stage from `~/.local/state/lookup/traces/log.jsonl`; `lookup why --short` shows them for the last answer.
 
 ## Reading an answer card
 

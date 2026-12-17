@@ -14,6 +14,11 @@ t_wizard_auto_writes_answers() { ENCY_YES=1; ENCY_CONFIG="$TMP/a.env"; laptop
   grep -q '^BOOKS_DIR=$' "$ENCY_CONFIG" || { echo "missing BOOKS_DIR"; return 1; }
   eq "$(kv_get "$ENCY_CONFIG" SLOT_core)" qwen35-4b; eq "$(kv_get "$ENCY_CONFIG" KIWIX)" "wpn ee"; eq "$(kv_get "$ENCY_CONFIG" LOOKUP_BUILD)" no
   ENCY_CONFIG="$TMP/b.env"; ENCY_DATA_DEFAULT='~/data//'; wizard 2>/dev/null; eq "$(kv_get "$ENCY_CONFIG" DATA_DIR)" "$HOME/data"; }
+t_wizard_keeps_gpu_answers_when_no_gpu_is_visible() { ENCY_YES=1; ENCY_CONFIG="$TMP/g.env"; laptop; rm -rf "$ENCY_ROOT/sys"
+  printf 'BACKEND=vulkan\nVRAM_MIB=4096\n' >"$ENCY_CONFIG"
+  fails wizard; eq "$(kv_get "$ENCY_CONFIG" BACKEND)" vulkan; eq "$(ls "$TMP" | grep -c '^g.env.bak')" 0
+  # a CPU setup, or a new one, goes ahead on the CPU
+  printf 'BACKEND=cpu\n' >"$ENCY_CONFIG"; wizard 2>/dev/null; eq "$(kv_get "$ENCY_CONFIG" BACKEND)" cpu; }
 t_main_options_and_dry_run_install() { out=$(main --help); has "$out" "--seed"; has "$out" "existing Kiwix"; fails main --bogus
   laptop; fails main --config; fails main --seed; has "$(main check 2>&1)" "1. NVIDIA Test GPU: 4.0 GB VRAM, CUDA 13"
   ENCY_CONFIG="$TMP/none.env"; fails main --config "$TMP/none.env"

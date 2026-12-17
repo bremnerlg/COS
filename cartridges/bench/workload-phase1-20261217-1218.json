@@ -1,0 +1,193 @@
+[
+ {
+  "layout": "cuda13:49152:1",
+  "turn1_s": 26.48,
+  "lookups": [
+   {
+    "q": "which metal is liquid at room temperature",
+    "tier": "CONFIRMED",
+    "s": 22.7,
+    "spent": {
+     "llm_calls": 27,
+     "llm_s": 17.84,
+     "prompt_tokens": 10593,
+     "gen_tokens": 461,
+     "rerank_calls": 2,
+     "rerank_s": 2.62,
+     "rerank_docs": 277,
+     "restarts": 0
+    },
+    "stages": {
+     "services": {
+      "s": 1.29,
+      "llm_s": 0.0,
+      "rerank_s": 0.0
+     },
+     "plan": {
+      "s": 4.48,
+      "llm_s": 4.48,
+      "rerank_s": 0.0
+     },
+     "search": {
+      "s": 1.98,
+      "llm_s": 0.0,
+      "rerank_s": 1.52
+     },
+     "passages": {
+      "s": 1.12,
+      "llm_s": 0.0,
+      "rerank_s": 1.1
+     },
+     "jury": {
+      "s": 13.37,
+      "llm_s": 13.36,
+      "rerank_s": 0.0
+     }
+    }
+   },
+   {
+    "q": "who discovered that stomach ulcers are caused by bacteria",
+    "tier": "CONFIRMED",
+    "s": 19.4,
+    "spent": {
+     "llm_calls": 21,
+     "llm_s": 15.12,
+     "prompt_tokens": 7063,
+     "gen_tokens": 447,
+     "rerank_calls": 2,
+     "rerank_s": 2.63,
+     "rerank_docs": 308,
+     "restarts": 0
+    },
+    "stages": {
+     "services": {
+      "s": 0.04,
+      "llm_s": 0.0,
+      "rerank_s": 0.0
+     },
+     "plan": {
+      "s": 5.18,
+      "llm_s": 5.18,
+      "rerank_s": 0.0
+     },
+     "search": {
+      "s": 2.57,
+      "llm_s": 0.0,
+      "rerank_s": 1.37
+     },
+     "passages": {
+      "s": 1.27,
+      "llm_s": 0.0,
+      "rerank_s": 1.25
+     },
+     "jury": {
+      "s": 9.94,
+      "llm_s": 9.94,
+      "rerank_s": 0.0
+     }
+    }
+   },
+   {
+    "q": "In which year did Marie Curie win the Nobel Prize in Literature?",
+    "tier": "NOT FOUND",
+    "s": 18.7,
+    "spent": {
+     "llm_calls": 13,
+     "llm_s": 12.87,
+     "prompt_tokens": 5251,
+     "gen_tokens": 408,
+     "rerank_calls": 4,
+     "rerank_s": 4.3,
+     "rerank_docs": 542,
+     "restarts": 0
+    },
+    "stages": {
+     "services": {
+      "s": 0.03,
+      "llm_s": 0.0,
+      "rerank_s": 0.0
+     },
+     "plan": {
+      "s": 4.88,
+      "llm_s": 4.88,
+      "rerank_s": 0.0
+     },
+     "search": {
+      "s": 2.07,
+      "llm_s": 0.0,
+      "rerank_s": 1.43
+     },
+     "passages": {
+      "s": 0.81,
+      "llm_s": 0.0,
+      "rerank_s": 0.8
+     },
+     "jury": {
+      "s": 1.72,
+      "llm_s": 1.72,
+      "rerank_s": 0.0
+     },
+     "recovery": {
+      "s": 8.74,
+      "llm_s": 6.26,
+      "rerank_s": 2.06
+     }
+    }
+   },
+   {
+    "q": "Of which country was Albert Einstein the prime minister?",
+    "tier": "NOT FOUND",
+    "s": 17.7,
+    "spent": {
+     "llm_calls": 13,
+     "llm_s": 11.4,
+     "prompt_tokens": 5929,
+     "gen_tokens": 328,
+     "rerank_calls": 4,
+     "rerank_s": 4.24,
+     "rerank_docs": 543,
+     "restarts": 0
+    },
+    "stages": {
+     "services": {
+      "s": 0.03,
+      "llm_s": 0.0,
+      "rerank_s": 0.0
+     },
+     "plan": {
+      "s": 4.01,
+      "llm_s": 4.01,
+      "rerank_s": 0.0
+     },
+     "search": {
+      "s": 2.28,
+      "llm_s": 0.0,
+      "rerank_s": 1.26
+     },
+     "passages": {
+      "s": 0.93,
+      "llm_s": 0.0,
+      "rerank_s": 0.91
+     },
+     "jury": {
+      "s": 1.77,
+      "llm_s": 1.77,
+      "rerank_s": 0.0
+     },
+     "recovery": {
+      "s": 8.27,
+      "llm_s": 5.62,
+      "rerank_s": 2.07
+     }
+    }
+   }
+  ],
+  "lookup_s": 78.5,
+  "reranker_gpu": true,
+  "turn2_s": 7.34,
+  "turn2_reread": 0.004,
+  "tg_tok_s": 36.2,
+  "rss_mib": 4449,
+  "vram_min_free": 138
+ }
+]

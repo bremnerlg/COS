@@ -73,6 +73,17 @@ test("a maths answer settles without a vote, even if its cartridge still carries
   assert.equal(await emit("agent_before_settle", { outcome: "completed", entries: [] }), undefined);
 });
 
+test("a turn after a tool result thinks for at most 512 tokens unless a cartridge allows more; other turns are unchanged", async () => {
+  await emit("before_agent_start", { messageType: "user", prompt: "Any tips for a manicure?" });
+  const afterTool = [{ role: "user", content: "hi" }, { role: "assistant", content: "" }, { role: "tool", content: "out" }];
+  assert.equal((await emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 9000, tools, messages: afterTool } })).thinking_budget_tokens, 512);
+  const plain = await emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 9000, tools } });
+  const userTurn = await emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 9000, tools, messages: afterTool.slice(0, 1) } });
+  assert.equal(userTurn?.thinking_budget_tokens, plain?.thinking_budget_tokens);
+  await emit("before_agent_start", { messageType: "user", prompt: "Who was Ada Lovelace?" });     // the lookup cartridge: 768
+  assert.equal((await emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 9000, tools, messages: afterTool } })).thinking_budget_tokens, 768);
+});
+
 const toolMsgs = (n: number, chars: number) =>
   Array.from({ length: n }, (_, i) => ({ role: "toolResult", toolName: "read", content: [{ type: "text", text: `${i} ` + "x".repeat(chars) }] }));
 
