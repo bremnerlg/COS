@@ -3,7 +3,7 @@
 # Prints one line per check (PASS / FAIL / SKIP) and exits non-zero if any check fails.
 set -uo pipefail
 B=$(dirname "$(readlink -f "$0")"); S=$B/../selftest; cd "$S" || exit 2
-export PATH="$B:$HOME/.local/bin:$PATH"
+export PATH="$B:$HOME/.local/lib/cos/bin:${COS_BIN_DIR:-$HOME/.local/bin}:$PATH"
 pass=0; fail=0; skip=0
 chk() {  # chk "name" expected_exit_class(ok|bad) "grep pattern or -" cmd...
   local name=$1 want=$2 pat=$3; shift 3

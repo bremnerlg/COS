@@ -28,7 +28,7 @@ def _chat(messages, **kw):
             return d
         except (TimeoutError, OSError) as e:
             if attempt or not _stuck(): raise RuntimeError(f"model server did not answer within {limit} s") from e
-            subprocess.run([f"{conf.HOME}/.local/bin/qwen-server", "restart"], capture_output=True, timeout=400)
+            subprocess.run([conf.QWEN_SERVER, "restart"], capture_output=True, timeout=400)
             timing.add(restarts=1)
 
 

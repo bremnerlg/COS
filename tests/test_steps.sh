@@ -7,8 +7,13 @@ t_step_packages_installs_only_missing_packages() { setup_cfg; fake_root debian; 
   has "$(cat "$TMP/sudo")" "apt-get update"; has "$(cat "$TMP/sudo")" "apt-get install -y cmake"
   case "$(cat "$TMP/sudo")" in *build-essential*) echo "installed packages reinstalled"; return 1 ;; esac
   fake_root nixos; has "$(step_packages 2>&1)" "unknown distro"; }
-t_copy_tree_and_step_files_keep_runtime_data() { setup_cfg; mkdir -p "$HOME/.local/share/cos/agent/sessions"; echo secret >"$HOME/.local/share/cos/agent/auth.json"
-  step_files 2>/dev/null; [ -f "$HOME/.local/share/cos/agent/extensions/loop-guard.ts" ]; [ -x "$HOME/.local/bin/qwen-server" ]; [ -d "$HOME/.local/share/cartridges/lookup" ]
+t_copy_tree_and_step_files_keep_runtime_data() { setup_cfg; mkdir -p "$HOME/.local/share/cos/agent/sessions" "$HOME/.local/bin"; echo secret >"$HOME/.local/share/cos/agent/auth.json"
+  printf '#!/usr/bin/env bash\n# Local model server: llama-server on :9931\n' >"$HOME/.local/bin/qwen-server"; chmod +x "$HOME/.local/bin/qwen-server"
+  printf '#!/bin/sh\necho mine\n' >"$HOME/.local/bin/ccheck"; chmod +x "$HOME/.local/bin/ccheck"
+  step_files 2>/dev/null; [ -f "$HOME/.local/share/cos/agent/extensions/loop-guard.ts" ]; [ -L "$HOME/.local/bin/cos" ]; [ -L "$HOME/.local/bin/books-index" ]
+  [ -x "$HOME/.local/lib/cos/bin/qwen-server" ]; [ -f "$HOME/.local/lib/cos/manifests/versions.env" ]
+  [ ! -e "$HOME/.local/bin/qwen-server" ]; has "$(cat "$HOME/.local/bin/ccheck")" "echo mine"
+  [ ! -e "$HOME/.local/bin/cos-voice" ]; [ -d "$HOME/.local/share/cartridges/lookup" ]
   eq "$(cat "$HOME/.local/share/cos/agent/auth.json")" secret; copy_tree "$TMP/data2" "$TMP/x" 2>/dev/null || true
   # a destination symlink is replaced, never written through (e.g. a linked ~/.agents/AGENTS.md)
   mkdir -p "$TMP/src2" "$TMP/dest2"; echo new >"$TMP/src2/AGENTS.md"; echo global >"$TMP/outside"
@@ -25,19 +30,21 @@ t_step_node_pi() { setup_cfg; ENCY_DRY_RUN=1; arch() { echo x86_64; }; out=$(ste
   eq "$(node_dir)" "$HOME/.local/opt/node-v$NODE_VERSION-linux-x64"; has "$(step_stamp node_pi)" "$NODE_VERSION:$(tree_sum "$ENCY_REPO/manifests/pi"):$(cos_dir)/pi"
   arch() { echo aarch64; }; has "$(step_node_pi 2>&1)" linux-arm64; arch() { echo riscv64; }; fails step_node_pi; }
 
-t_cos_runs_its_own_pi_on_its_own_folder() { setup_cfg; local h="$TMP/h" out; mkdir -p "$h/.local/share/cos/pi/bin" "$h/.config/cos"
+t_cos_runs_its_own_pi_on_its_own_folder() { setup_cfg; local h="$TMP/h" app="$TMP/h/.local/lib/cos" out; mkdir -p "$h/.local/share/cos/pi/bin" "$h/.config/cos" "$app/bin"
   printf '#!/usr/bin/env bash\necho "dir=$PI_CODING_AGENT_DIR args=$* path=${PATH%%%%:*}"\n' >"$h/.local/share/cos/pi/bin/pi"; chmod +x "$h/.local/share/cos/pi/bin/pi"
-  stub qwen-server 'echo started >>"$TMP/qs"'; stub pi 'echo "the user'"'"'s own pi"'
+  printf '#!/usr/bin/env bash\necho started >>"%s"\n' "$TMP/qs" >"$app/bin/qwen-server"; chmod +x "$app/bin/qwen-server"
+  stub pi 'echo "the user'"'"'s own pi"'
   # a PI_CODING_AGENT_DIR the user set for their own Pi is not the one COS runs on
-  out=$(HOME="$h" PI_CODING_AGENT_DIR=/mine PATH="$TMP/bin:$PATH" "$ENCY_REPO/bin/cos" --model local/x)
-  eq "$out" "dir=$h/.local/share/cos/agent args=--model local/x path=$h/.local/share/cartridges/bin"; eq "$(cat "$TMP/qs")" started
+  out=$(HOME="$h" COS_APP_DIR="$app" PI_CODING_AGENT_DIR=/mine PATH="$TMP/bin:$PATH" "$ENCY_REPO/bin/cos" --model local/x)
+  eq "$out" "dir=$h/.local/share/cos/agent args=--model local/x path=$app/bin"; eq "$(cat "$TMP/qs")" started
   # the env file written by install.sh names the places
-  printf 'COS_PI="%s"\nCOS_AGENT_DIR="%s"\n' "$h/.local/share/cos/pi/bin/pi" "$TMP/agent" >"$h/.config/cos/env"
+  printf 'COS_PI="%s"\nCOS_AGENT_DIR="%s"\nCOS_APP_DIR="%s"\n' "$h/.local/share/cos/pi/bin/pi" "$TMP/agent" "$app" >"$h/.config/cos/env"
   has "$(HOME="$h" PATH="$TMP/bin:$PATH" "$ENCY_REPO/bin/cos")" "dir=$TMP/agent"
-  rm "$h/.local/share/cos/pi/bin/pi"; out=$(HOME="$h" PATH="$TMP/bin:$PATH" "$ENCY_REPO/bin/cos" 2>&1) && return 1; has "$out" "run install.sh"
-  # write_env records them
+  rm "$h/.local/share/cos/pi/bin/pi"; out=$(HOME="$h" COS_APP_DIR="$app" PATH="$TMP/bin:$PATH" "$ENCY_REPO/bin/cos" 2>&1) && return 1; has "$out" "run install.sh"
+  # write_env records them, including where the app and public commands live
   write_env; has "$(cat "$ENCY_ENV")" "COS_AGENT_DIR=\"$(cos_agent_dir)\""; has "$(cat "$ENCY_ENV")" "COS_PI=\"$(cos_dir)/pi/bin/pi\""
-  has "$(cat "$ENCY_ENV")" "COS_NODE=\"$(node_dir)/bin\""; }
+  has "$(cat "$ENCY_ENV")" "COS_NODE=\"$(node_dir)/bin\""; has "$(cat "$ENCY_ENV")" "COS_APP_DIR=\"$(cos_app_dir)\""
+  has "$(cat "$ENCY_ENV")" "COS_BIN_DIR=\"$(cos_bin_dir)\""; }
 
 # an install that had put COS into ~/.pi/agent: COS's extensions, the cos block, the local models, the user's own things
 old_pi_agent() { local a="$HOME/.pi/agent"; mkdir -p "$a/extensions/persona" "$a/sessions" "$a/skills"
@@ -205,14 +212,40 @@ t_step_books_indexes_the_data_folder() { setup_cfg; local b="$HOME/.local/bin"; 
   ENCY_DRY_RUN=1; has "$(step_books 2>&1)" "books-index"; ENCY_DRY_RUN=0
   kv_set "$ENCY_CONFIG" DATA_DIR "$TMP/nothing"; has "$(step_books 2>&1)" "no books folder"; }
 
-t_path_setup_puts_local_bin_on_the_path_once() { setup_cfg; local out
+t_path_setup_puts_local_bin_on_the_path_once() { setup_cfg; local out h="$TMP/unattended"
   # already on PATH: nothing to do
   out=$(PATH="$HOME/.local/bin:/usr/bin:/bin" SHELL=/bin/bash path_setup 2>&1); eq "$out" ""; [ ! -e "$HOME/.bashrc" ]
-  # with --yes the line goes into the shell's startup file, once
+  # with --yes: bash gets an interactive and a login startup file, once, in a marked block
   ENCY_YES=1; PATH=/usr/bin:/bin SHELL=/bin/bash path_setup 2>/dev/null; PATH=/usr/bin:/bin SHELL=/bin/bash path_setup 2>/dev/null
   eq "$(grep -cF 'export PATH="$HOME/.local/bin:$PATH"' "$HOME/.bashrc")" 1
+  grep -qF '# >>> COS initialize >>>' "$HOME/.bashrc"; grep -qF 'export PATH="$HOME/.local/bin:$PATH"' "$HOME/.profile"
+  eq "$(grep -cF '# >>> COS initialize >>>' "$HOME/.bashrc")" 1
   PATH=/usr/bin:/bin SHELL=/usr/bin/zsh path_setup 2>/dev/null; grep -qF '.local/bin' "$HOME/.zshrc"
+  # fish gets a conf.d snippet, added once
   has "$(PATH=/usr/bin:/bin SHELL=/usr/bin/fish path_setup 2>&1)" "fish_add_path ~/.local/bin"
+  grep -qF 'fish_add_path -g "'"$HOME/.local/bin"'"' "$HOME/.config/fish/conf.d/cos.fish"
+  PATH=/usr/bin:/bin SHELL=/usr/bin/fish path_setup >/dev/null 2>&1
+  eq "$(grep -cF 'fish_add_path' "$HOME/.config/fish/conf.d/cos.fish")" 1
   # unattended (--config, no terminal) or a dry run: only how to do it, no file is changed
-  ENCY_YES=0; out=$(PATH=/usr/bin:/bin SHELL=/bin/sh path_setup 2>&1 </dev/null); has "$out" "~/.local/bin/cos"; [ ! -e "$HOME/.profile" ]
-  ENCY_YES=1 ENCY_DRY_RUN=1; out=$(PATH=/usr/bin:/bin SHELL=/bin/sh path_setup 2>&1); [ ! -e "$HOME/.profile" ]; ENCY_YES=0 ENCY_DRY_RUN=0; }
+  mkdir -p "$h"
+  ENCY_HOME="$h" HOME="$h" ENCY_YES=0 PATH=/usr/bin:/bin SHELL=/bin/sh path_setup >"$TMP/u.out" 2>&1 </dev/null
+  has "$(cat "$TMP/u.out")" "~/.local/bin/cos"; [ ! -e "$h/.profile" ]
+  ENCY_HOME="$h" HOME="$h" ENCY_YES=1 ENCY_DRY_RUN=1 PATH=/usr/bin:/bin SHELL=/bin/sh path_setup >/dev/null 2>&1; [ ! -e "$h/.profile" ]
+  # --no-modify-path only prints how to add it
+  ENCY_HOME="$h" HOME="$h" ENCY_YES=1 ENCY_NO_MODIFY_PATH=1 PATH=/usr/bin:/bin SHELL=/bin/sh path_setup >"$TMP/n.out" 2>&1
+  has "$(cat "$TMP/n.out")" 'export PATH='; [ ! -e "$h/.profile" ]
+  ENCY_YES=0 ENCY_DRY_RUN=0 ENCY_NO_MODIFY_PATH=0; }
+
+t_cos_install_layout_prefix_and_path_helpers() { setup_cfg; local b="$TMP/prefix"
+  eq "$(cos_prefix)" "$HOME/.local"; eq "$(cos_bin_dir)" "$HOME/.local/bin"; eq "$(cos_app_dir)" "$HOME/.local/lib/cos"
+  eq "$(cos_internal_bin)" "$HOME/.local/lib/cos/bin"
+  eq "$(path_line "$HOME/.local/bin")" 'export PATH="$HOME/.local/bin:$PATH"'
+  eq "$(path_line /opt/cos/bin)" 'export PATH="/opt/cos/bin:$PATH"'
+  has "$(SHELL=/bin/bash path_rc_files)" "$HOME/.bashrc"; has "$(SHELL=/usr/bin/zsh path_rc_files)" "$HOME/.zshrc"
+  ENCY_PREFIX="$b"
+  eq "$(cos_bin_dir)" "$b/bin"; eq "$(cos_app_dir)" "$b/lib/cos"
+  install_cos_commands 2>/dev/null
+  [ -L "$b/bin/cos" ]; [ "$(readlink "$b/bin/cos")" = "$b/lib/cos/bin/cos" ]; [ -L "$b/bin/books-index" ]
+  [ ! -e "$b/bin/qwen-server" ]; [ ! -e "$b/bin/ccheck" ]
+  legacy_cos_command qwen-server "$ENCY_REPO/bin/qwen-server"; fails legacy_cos_command ccheck "$TMP/nope"
+  write_env; has "$(cat "$ENCY_ENV")" "COS_APP_DIR=\"$b/lib/cos\""; has "$(cat "$ENCY_ENV")" "COS_BIN_DIR=\"$b/bin\""; }

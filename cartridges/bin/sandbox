@@ -8,7 +8,7 @@ while getopts "t:m:" o; do case $o in t) T=$OPTARG;; m) M=$OPTARG;; *) exit 2;; 
 shift $((OPTIND-1))
 W=$(cd "${1:?workdir}" && pwd); shift
 ro=()
-for p in "$HOME/.espressif" "$HOME/.local/share/cartridges" "$HOME/.local/opt" "$HOME/.local/bin"; do
+for p in "$HOME/.espressif" "$HOME/.local/share/cartridges" "$HOME/.local/opt" "$HOME/.local/lib/cos" "$HOME/.local/bin"; do
   [[ -e "$p" ]] && ro+=(--ro-bind "$p" "$p")
 done
 lim=""; [[ "$M" != 0 ]] && lim="ulimit -v $((M*1024));"

@@ -6,7 +6,7 @@
 # Needs the installed setup and the GPU, so it is not part of tests/run.sh. Usage: tests/voice_models_live.sh [PROFILE...]
 # The profile that was running before is restored at the end; a server that was not running is stopped again.
 set -uo pipefail
-export PATH="$HOME/.local/bin:$HOME/.local/npm-global/bin:$PATH"
+export PATH="$HOME/.local/lib/cos/bin:${COS_BIN_DIR:-$HOME/.local/bin}:$HOME/.local/npm-global/bin:$PATH"
 [ -f "$HOME/.config/cos/env" ] && . "$HOME/.config/cos/env"
 PROFILES="$HOME/.local/share/llm-models/profiles"
 SENTENCE="The robot voice is working."

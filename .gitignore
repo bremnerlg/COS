@@ -18,3 +18,5 @@ cartridges/lookup/bin/lkdump
 cartridges/lookup/bin/lkbooks
 # generated logs (machine-specific paths)
 *.log
+# release artifacts built by scripts/build-release.sh
+dist/

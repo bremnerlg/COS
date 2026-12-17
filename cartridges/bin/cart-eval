@@ -16,6 +16,11 @@ import json, os, re, shutil, subprocess, sys, time
 HOME = os.path.expanduser("~")
 C = os.path.join(HOME, ".local/share/cartridges")
 BIN = os.path.join(C, "bin")
+APP = os.environ.get("COS_APP_DIR") or os.path.join(HOME, ".local/lib/cos")
+QWEN_BIN = os.path.join(APP, "bin/qwen-server")
+if not os.path.exists(QWEN_BIN): QWEN_BIN = os.path.join(HOME, ".local/bin/qwen-server")
+COS_BIN = os.path.join(os.environ.get("COS_BIN_DIR") or os.path.join(HOME, ".local/bin"), "cos")
+if not os.path.exists(COS_BIN): COS_BIN = os.path.join(APP, "bin/cos")
 MODULES = ["c99", "asm-x86", "asm-riscv", "asm-xtensa", "electronics", "math"]
 PFX = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9}
 
@@ -147,17 +152,17 @@ def main(a):
         secs = None
         if not recheck:
             # never start an item while the server is still busy (a killed run's request must not delay the next item)
-            subprocess.run([os.path.join(HOME, ".local/bin/qwen-server"), "idle", "120"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run([QWEN_BIN, "idle", "120"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             t0 = time.time()
             try:
                 with open(ev, "w") as fo, open(os.devnull) as fi:
-                    subprocess.run([os.path.join(HOME, ".local/bin/cos"), *extra, "--mode", "json", it["prompt"]],
+                    subprocess.run([COS_BIN, *extra, "--mode", "json", it["prompt"]],
                                    cwd=wd, stdin=fi, stdout=fo, stderr=subprocess.DEVNULL, timeout=tmo,
                                    env={**os.environ, "CART_NO_CASEBOOK": "1"})
             except subprocess.TimeoutExpired:
                 # the run was killed; make sure its generation is gone before the next item
-                if subprocess.run([os.path.join(HOME, ".local/bin/qwen-server"), "idle", "15"]).returncode != 0:
-                    subprocess.run([os.path.join(HOME, ".local/bin/qwen-server"), "restart"], stdout=subprocess.DEVNULL)
+                if subprocess.run([QWEN_BIN, "idle", "15"]).returncode != 0:
+                    subprocess.run([QWEN_BIN, "restart"], stdout=subprocess.DEVNULL)
             secs = round(time.time() - t0, 1)
         if recheck: secs = prev.get(it["id"], secs)
         final, tools, out_tok, ctx = parse_events(ev) if os.path.exists(ev) else ("", 0, 0, 0)

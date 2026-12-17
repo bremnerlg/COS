@@ -9,6 +9,14 @@
 ENCY_HOME=${ENCY_HOME:-$HOME}
 ENCY_STATE=${ENCY_STATE:-$ENCY_HOME/.local/state/cos/state}
 ENCY_ENV=${ENCY_ENV:-$ENCY_HOME/.config/cos/env}
+# Install layout: program files live under $ENCY_APP_DIR (bin/ and manifests/); only the public commands are
+# symlinked into $ENCY_BIN_DIR, normally ~/.local/bin. --prefix/--bin-dir override these.
+cos_prefix()     { printf '%s\n' "${ENCY_PREFIX:-$ENCY_HOME/.local}"; }
+cos_app_dir()    { printf '%s\n' "${ENCY_APP_DIR:-$(cos_prefix)/lib/cos}"; }
+cos_bin_dir()    { printf '%s\n' "${ENCY_BIN_DIR:-$(cos_prefix)/bin}"; }
+cos_internal_bin() { printf '%s/bin\n' "$(cos_app_dir)"; }
+COS_PUBLIC_COMMANDS="cos cos-voice cos-index books-index"
+COS_INTERNAL_COMMANDS="qwen-server book-search ccheck"
 # tokens of the fixed prompt Pi sends before any message (tool schemas, rules, AGENTS.md): compaction budgets leave room for it
 PI_PROMPT_TOKENS=8000
 STEPS="packages files llama models node_pi python books kiwix lookup voice verify"
@@ -114,11 +122,41 @@ copy_tree() {
   run cp -a --remove-destination "$1/." "$2/"
 }
 
+# legacy_cos_command CMD FILE: true if FILE is an old copy of one of COS's internal commands
+legacy_cos_command() {
+  case "$1" in
+    qwen-server) grep -q '^# Local model server: llama-server on :9931' "$2" 2>/dev/null ;;
+    book-search) grep -q '^"""Search the text copies of the user' "$2" 2>/dev/null ;;
+    ccheck) grep -q '^# ccheck FILE.c' "$2" 2>/dev/null ;;
+    *) return 1 ;;
+  esac
+}
+
+# install_cos_commands: symlink the public commands into $ENCY_BIN_DIR and remove old public copies of helpers that
+# now live in $ENCY_APP_DIR/bin (qwen-server, book-search, ccheck)
+install_cos_commands() {
+  local app bin cmd f
+  app=$(cos_app_dir); bin=$(cos_bin_dir)
+  run mkdir -p "$bin"
+  for cmd in $COS_PUBLIC_COMMANDS; do run ln -sfn "$app/bin/$cmd" "$bin/$cmd"; done
+  for cmd in $COS_INTERNAL_COMMANDS; do
+    f="$bin/$cmd"
+    if [ -L "$f" ]; then
+      case "$(readlink "$f" 2>/dev/null || true)" in "$app/bin/$cmd") run rm -f "$f" ;; esac
+    elif [ -f "$f" ] && legacy_cos_command "$cmd" "$f"; then
+      run rm -f "$f"; log "moved $cmd to $app/bin (removed old copy $f)"
+    fi
+  done
+}
+
 step_files() {
   copy_tree "$ENCY_REPO/cartridges" "$ENCY_HOME/.local/share/cartridges"
   adopt_pi_agent && release_pi_agent || return 1
   install_pi_agent                                                # auth.json and sessions/ are never in the repo
-  copy_tree "$ENCY_REPO/bin" "$ENCY_HOME/.local/bin"
+  run mkdir -p "$(cos_app_dir)/bin" "$(cos_bin_dir)"
+  copy_tree "$ENCY_REPO/bin" "$(cos_app_dir)/bin"
+  copy_tree "$ENCY_REPO/manifests" "$(cos_app_dir)/manifests"
+  install_cos_commands
   [ "$(cfg VOICE)" = yes ] || remove_voice_files
   pi_models
   write_env
@@ -299,8 +337,10 @@ PY
 
 # remove_voice_files: voice off means Pi has no voice extension (no voice keys) and there is no cos-voice
 remove_voice_files() {
-  local ext bin="$ENCY_HOME/.local/bin/cos-voice"; ext="$(cos_agent_dir)/extensions/voice"
-  if [ -e "$ext" ] || [ -e "$bin" ]; then run rm -rf "$ext" "$bin" || return 1; log "voice is off: no voice extension in Pi"; fi
+  local ext bin appbin; ext="$(cos_agent_dir)/extensions/voice"; bin="$(cos_bin_dir)/cos-voice"; appbin="$(cos_internal_bin)/cos-voice"
+  if [ -e "$ext" ] || [ -e "$bin" ] || [ -e "$appbin" ]; then
+    run rm -rf "$ext" "$bin" "$appbin" || return 1; log "voice is off: no voice extension in Pi"
+  fi
   return 0
 }
 
@@ -311,8 +351,8 @@ write_env() {
     printf '# written by COS install.sh\n'
     printf 'LLAMA_DIR="%s"\nLLAMA_DEVICE="%s"\nLOOKUP_BOOKS="%s"\nexport LLAMA_DIR LLAMA_DEVICE LOOKUP_BOOKS\n' \
       "$(llama_dir "$(llama_backend)")" "$(kv_get "$ENCY_STATE" llama_device)" "$(cfg DATA_DIR)"
-    printf 'COS_PI="%s"\nCOS_NODE="%s"\nCOS_AGENT_DIR="%s"\nexport COS_PI COS_NODE COS_AGENT_DIR\n' \
-      "$(cos_dir)/pi/bin/pi" "$(node_dir)/bin" "$(cos_agent_dir)"
+    printf 'COS_PI="%s"\nCOS_NODE="%s"\nCOS_AGENT_DIR="%s"\nCOS_APP_DIR="%s"\nCOS_BIN_DIR="%s"\nexport COS_PI COS_NODE COS_AGENT_DIR COS_APP_DIR COS_BIN_DIR\n' \
+      "$(cos_dir)/pi/bin/pi" "$(node_dir)/bin" "$(cos_agent_dir)" "$(cos_app_dir)" "$(cos_bin_dir)"
     if [ "$(cfg VOICE)" = yes ]; then
       local stt; stt=$(cfg VOICE_STT); [ "$(voice_feature dictation)" = yes ] || stt=none
       printf 'VOICE_STT="%s"\nVOICE_WHISPER_DIR="%s"\nVOICE_MODEL="%s"\nVOICE_VAD="%s"\nVOICE_PRESET="%s"\nVOICE_DOMAINS="%s"\n' \
@@ -621,7 +661,7 @@ lookup_report() {
 step_books() {
   local d; d=$(cfg DATA_DIR)
   if [ -z "$d" ] || [ ! -d "$d" ]; then log "no books folder (${d:-none chosen}): run books-index after adding books"; return 0; fi
-  run env LOOKUP_BOOKS="$d" "$ENCY_HOME/.local/bin/books-index" || { warn "books-index failed; run it again later"; return 0; }
+  run env LOOKUP_BOOKS="$d" "$(cos_bin_dir)/books-index" || { warn "books-index failed; run it again later"; return 0; }
   [ ! -x "$ENCY_HOME/.local/share/cartridges/bin/library-map" ] || run "$ENCY_HOME/.local/share/cartridges/bin/library-map" || true
 }
 
@@ -689,10 +729,10 @@ voice_presets_file() {
 }
 
 step_verify() {
-  run env HOME="$ENCY_HOME" "$ENCY_HOME/.local/bin/qwen-server" start
+  run env HOME="$ENCY_HOME" "$(cos_internal_bin)/qwen-server" start
   run curl -fsS "http://127.0.0.1:${QWEN_PORT:-9931}/health"
   if [ "$(cfg VOICE)" = yes ]; then
-    run env HOME="$ENCY_HOME" "$ENCY_HOME/.local/bin/cos-voice" selftest \
+    run env HOME="$ENCY_HOME" "$(cos_bin_dir)/cos-voice" selftest \
       || warn "voice selftest failed: check espeak-ng and sox, then run cos-voice selftest"
   fi
 }
@@ -711,23 +751,72 @@ install_all() {
   path_setup
 }
 
-# path_setup: cos and the other commands are in ~/.local/bin. When the shell does not look there yet, offer to add it
-# to the shell's startup file (asked only of a person at a terminal, or taken as yes with --yes); otherwise say how.
-path_setup() {
-  local bin="$ENCY_HOME/.local/bin" rc line='export PATH="$HOME/.local/bin:$PATH"'
-  case ":$PATH:" in *":$bin:"*) return 0 ;; esac
-  case "${SHELL##*/}" in
-    zsh) rc="$ENCY_HOME/.zshrc" ;;
-    bash) rc="$ENCY_HOME/.bashrc" ;;
-    fish) log "your terminal does not look in ~/.local/bin yet: run  fish_add_path ~/.local/bin  then type cos"; return 0 ;;
-    *) rc="$ENCY_HOME/.profile" ;;
-  esac
-  if grep -qsF "$line" "$rc"; then log "open a new terminal, then type cos (~/.local/bin is added in $rc)"; return 0; fi
-  if [ "$ENCY_DRY_RUN" != 1 ] && { [ "$ENCY_YES" = 1 ] || interactive; } && ui_yesno \
-       "Your terminal does not look in ~/.local/bin, where cos is installed. Add it to $rc, so that typing cos works in every new terminal?" y; then
-    printf '\n# COS: its commands are in ~/.local/bin\n%s\n' "$line" >>"$rc"
-    log "added ~/.local/bin to $rc: open a new terminal, then type cos"
+# path_line BIN: the shell line that adds BIN to PATH (reads well for the default ~/.local/bin)
+path_line() {
+  local bin=$1
+  if [ "$bin" = "$ENCY_HOME/.local/bin" ] && [ "$ENCY_HOME" = "$HOME" ]; then
+    printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"'
   else
-    log "to start COS, type ~/.local/bin/cos, or add this line to $rc and open a new terminal: $line"
+    printf 'export PATH="%s:$PATH"\n' "$bin"
+  fi
+}
+
+# path_rc_files: the startup file(s) for the login and interactive shell in $SHELL
+path_rc_files() {
+  case "${SHELL##*/}" in
+    zsh) printf '%s\n' "$ENCY_HOME/.zshrc" ;;
+    bash)
+      printf '%s\n' "$ENCY_HOME/.bashrc"
+      if [ -f "$ENCY_HOME/.bash_profile" ]; then printf '%s\n' "$ENCY_HOME/.bash_profile"
+      elif [ -f "$ENCY_HOME/.bash_login" ]; then printf '%s\n' "$ENCY_HOME/.bash_login"
+      else printf '%s\n' "$ENCY_HOME/.profile"; fi ;;
+    *) printf '%s\n' "$ENCY_HOME/.profile" ;;
+  esac
+}
+
+# path_setup: the public commands are symlinked into $ENCY_BIN_DIR (normally ~/.local/bin). When the shell does not
+# look there yet, offer to add it to the shell's startup file(s) (asked only of a person at a terminal, or taken as
+# yes with --yes); --no-modify-path tells it to only print the instructions.
+path_setup() {
+  local bin display line marker_b='# >>> COS initialize >>>' marker_e='# <<< COS initialize <<<'
+  local f fdir files=() need=()
+  bin=$(cos_bin_dir)
+  line=$(path_line "$bin")
+  display=$bin
+  case "$bin" in "$ENCY_HOME"/*) display="~/${bin#"$ENCY_HOME"/}" ;; esac
+  case ":$PATH:" in *":$bin:"*) return 0 ;; esac
+  if [ "${ENCY_NO_MODIFY_PATH:-0}" = 1 ]; then
+    log "to make cos available in new terminals, add $display to your PATH: $line"
+    return 0
+  fi
+  if [ "$ENCY_DRY_RUN" = 1 ] || { [ "$ENCY_YES" != 1 ] && ! interactive; }; then
+    log "to start COS, type $display/cos, or add this line to your shell startup file and open a new terminal: $line"
+    return 0
+  fi
+  if [ "${SHELL##*/}" = fish ]; then
+    fdir="$ENCY_HOME/.config/fish/conf.d"; f="$fdir/cos.fish"
+    if grep -qsF "$bin" "$f"; then log "open a new terminal, then type cos ($display is added in $f)"; return 0; fi
+    if ui_yesno "Your terminal does not look in $display, where cos is installed. Add it to $f so typing cos works in every new terminal?" y; then
+      run mkdir -p "$fdir"
+      printf '# COS: its commands are in %s\nfish_add_path -g "%s"\n' "$display" "$bin" >>"$f"
+      log "added $display to $f (fish_add_path $display): open a new terminal, then type cos"
+    else
+      log "to start COS, type $display/cos, or add this line to your shell startup file and open a new terminal: $line"
+    fi
+    return 0
+  fi
+  mapfile -t files < <(path_rc_files)
+  for f in "${files[@]}"; do grep -qsF "$marker_b" "$f" || need+=("$f"); done
+  if [ ${#need[@]} -eq 0 ]; then log "open a new terminal, then type cos ($display is added in ${files[*]})"; return 0; fi
+  if ui_yesno "Your terminal does not look in $display, where cos is installed. Add it to ${need[*]}, so that typing cos works in every new terminal?" y; then
+    for f in "${need[@]}"; do
+      run mkdir -p "$(dirname "$f")"
+      if [ "$ENCY_DRY_RUN" != 1 ]; then
+        printf '\n%s\n%s\n%s\n' "$marker_b" "$line" "$marker_e" >>"$f"
+      fi
+    done
+    log "added $display to ${need[*]}: open a new terminal, then type cos"
+  else
+    log "to start COS, type $display/cos, or add this line to your shell startup file and open a new terminal: $line"
   fi
 }

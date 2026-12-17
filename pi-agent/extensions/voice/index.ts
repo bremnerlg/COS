@@ -30,8 +30,14 @@ import { dirname, join } from "node:path";
 import { loadIdentity, saveName, validName } from "../persona/identity.ts";
 import { ConversationContext, SentenceChunker, addressed, messageText, spokenCommand } from "./speech-text.ts";
 
-const INSTALLED = join(homedir(), ".local/bin/cos-voice");
-const BIN = process.env.ENCY_VOICE_BIN || (existsSync(INSTALLED) ? INSTALLED : "cos-voice");
+const CANDIDATES = [
+  process.env.COS_BIN_DIR ? join(process.env.COS_BIN_DIR, "cos-voice") : "",
+  process.env.COS_APP_DIR ? join(process.env.COS_APP_DIR, "bin/cos-voice") : "",
+  join(homedir(), ".local/bin/cos-voice"),
+  join(homedir(), ".local/lib/cos/bin/cos-voice"),
+].filter(Boolean);
+const INSTALLED = CANDIDATES.find((p) => existsSync(p));
+const BIN = process.env.ENCY_VOICE_BIN || INSTALLED || "cos-voice";
 const SETTINGS = join(homedir(), ".config/cos/voice.json");
 // what is on screen, for the dictation prompt: cos-voice primes whisper with the terms of this conversation
 const CONTEXT = join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "cos-voice", "context.txt");

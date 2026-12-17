@@ -73,6 +73,7 @@ def main(a):
     shutil.copytree(os.environ.get("COS_AGENT_DIR") or os.path.expanduser("~/.local/share/cos/agent"), agent, symlinks=True, ignore=shutil.ignore_patterns("sessions", "voice", "*.bak-*"))
     env = {**os.environ, "PI_CODING_AGENT_DIR": agent, "CART_NO_CASEBOOK": "1",
            "PATH": ":".join(p for p in (os.path.expanduser("~/.local/share/cartridges/bin"), os.environ.get("COS_NODE"),
+                                     os.path.expanduser("~/.local/lib/cos/bin"), os.environ.get("COS_BIN_DIR"),
                                      os.path.expanduser("~/.local/bin"), os.environ["PATH"]) if p)}
     sid, fails, peak_rss, min_free = str(uuid.uuid4()), [], 0, 1 << 30
     try:

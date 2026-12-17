@@ -5,6 +5,7 @@
 #   .S/.s/.asm -> asm-run (ISA auto-detected from mnemonics/registers; pass --arch to force)
 #   .cir/.sp/.net -> spice
 set -uo pipefail
+export PATH="$HOME/.local/lib/cos/bin:${COS_BIN_DIR:-$HOME/.local/bin}:$PATH"
 D=$(dirname "$0"); arch=""; target=""; args=()
 while [[ $# -gt 0 ]]; do case $1 in --arch) arch=$2; shift 2;; --target) target=$2; shift 2;; *) args+=("$1"); shift;; esac; done
 f=${args[0]:-}; [[ -n $f && -f $f ]] || { sed -n '2,6p' "$0"; exit 2; }

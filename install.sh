@@ -6,6 +6,11 @@
 #   ./install.sh --dry-run       show what would happen
 #   ./install.sh --seed DIR      copy model/ZIM files from DIR instead of downloading when names match
 #   ./install.sh check           hardware report only
+#   Options:
+#     --prefix DIR               install program files under DIR/lib/cos and commands in DIR/bin (default ~/.local)
+#     --bin-dir DIR              install the public command symlinks in DIR (default PREFIX/bin)
+#     --no-modify-path           do not edit shell startup files (only print how to add the bin directory)
+#     --version                  print the COS release version
 #   The wizard can reuse an existing Kiwix folder and index chosen books instead of downloading everything,
 #   and can add voice: push-to-talk dictation and a robot voice for replies (docs/VOICE.md).
 if [ -z "${BASH_VERSION:-}" ]; then command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "COS needs bash (e.g. apk add bash)"; exit 1; fi
@@ -13,6 +18,7 @@ set -Eeuo pipefail
 ENCY_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 for _ency_lib in core sys ui fetch catalog steps; do . "$ENCY_REPO/lib/$_ency_lib.sh"; done
 . "$ENCY_REPO/manifests/versions.env"
+COS_VERSION=${COS_VERSION:-$(cat "$ENCY_REPO/VERSION" 2>/dev/null || echo unknown)}
 trap 'log "failed at line $LINENO: $BASH_COMMAND"' ERR
 
 hw_report() {
@@ -446,17 +452,23 @@ stage_library() {
 }
 
 main() {
-  ENCY_CONFIG=${ENCY_CONFIG:-$HOME/.config/cos/answers.env}; local cmd=wizard given="" idx sidecar
+  ENCY_CONFIG=${ENCY_CONFIG:-$HOME/.config/cos/answers.env}; local cmd=wizard given="" idx sidecar opt_prefix="" opt_bin=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --yes|-y) ENCY_YES=1 ;; --dry-run|-n) ENCY_DRY_RUN=1 ;; --plain) ENCY_PLAIN=1 ;;
       --config) [ $# -ge 2 ] || die "--config needs a file"; ENCY_CONFIG=$2; given=1; shift ;;
       --seed) [ $# -ge 2 ] || die "--seed needs a directory"; ENCY_SEED_DIR=$2; shift ;;
-      check|wizard|install) cmd=$1 ;; -h|--help) sed -n 2,10p "$ENCY_REPO/install.sh"; exit 0 ;;
+      --prefix) [ $# -ge 2 ] || die "--prefix needs a directory"; opt_prefix=$2; shift ;;
+      --bin-dir) [ $# -ge 2 ] || die "--bin-dir needs a directory"; opt_bin=$2; shift ;;
+      --no-modify-path) ENCY_NO_MODIFY_PATH=1 ;;
+      --version|-V) printf 'COS %s\n' "$COS_VERSION"; exit 0 ;;
+      check|wizard|install) cmd=$1 ;; -h|--help) sed -n 2,17p "$ENCY_REPO/install.sh"; exit 0 ;;
       *) die "unknown option: $1 (see --help)" ;;
     esac; shift
   done
-  export ENCY_YES ENCY_DRY_RUN ENCY_PLAIN ENCY_SEED_DIR
+  [ -z "$opt_prefix" ] || ENCY_PREFIX=$(abspath "$opt_prefix")
+  [ -z "$opt_bin" ] || ENCY_BIN_DIR=$(abspath "$opt_bin")
+  export ENCY_YES ENCY_DRY_RUN ENCY_PLAIN ENCY_SEED_DIR ENCY_NO_MODIFY_PATH ENCY_PREFIX ENCY_BIN_DIR ENCY_APP_DIR
   migrate_old_names                                       # before anything is created under the new names
   ENCY_LOG=$HOME/.local/state/cos/install.log; mkdir -p "$(dirname "$ENCY_LOG")" "$(dirname "$ENCY_CONFIG")"
   need awk sed grep tar uname df

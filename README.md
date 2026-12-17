@@ -54,20 +54,30 @@ Enter. Nothing appears on screen while you type a password; that is normal.
   Stack Exchange (about 4 GB), the four assistants (about 3 GB each), and room for the search indexes. Plan for
   about 90 GB. For a small first try, untick Wikipedia in the library screen.
 - **Internet**, only while installing. Afterwards COS works fully offline.
-- **git**, the tool that downloads COS. If `git --version` says "command not found", install it:
-
-  | Your system | Command |
-  |---|---|
-  | Debian, Ubuntu, Mint, Pop!_OS | `sudo apt install git` |
-  | Arch, Manjaro, EndeavourOS | `sudo pacman -S git` |
-  | Fedora | `sudo dnf install git` |
+- **curl** (or **wget**), to download COS and its files. If you want to update from a git checkout, git is
+  installed by the installer if needed.
 
 ### 2. Download and install
+The easiest way is the release installer, which downloads the latest release tarball, checks its sha256 and runs
+the setup wizard:
+
+```bash
+curl -fsSL https://github.com/bremnerlg/COS/releases/latest/download/bootstrap.sh | bash
+```
+
+Or download `cos-<version>.tar.gz` and `SHA256SUMS` from the
+[releases page](https://github.com/bremnerlg/COS/releases), check it with `sha256sum -c SHA256SUMS`, extract it and
+run `./install.sh` inside the folder. Developers can also clone the repository:
+
 ```bash
 git clone https://github.com/bremnerlg/COS.git
 cd COS
 ./install.sh
 ```
+
+The installer puts the `cos` command (and `cos-voice`, `cos-index`, `books-index`) in `~/.local/bin`; if your
+terminal does not look there yet it offers to add it to your shell's startup file. The program itself lives in
+`~/.local/lib/cos`, so only those commands are on your `PATH`.
 The installer opens a series of screens. Move with the **arrow keys**, tick or untick an item with the **space
 bar**, and press **Enter** to accept. **Tab** moves to the OK and Cancel buttons. If you are unsure, keep the
 suggested answer and press Enter: the defaults are chosen for your computer.
@@ -88,8 +98,8 @@ up everything else. Large archives can take hours to download and index. If it s
 connection drops), run `./install.sh --config ~/.config/cos/answers.env`: it keeps your answers and continues
 where it left off.
 
-At the end it may ask to add `~/.local/bin` to your terminal's settings. Answer yes: that is where the `cos`
-command lives.
+At the end, if your terminal does not look in `~/.local/bin` yet, it offers to add that folder to your shell
+settings (bash, zsh, fish or profile). Answer yes: that is where the `cos` command lives.
 
 ### 3. Start COS
 Open a **new** terminal and type:

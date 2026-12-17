@@ -1,14 +1,25 @@
 # Installing COS
 
 ```bash
-git clone <this repo> cos && cd cos
+# from a release: download cos-<version>.tar.gz and SHA256SUMS from the releases page, then
+sha256sum -c SHA256SUMS
+tar -xzf cos-<version>.tar.gz && cd cos-<version>
 ./install.sh check          # hardware report only
 ./install.sh                # wizard: hardware, assistants, library, voice, options
 ./install.sh --yes          # take every default, no questions
 ./install.sh --dry-run      # print every command instead of running it
 ./install.sh --config ~/.config/cos/answers.env   # replay saved answers (unattended)
 ./install.sh --seed /path/to/models   # copy GGUF/ZIM files from a folder instead of downloading
+./install.sh --prefix DIR   # program files in DIR/lib/cos and commands in DIR/bin (default ~/.local)
+./install.sh --bin-dir DIR  # only the public command symlinks go in DIR (default PREFIX/bin)
+./install.sh --no-modify-path   # do not edit shell startup files
+./install.sh --version      # print the COS release version
 ```
+
+`bootstrap.sh` does the download and checksum check for you and then runs the installer:
+`curl -fsSL https://github.com/bremnerlg/COS/releases/latest/download/bootstrap.sh | bash`.
+A git checkout works too (`git clone <this repo> cos && cd cos && ./install.sh`). The installer itself does not
+need the repository to be a git checkout.
 
 ## What the wizard asks
 The wizard has five steps of whiptail screens. On a terminal without whiptail it first offers to
@@ -202,6 +213,10 @@ Kiwix archives are not pinned: the installer downloads the newest dump of each c
 Pi's packages are installed with their install scripts off. Two of them have one: `@google/genai` (it does nothing)
 and `protobufjs` (a version check).
 
+To build the release tarballs, bump `VERSION` and `DEFAULT_VERSION` in `bootstrap.sh` together, commit the tree, and
+run `scripts/build-release.sh`. It writes `dist/cos-<version>.tar.gz`, `dist/cos-<version>.tar.xz`, a copy of
+`bootstrap.sh` and `SHA256SUMS`; attach those files to the GitHub release tag `v<version>`.
+
 To move Pi to another version, set it in `manifests/pi/package.json` and `PI_VERSION` in `manifests/versions.env`,
 then rebuild the lock:
 
@@ -248,11 +263,16 @@ Everything installs into your home folder:
 - `~/.local/share/cartridges`: the cartridges, the lookup and their Python environment
 - `~/.local/share/cos/pi`: COS's own Pi, the version COS is tested with
 - `~/.local/share/cos/agent`: COS's own Pi folder (rules, extensions, models, settings, sessions)
-- `~/.local/bin`: `cos`, `qwen-server`, `cos-voice` and the indexing commands
+- `~/.local/lib/cos`: COS's program files (`bin/` and `manifests/`); `qwen-server`, `book-search` and `ccheck` are
+  internal helpers here, found by `cos` and the lookup but not put on your `PATH`
+- `~/.local/bin`: symlinks to the public commands `cos`, `cos-voice`, `cos-index` and `books-index`
 - `~/.local/share/llm-models`: models and server profiles
 - `~/.local/opt/llama.cpp-<tag>`, `~/.local/opt/node-v<version>-linux-<arch>`
 
-Machine-specific paths are in `~/.config/cos/env`, which `cos`, `qwen-server` and the lookup read.
+Machine-specific paths are in `~/.config/cos/env`, which `cos`, `qwen-server` and the lookup read. The install
+paths are recorded there too (`COS_APP_DIR`, `COS_BIN_DIR`) so the extensions and lookup find the installed helpers
+if `--prefix` or `--bin-dir` was used. Shell PATH setup uses a marked block (`# >>> COS initialize >>>`), writes a
+`~/.config/fish/conf.d/cos.fish` snippet for fish, and for bash updates both the interactive and login startup files.
 The lookup's reranker and query embedder run on the same llama.cpp build and device as the assistant (`LLAMA_DIR`,
 `LLAMA_DEVICE`).
 

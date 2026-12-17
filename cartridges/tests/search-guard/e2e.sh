@@ -4,7 +4,7 @@ set -uo pipefail
 profile="${1:?usage: e2e.sh PROFILE}"
 OUT="${OUT:-/tmp/search-guard-e2e}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export PATH="$HOME/.local/bin:$PATH"
+export PATH="$HOME/.local/lib/cos/bin:${COS_BIN_DIR:-$HOME/.local/bin}:$PATH"
 mkdir -p "$OUT"
 if ! qwen-server status 2>&1 | grep -q "$profile"; then qwen-server switch "$profile" || exit 2; fi
 prompts=(

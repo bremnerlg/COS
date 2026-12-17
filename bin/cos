@@ -3,10 +3,14 @@
 # by install.sh in ~/.local/share/cos/pi) on COS's own Pi folder (~/.local/share/cos/agent), with any arguments.
 # A Pi of your own, its pi command and its ~/.pi/agent, is neither used nor changed.
 set -euo pipefail
+_default_app=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 [ -f "$HOME/.config/cos/env" ] && . "$HOME/.config/cos/env"
+COS_APP_DIR=${COS_APP_DIR:-$_default_app}
+COS_BIN_DIR=${COS_BIN_DIR:-$HOME/.local/bin}
+export COS_APP_DIR COS_BIN_DIR
 pi=${COS_PI:-$HOME/.local/share/cos/pi/bin/pi}
 [ -x "$pi" ] || { echo "cos: COS's Pi is not installed ($pi): run install.sh" >&2; exit 1; }
 export PI_CODING_AGENT_DIR=${COS_AGENT_DIR:-$HOME/.local/share/cos/agent}
-export PATH="$HOME/.local/share/cartridges/bin:${COS_NODE:+$COS_NODE:}$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+export PATH="$COS_APP_DIR/bin:$HOME/.local/share/cartridges/bin:${COS_NODE:+$COS_NODE:}$HOME/.cargo/bin:$COS_BIN_DIR:$PATH"
 qwen-server start >/dev/null
 exec "$pi" "$@"

@@ -18,7 +18,7 @@ the model, so it works the same with every model in the `/model` picker (`tests/
 | Speech recognition (alternative) | Superwhisper's `superwhisper transcribe FILE`, when chosen in the wizard or with `VOICE_STT=superwhisper` | system |
 | Voice | espeak-ng, plus sox effects for some presets | system packages (`manifests/voice-packages.tsv`) |
 | Recording | sox `rec`, split at pauses; `pw-record` or `arecord` when sox is missing (these record until alt+v) | system |
-| Engine | `bin/cos-voice` | `~/.local/bin` |
+| Engine | `cos-voice` | `~/.local/lib/cos/bin` (symlink in `~/.local/bin`) |
 | Pi extension | `pi-agent/extensions/voice/` | `~/.local/share/cos/agent/extensions/voice/` |
 
 ## Using it in Pi

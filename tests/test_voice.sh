@@ -86,7 +86,7 @@ t_step_stamp_reruns_voice_when_answers_change() { setup_voice_cfg; has "$(step_s
 t_remove_voice_files_and_step_files_respect_voice_off() { setup_voice_cfg; step_files 2>/dev/null
   [ -f "$HOME/.local/share/cos/agent/extensions/voice/index.ts" ]; [ -x "$HOME/.local/bin/cos-voice" ]
   kv_set "$ENCY_CONFIG" VOICE no; step_files 2>/dev/null; [ ! -e "$HOME/.local/share/cos/agent/extensions/voice" ]; [ ! -e "$HOME/.local/bin/cos-voice" ]
-  [ -x "$HOME/.local/bin/qwen-server" ]; remove_voice_files 2>/dev/null
+  [ -x "$HOME/.local/lib/cos/bin/qwen-server" ]; [ ! -e "$HOME/.local/bin/qwen-server" ]; remove_voice_files 2>/dev/null
   mkdir -p "$HOME/.local/share/cos/agent/extensions/voice"; ENCY_DRY_RUN=1; has "$(remove_voice_files 2>&1)" "rm -rf"; [ -d "$HOME/.local/share/cos/agent/extensions/voice" ]; }
 
 t_step_voice_on_off_and_superwhisper() { setup_voice_cfg; kv_set "$ENCY_CONFIG" VOICE no; has "$(step_voice 2>&1)" "skipping voice"
@@ -110,7 +110,7 @@ t_step_voice_build_failure_and_model() { setup_voice_cfg; stub espeak-ng 'exit 0
   kv_set "$ENCY_CONFIG" VOICE_MODEL vad; fails step_voice; }
 
 t_step_verify_runs_voice_selftest() { setup_voice_cfg; ENCY_DRY_RUN=1; has "$(step_verify 2>&1)" "cos-voice selftest"
-  ENCY_DRY_RUN=0; mkdir -p "$HOME/.local/bin"; printf '#!/bin/sh\nexit 0\n' >"$HOME/.local/bin/qwen-server"; stub curl 'exit 0'
+  ENCY_DRY_RUN=0; mkdir -p "$HOME/.local/bin" "$HOME/.local/lib/cos/bin"; printf '#!/bin/sh\nexit 0\n' >"$HOME/.local/lib/cos/bin/qwen-server"; stub curl 'exit 0'
   printf '#!/bin/sh\necho FAIL; exit 1\n' >"$HOME/.local/bin/cos-voice"; chmod +x "$HOME/.local/bin/"*
   has "$(step_verify 2>&1)" "voice selftest failed"; }
 

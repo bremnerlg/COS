@@ -31,6 +31,17 @@ def llama_dir():
     return setting("LLAMA_DIR", os.path.dirname(builds[0]) if builds else "")
 
 
+def tool(name):
+    """An installed internal COS command (new app dir first, then the older ~/.local/bin layout)."""
+    app = setting("COS_APP_DIR", f"{HOME}/.local/lib/cos")
+    for p in (f"{app}/bin/{name}", f"{HOME}/.local/bin/{name}"):
+        if os.path.exists(p): return p
+    return f"{app}/bin/{name}"
+
+
+QWEN_SERVER = tool("qwen-server")
+
+
 BOOKS = setting("LOOKUP_BOOKS", f"{HOME}/Documents/notes/Books")
 ZIMS, INDEX = f"{BOOKS}/kiwix", f"{BOOKS}/index"
 MODELS = setting("LOOKUP_MODELS", f"{HOME}/.local/share/llm-models/lookup")

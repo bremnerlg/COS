@@ -12,6 +12,10 @@ model picker switches it to the model's profile. Results: cartridges/bench/perso
 import json, os, re, shutil, subprocess, sys, tempfile, time, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+def qwen_bin():
+    app = os.environ.get("COS_APP_DIR") or os.path.expanduser("~/.local/lib/cos")
+    p = os.path.join(app, "bin/qwen-server")
+    return p if os.path.exists(p) else os.path.expanduser("~/.local/bin/qwen-server")
 SINGLE = [
     "What are some manicure tips for my wife?",
     "Hello, how are you today?",
@@ -71,7 +75,7 @@ def ask(pi, model, env, cwd, prompt, sid):
     except subprocess.TimeoutExpired as e:                         # scored as a miss; the conversation goes on
         text, stop = final_text((e.stdout or b"").decode("utf8", "replace") if isinstance(e.stdout, bytes) else e.stdout or "")
         stop = "timeout"
-        subprocess.run([os.path.expanduser("~/.local/bin/qwen-server"), "idle", "60"], capture_output=True)
+        subprocess.run([qwen_bin(), "idle", "60"], capture_output=True)
     return {"prompt": prompt, "reply": text[-600:], "stop": stop, "secs": round(time.time() - t0, 1), **score(text)}
 
 
@@ -85,6 +89,7 @@ def main(a):
     shutil.copytree(agent, run_dir, symlinks=True, ignore=shutil.ignore_patterns("sessions", "voice", "*.bak-*"))
     env = {**os.environ, "PI_CODING_AGENT_DIR": run_dir, "CART_NO_CASEBOOK": "1",
            "PATH": ":".join(p for p in (os.path.expanduser("~/.local/share/cartridges/bin"), os.environ.get("COS_NODE"),
+                                     os.path.expanduser("~/.local/lib/cos/bin"), os.environ.get("COS_BIN_DIR"),
                                      os.path.expanduser("~/.local/bin"), os.environ["PATH"]) if p)}
     singles = SINGLE[:6] if "--quick" in a else SINGLE
     convs = TURNS[:1] if "--quick" in a else TURNS

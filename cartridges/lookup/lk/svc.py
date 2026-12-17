@@ -127,7 +127,7 @@ def start_embed():
 
 def start_llm():
     if net.healthy(conf.LLM): return
-    r = subprocess.run([f"{conf.HOME}/.local/bin/qwen-server", "start"], capture_output=True, text=True, timeout=400)
+    r = subprocess.run([conf.QWEN_SERVER, "start"], capture_output=True, text=True, timeout=400)
     if not net.healthy(conf.LLM, 5): raise RuntimeError("model server did not start: " + (r.stdout + r.stderr).strip()[-300:])
 
 

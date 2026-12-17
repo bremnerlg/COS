@@ -34,6 +34,8 @@ const PROFILE_OF: Record<string, string> = {
   "qwen3.5-4b": "core", "qwen3.5-4b-fast": "fast", "qwen3.5-4b-abl": "abl", "qwen3.5-4b-uabl": "uabl",
 };
 const PROFILE_FILE = join(homedir(), ".local/state/qwen-server/profile");
+const APP_BIN = process.env.COS_APP_DIR ? join(process.env.COS_APP_DIR, "bin") : join(homedir(), ".local/lib/cos/bin");
+const QWEN_SERVER = existsSync(join(APP_BIN, "qwen-server")) ? join(APP_BIN, "qwen-server") : join(homedir(), ".local/bin/qwen-server");
 const ORDER = ["asm-xtensa", "asm-riscv", "asm-x86", "electronics", "math", "c99", "lookup"]; // tie-break: specific first, general knowledge last
 
 type Cart = {
@@ -111,7 +113,7 @@ export default function (pi: ExtensionAPI) {
     let ok = false;
     let last = "";
     try {
-      const r = await pi.exec(join(homedir(), ".local/bin/qwen-server"), ["switch", want], { timeout: 240_000 });
+      const r = await pi.exec(QWEN_SERVER, ["switch", want], { timeout: 240_000 });
       ok = r.code === 0;
       last = `${r.stdout ?? ""}${r.stderr ?? ""}`.trim().split("\n").pop() ?? "";
     } catch (e) {
