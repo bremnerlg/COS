@@ -78,11 +78,29 @@ function saveSettings(s: Settings): void {
 }
 
 /** run cos-voice; the child is handed to onChild so it can be killed */
+const POSIX = process.platform !== "win32";
+function killChild(p: ChildProcess | null): void {
+  if (!p) return;
+  try {
+    // a child started detached leads its own process group: stop sox, whisper and players with it
+    if (POSIX && p.pid) process.kill(-p.pid, "SIGTERM");
+    else p.kill();
+  } catch {
+    try { p.kill(); } catch { /* gone */ }
+  }
+}
+
+// detached children leave Pi's process group and session, so a terminal hangup or Pi's exit no longer reaches them
+const live = new Set<ChildProcess>();
+process.once("exit", () => { for (const p of live) killChild(p); });
+
 function voice(args: string[], env: Record<string, string> = {}, onChild?: (c: ChildProcess) => void): Promise<Out> {
   return new Promise((resolve) => {
     let p: ChildProcess;
-    try { p = spawn(BIN, args, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } }); }
+    try { p = spawn(BIN, args, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env }, detached: POSIX }); }
     catch (e) { resolve({ code: 127, out: "", err: String(e) }); return; }
+    live.add(p);
+    p.on("exit", () => live.delete(p));
     let out = "", err = "";
     p.stdout?.on("data", (d) => (out += d));
     p.stderr?.on("data", (d) => (err += d));
@@ -127,6 +145,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   async function pump(): Promise<void> {
+    cancelWake();                    // the microphone rests while the voice speaks
     pumping = true;
     const my = gen;
     while (queue.length && my === gen) {
@@ -153,9 +172,10 @@ export default function (pi: ExtensionAPI) {
     const active = pumping || speaking !== null || rec !== null;
     gen++; pumping = false; queue.length = 0; chunker = freshChunker(); clearToolTimers();
     if (active) spawnSync(BIN, ["stop"], { stdio: "ignore", timeout: 3000 });   // first: it stops the whole player tree
-    if (speaking) { try { speaking.kill(); } catch { /* gone */ } speaking = null; }
+    if (speaking) { killChild(speaking); speaking = null; }
     releaseDrained();
     setStatus();
+    resumeWake();                    // a stopped worker does not reach the pump's resumeWake
   }
 
   /** the assistant's name and the other names it answers to */
@@ -277,13 +297,15 @@ export default function (pi: ExtensionAPI) {
   const wakeReady = () => settings.wake && hasUI && !!wakeName() && !converse && idle() && !rec && !transcribing && !pumping && !speaking;
 
   function resumeWake(delay = 300): void {
+    if (!settings.wake) return;
     if (wakeTimer) clearTimeout(wakeTimer);
     wakeTimer = setTimeout(() => { wakeTimer = undefined; void wakeLoop(); }, delay);
   }
 
   function cancelWake(): void {
     if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = undefined; }
-    if (wakeChild) { wakeCancelled = true; spawnSync(BIN, ["stop"], { stdio: "ignore", timeout: 3000 }); try { wakeChild.kill(); } catch { /* gone */ } }
+    if (waking || wakeChild) wakeCancelled = true;
+    if (wakeChild) killChild(wakeChild);
   }
 
   async function wakeLoop(): Promise<void> {
@@ -298,7 +320,7 @@ export default function (pi: ExtensionAPI) {
         wakeCancelled = false;
         const r = await voice(["listen", "--stop", "pause", "--wait", String(WAKE_WAIT_S)], { ...ctxEnv, VOICE_EARCONS: "0" }, (c) => { wakeChild = c; setStatus(); });
         wakeChild = null;
-        if (r.code === 130 || wakeCancelled) break;                  // cancelled: whoever cancelled resumes it
+        if (r.code === 130 || wakeCancelled) { wakeFailures = 0; break; }   // cancelled: whoever cancelled resumes it
         if (r.code !== 0) {
           // 2: no speech recognition, 3: the microphone cannot be opened: no point in trying again. Anything else (a
           // recording that could not be read) is tried again after a pause, and gives up after three in a row
@@ -313,6 +335,7 @@ export default function (pi: ExtensionAPI) {
         if (request === null || !settings.wake) continue;            // not addressed to the assistant
         if (request) { send(request); break; }
         await voice(["beep", "start"]);
+        if (wakeCancelled || !wakeReady()) break;
         requestFromWake = true;
         void startListening(REQUEST_WAIT_S);
         break;
@@ -545,7 +568,7 @@ The user hears this reply read aloud and cannot skim it.
   pi.on("session_shutdown", async () => {
     converse = false; settings.wake = false; cancelWake();
     stopSpeech();
-    if (rec?.child) { try { rec.child.kill(); } catch { /* gone */ } }
+    if (rec?.child) { killChild(rec.child); }
   });
 
   // ---------- keys ----------

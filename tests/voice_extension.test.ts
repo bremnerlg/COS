@@ -61,7 +61,8 @@ before(async () => {
   writeFileSync(bin, `#!/usr/bin/env bash
 echo "$*" >>"${log}"
 case "$1" in
-  listen) [ -n "\${VOICE_CONTEXT:-}" ] && cp "\$VOICE_CONTEXT" "${home}/context.seen"
+  listen) if [ -e "${home}/childlisten" ]; then sleep 30 & echo $! > "${home}/listen-child.pid"; wait; exit 0; fi
+          [ -n "\${VOICE_CONTEXT:-}" ] && cp "\$VOICE_CONTEXT" "${home}/context.seen"
           [ ! -e "${home}/slowlisten" ] || sleep 1
           if [ -s "${heard}.queue" ]; then l=$(head -1 "${heard}.queue"); sed -i 1d "${heard}.queue"
             case $l in "EXIT "*) echo "cannot read the recording" >&2; exit "\${l#EXIT }";; esac; printf '%s\\n' "$l"
@@ -325,6 +326,46 @@ test("the status bar shows the wake word listening, and it listens again after a
   await until(() => calls().filter((c) => c.startsWith("listen")).length > m);
   await v.handler("wake off", ctx);
   rmSync(join(home, "slowlisten"));
+});
+
+test("alt+s stopping a spoken reply resumes wake listening", async () => {
+  const v = commands.get("voice")!;
+  await v.handler("on", ctx);
+  await v.handler("wake on", ctx);
+  writeFileSync(heard, "");
+  writeFileSync(join(home, "slow"), "");                              // the sentence plays until stopped
+  writeFileSync(join(home, "slowlisten"), "");
+  idleNow = false;
+  await emit("agent_start");
+  const spoken = said().length;
+  await emit("message_start", { message: { role: "assistant" } });
+  await emit("message_update", { assistantMessageEvent: text("Hold on. ") });
+  await until(() => said().length > spoken);
+  idleNow = true;
+  await emit("message_end", { message: { role: "assistant" } });
+  await emit("agent_settled", { aborted: false });                   // wake's timer fires while speech still plays
+  await new Promise((r) => setTimeout(r, 500));
+  const before = calls().filter((c) => c.startsWith("listen")).length;
+  await shortcuts.get("alt+s")!(ctx);                                // stopping speech must bring wake back
+  await until(() => calls().filter((c) => c.startsWith("listen")).length > before, 2500);
+  assert.match(status ?? "", /^👂 say "Skynet"/);
+  await v.handler("wake off", ctx);
+  rmSync(join(home, "slow"));
+  rmSync(join(home, "slowlisten"));
+});
+
+test("cancelling wake kills the recorder's child processes too", async () => {
+  const v = commands.get("voice")!;
+  writeFileSync(heard, "");
+  writeFileSync(join(home, "childlisten"), "");
+  rmSync(join(home, "listen-child.pid"), { force: true });
+  await v.handler("wake on", ctx);
+  await until(() => existsSync(join(home, "listen-child.pid")));
+  const pid = Number(readFileSync(join(home, "listen-child.pid"), "utf8").trim());
+  await v.handler("wake off", ctx);
+  await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 2500);
+  rmSync(join(home, "childlisten"));
+  rmSync(join(home, "listen-child.pid"), { force: true });
 });
 
 test("a failed wake recording is tried again; a missing recognizer turns the wake word off", async () => {
