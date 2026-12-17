@@ -1,6 +1,6 @@
 # family	packages (speech: espeak-ng voice, sox recorder and effects; installed only when VOICE=yes)
 debian	espeak-ng sox libsox-fmt-all
 fedora	espeak-ng sox
-arch	espeak-ng sox
+arch	espeak-ng sox libebur128
 suse	espeak-ng sox
 alpine	espeak-ng sox

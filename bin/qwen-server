@@ -4,7 +4,7 @@
 # (Direct llama-server instead of the router: the router keeps generating after a client disconnects,
 #  which blocked the GPU for minutes after every Esc/timeout; llama-server stops within ~1 s.)
 #
-# Usage: qwen-server start [PROFILE]   start (default profile: core); no-op if already running
+# Usage: qwen-server start [PROFILE]   start (default profile: abl/uabl if installed, else core); no-op if already running
 #        qwen-server switch PROFILE    restart with another profile (e.g. core-mtp16k, deep)
 #        qwen-server stop | restart | status | profiles | log
 #        qwen-server idle [SECONDS]    wait until no request is being processed (exit 1 if still busy)
@@ -21,16 +21,22 @@ STATE="${XDG_STATE_HOME:-$HOME/.local/state}/qwen-server"
 PIDFILE="$STATE/pid"; LOG="$STATE/server.log"; PROFFILE="$STATE/profile"
 # where a slot's state is parked while another job (a lookup) uses the model; in RAM, and private to this user
 SLOTS="${XDG_RUNTIME_DIR:-/tmp}/qwen-server-slots"
+# Prefer abliterated profiles when installed (the user's priority): they are Q4_K_M and load on Vulkan/DZN,
+# whereas the regular UD-Q4_K_XL core can segfault with GPU offload on non-conformant drivers.
 DEFAULT_PROFILE=core
-[[ -f "$PROFILES/core.conf" ]] || DEFAULT_PROFILE=$(ls "$PROFILES" 2>/dev/null | sed -n 's/\.conf$//p' | head -1 || true)
+for p in abl uabl core; do
+  [[ -f "$PROFILES/$p.conf" ]] && { DEFAULT_PROFILE=$p; break; }
+done
+[[ -f "$PROFILES/$DEFAULT_PROFILE.conf" ]] || DEFAULT_PROFILE=$(ls "$PROFILES" 2>/dev/null | sed -n 's/\.conf$//p' | head -1 || true)
 mkdir -p "$STATE"
 
 server_pids() { pgrep -f "^$LLAMA_DIR/llama" || true; }
 running() { [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
 healthy() { curl -sf --max-time 2 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q -E '"ok"|sleep'; }
-free_vram_mib() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' '; }
+# On non-NVIDIA builds (Vulkan/Intel/AMD) nvidia-smi is absent, so these must not fail under `set -e`/pipefail.
+free_vram_mib() { command -v nvidia-smi >/dev/null 2>&1 || return 0; nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' ' || true; }
 free_ram_mib() { awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo; }
-gpu_apps() { nvidia-smi 2>/dev/null | awk '/Processes:/{p=1} p && /MiB/ {print "  " $0}'; }
+gpu_apps() { command -v nvidia-smi >/dev/null 2>&1 || { echo "  (no nvidia-smi: non-NVIDIA GPU)"; return 0; }; nvidia-smi 2>/dev/null | awk '/Processes:/{p=1} p && /MiB/ {print "  " $0}'; }
 directive() { { grep -E "^#\s*$2\s+[0-9]+" "$1" 2>/dev/null || true; } | awk '{print $3}' | head -1; }
 
 profile_args() {  # print one argument per line
@@ -70,7 +76,7 @@ start() {
   if [[ -n "$need_ram" && "$(free_ram_mib)" -lt "$need_ram" ]]; then
     echo "not starting '$prof': it needs ${need_ram} MiB free RAM but only $(free_ram_mib) MiB is available (close other programs or models)"; exit 3
   fi
-  free=$(free_vram_mib); need_vram=${need_vram:-3600}
+  free=$(free_vram_mib || true); need_vram=${need_vram:-3600}
   if [[ -n "$free" && "$free" -lt "$need_vram" ]]; then
     echo "warning: only ${free} MiB VRAM free; profile '$prof' needs ~${need_vram} MiB. Programs using the GPU:"; gpu_apps
   fi

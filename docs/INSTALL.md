@@ -70,7 +70,7 @@ The last screen sums up the answers, lists the system packages that are missing,
 ## System packages
 The installer installs the distribution packages the answers need, and only the ones that are missing:
 - `manifests/packages.tsv`: build tools, Python, and the libzim and Xapian libraries the lookup compiles against.
-- `manifests/voice-packages.tsv`, with voice: espeak-ng and sox.
+- `manifests/voice-packages.tsv`, with voice: espeak-ng, sox, and (on Arch) libebur128, which sox needs to load.
 - `manifests/gpu-packages.tsv`, with the Vulkan build: the Vulkan loader and Mesa driver.
 
 It uses sudo, which asks for your password once, so run it in a terminal. When everything is installed already, it
@@ -100,6 +100,63 @@ llama-server. A laptop with both built-in graphics and a card therefore runs on 
 
 The prebuilt builds are pinned by sha256 in `manifests/llama-assets.tsv` for `LLAMA_TAG` in
 `manifests/versions.env`. On Alpine (musl), and on machines with no prebuilt build, llama.cpp is built from source.
+
+## Windows with WSL2
+COS runs on Windows through WSL2 using the same Linux installer. In PowerShell (as administrator), install WSL2 and a
+supported distribution (for example `wsl --install -d Ubuntu`, or install Arch Linux from the Store). Open that
+distribution's terminal, clone COS inside the Linux home folder (files under `/mnt/c` are slow and do not keep Linux
+permissions), and run `./install.sh` as on Linux:
+
+```bash
+git clone https://github.com/bremnerlg/COS.git
+cd COS
+./install.sh check
+./install.sh
+```
+
+WSL2 exposes the Windows GPU through Microsoft's GPU paravirtualization (`/dev/dxg`) and Mesa's Dozen Vulkan driver
+(`Microsoft Direct3D12 (...)`). Before the first install, install `vulkan-tools` (which provides `vulkaninfo`) and a
+Dozen-capable Vulkan ICD so the wizard can list the GPU:
+- Arch: `sudo pacman -S vulkan-tools vulkan-dzn vulkan-icd-loader`
+- Debian/Ubuntu: `sudo apt install vulkan-tools mesa-vulkan-drivers`
+- Fedora: `sudo dnf install vulkan-tools mesa-vulkan-drivers`
+
+The installer adds the `vulkan-tools` and ICD packages with the Vulkan system packages on later runs (see
+`manifests/gpu-packages.tsv`).
+
+- **Detection:** `./install.sh check` should list your GPU as a WSL/DXG Vulkan device (shared memory for integrated GPUs).
+  Verify manually with `vulkaninfo --summary` (look for a Dozen / `Microsoft Direct3D12 (...)` device) and `ls -l /dev/dxg`.
+- **Backend:** COS uses the Vulkan llama.cpp build on WSL GPU-PV. Memory for integrated/shared GPUs is budgeted from system RAM
+  (same as native iGPU).
+- **Limitation:** Mesa Dozen reports "not a conformant Vulkan implementation, testing use only". Acceleration may work well, but
+  performance/stability depend on the Windows GPU driver, WSL version, and Mesa version; COS falls back Vulkan -> CPU if a backend
+  cannot run.
+- **NVIDIA on WSL:** if `nvidia-smi`/CUDA works inside WSL, COS can use the CUDA path; otherwise it falls back to Vulkan/CPU.
+
+### Windows microphone and headphones with WSLg
+
+WSL2 has no `/dev/snd`: WSLg exposes the Windows default input and output devices to the distro as PulseAudio
+`RDPSource` (microphone) and `RDPSink` (headphones/speakers) over `/mnt/wslg/PulseServer`. `cos-voice` detects that
+socket and routes sox through it automatically; no ALSA configuration is needed.
+
+On Windows, set the headset you want as the default input **and** output device (Settings → System → Sound), then allow
+desktop apps to use the microphone (Settings → Privacy & security → Microphone). A mic blocked there is invisible from
+Linux. After changing Windows devices or permissions, run `wsl --shutdown` in PowerShell and reopen the distro.
+
+Check the bridge from WSL:
+
+```bash
+test -S /mnt/wslg/PulseServer && echo "WSLg audio OK"
+echo "$PULSE_SERVER"                    # unix:/mnt/wslg/PulseServer
+pactl info | grep -E 'Default (Sink|Source)'
+parecord --device=RDPSource --file-format=wav /tmp/mic.wav   # speak; Ctrl-C to stop
+paplay /tmp/mic.wav                     # should play through the Windows default output
+cos-voice selftest                      # whisper + every speech preset
+```
+
+If `PULSE_SERVER` is empty (for example in an SSH session), export
+`PULSE_SERVER=unix:/mnt/wslg/PulseServer` before running `cos`. Use `pactl list short sources` to pick a specific
+source when Windows has several microphones.
 
 ## Reproducing a setup
 - **The same machine, or one like it:** `./install.sh --config ~/.config/cos/answers.env` installs from the

@@ -46,6 +46,14 @@ fi
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/cos-voice"
 REPO_MANIFESTS="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)/manifests"
 VOICE_DATA="${VOICE_DATA:-$HOME/.local/share/cos-voice}"
+# WSLg has no /dev/snd: the Windows mic and headphones appear as PulseAudio RDPSource/RDPSink through
+# /mnt/wslg/PulseServer. sox defaults to ALSA and fails with "cannot find card '0'", so route it through WSLg
+# unless the caller already chose another driver/server.
+if [ -S /mnt/wslg/PulseServer ]; then
+  export PULSE_SERVER="${PULSE_SERVER:-unix:/mnt/wslg/PulseServer}"
+  export AUDIODRIVER="${AUDIODRIVER:-pulseaudio}"
+  export AUDIODEV="${AUDIODEV:-default}"
+fi
 VOICE_STT="${VOICE_STT:-auto}"; VOICE_PRESET="${VOICE_PRESET:-robot}"; VOICE_EARCONS="${VOICE_EARCONS:-1}"
 VOICE_STOP="${VOICE_STOP:-pause}"; VOICE_PAUSE="${VOICE_PAUSE:-2}"; VOICE_SEGMENT="${VOICE_SEGMENT:-0.8}"; VOICE_LEVEL="${VOICE_LEVEL:-1%}"
 VOICE_ONSET="${VOICE_ONSET:-0.02}"

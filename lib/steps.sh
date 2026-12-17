@@ -95,8 +95,16 @@ step_packages() {
 }
 
 # gpu_packages FAMILY VENDOR: the Vulkan loader and driver for that GPU (manifests/gpu-packages.tsv); the NVIDIA
-# driver itself is never installed here, because it has to match the kernel
-gpu_packages() { awk -F'\t' -v f="$1" -v v="${2:-none}" '!/^#/ && $1 == f && $2 == v { print $3 }' "$ENCY_REPO/manifests/gpu-packages.tsv"; }
+# driver itself is never installed here, because it has to match the kernel. On WSL2 the real GPU is exposed via
+# DXG/Dozen (vulkan-dzn / mesa dozen), so prefer a WSL-specific row when present.
+gpu_packages() {
+  local fam=$1 vendor=${2:-none} pkgs
+  if is_wsl; then
+    pkgs=$(awk -F'\t' -v f="$fam" -v v="$vendor" '!/^#/ && $1 == "wsl-"f && $2 == v { print $3 }' "$ENCY_REPO/manifests/gpu-packages.tsv")
+    [ -n "$pkgs" ] && { printf '%s\n' "$pkgs"; return 0; }
+  fi
+  awk -F'\t' -v f="$fam" -v v="$vendor" '!/^#/ && $1 == f && $2 == v { print $3 }' "$ENCY_REPO/manifests/gpu-packages.tsv"
+}
 
 # copy_tree SRC DEST: copy a repo folder into place without touching runtime data already there.
 # --remove-destination replaces an existing symlink instead of writing through it (a shared AGENTS.md linked into
@@ -444,6 +452,9 @@ step_llama() {
     llama_install "$b" || continue
     if [ "$ENCY_DRY_RUN" != 1 ] && ! dev=$(llama_device "$(llama_dir "$b")" "$b" "$(cfg GPU_VENDOR)" "$(cfg GPU_KIND)"); then
       warn "llama.cpp ($(backend_label "$b")) cannot see the GPU; check its driver (docs/INSTALL.md, GPU drivers)"
+      if is_wsl; then
+        warn "WSL2 GPU: ensure /dev/dxg exists, the Windows GPU driver is up to date, and a Vulkan ICD is installed (Arch: vulkan-dzn; Debian/Ubuntu: mesa-vulkan-drivers). Check with: vulkaninfo --summary"
+      fi
       continue
     fi
     if [ "$ENCY_DRY_RUN" != 1 ]; then kv_set "$ENCY_STATE" llama_backend "$b"; kv_set "$ENCY_STATE" llama_device "$dev"; fi

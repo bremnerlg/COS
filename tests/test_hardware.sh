@@ -94,7 +94,7 @@ t_stamps_redo_steps_when_hardware_or_models_change() { setup_cfg; for s in packa
   kv_set "$ENCY_CONFIG" BACKEND vulkan; fails step_done llama; fails step_done packages
   kv_set "$ENCY_CONFIG" SLOT_fast qwen35-4b-mtp; fails step_done models; mark_done models; kv_set "$ENCY_CONFIG" VRAM_MIB 8192; fails step_done models; }
 
-t_gpu_packages_and_system_packages_for_vulkan() { eq "$(gpu_packages arch intel)" "vulkan-icd-loader vulkan-intel"; eq "$(gpu_packages debian nvidia)" libvulkan1
+t_gpu_packages_and_system_packages_for_vulkan() { fake_root debian; eq "$(gpu_packages arch intel)" "vulkan-icd-loader vulkan-intel"; eq "$(gpu_packages debian nvidia)" libvulkan1
   eq "$(gpu_packages fedora amd)" "vulkan-loader mesa-vulkan-drivers"; eq "$(gpu_packages arch none)" ""; eq "$(gpu_packages arch)" ""
   for f in debian fedora arch suse alpine; do for v in nvidia intel amd; do [ -n "$(gpu_packages $f $v)" ] || { echo "no $f $v"; return 1; }; done; done
   setup_cfg; fake_root debian; stub sudo 'echo "$@" >>"$TMP/sudo"'; stub dpkg-query 'exit 1'; kv_set "$ENCY_CONFIG" BACKEND vulkan
@@ -163,3 +163,78 @@ t_pi_models_shows_each_models_name() { setup_cfg; local a="$HOME/.local/share/co
   printf 'ctx-size 24576\n' >"$p/core.conf"; printf 'ctx-size 24576\n' >"$p/uabl.conf"
   printf '{"names": {"qwen3.5-4b-uabl": "Mother"}}\n' >"$HOME/.config/cos/agent.json"; pi_models
   eq "$(pi_json "$a/models.json" '" | ".join(m["name"] for m in d["providers"]["local"]["models"])')" "C3P0 (Normal) | Mother (Ultra-abliterated)"; }
+
+t_wsl_vulkan_gpu_detected() { fake_root arch; mkdir -p "$ENCY_ROOT/dev" "$ENCY_ROOT/proc"
+  : >"$ENCY_ROOT/dev/dxg"; printf 'Linux version 6.6.0-microsoft-standard-WSL2\n' >"$ENCY_ROOT/proc/version"
+  # Microsoft DXG adapters (0x1414) are present but not a real GPU vendor for COS
+  GPU_VENDOR=0x1414 GPU_CLASS=0x030200 fake_gpu 2855:00:00.0 1414
+  stub vulkaninfo 'cat <<'"'"'EOF'"'"'
+GPU0:
+	apiVersion         = 1.2.363
+	driverVersion      = 26.3.1
+	vendorID           = 0x8086
+	deviceID           = 0x64a0
+	deviceType         = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+	deviceName         = Microsoft Direct3D12 (Intel(R) Arc(TM) 140V GPU (16GB))
+	driverID           = DRIVER_ID_MESA_DOZEN
+	driverName         = Dozen
+	driverInfo         = Mesa 26.3.1
+EOF'
+  is_wsl
+  eq "$(gpu_list | cut -f1,2,3,4)" "wsl:dxg0	intel	igpu	0"
+  has "$(gpu_list | cut -f6)" "Intel(R) Arc(TM) 140V GPU (16GB) (WSL/DXG)"
+  eq "$(gpu_backend igpu)" vulkan
+  eq "$(gpu_budget igpu 0 16000)" 8000
+  # llama.cpp sees the Dozen device name
+  local d="$TMP/lwsl"; fake_llama "$d" "  Vulkan0: Microsoft Direct3D12 (Intel(R) Arc(TM) 140V GPU (16GB)) (16384 MiB, 16000 MiB free)"
+  eq "$(llama_device "$d" vulkan intel igpu)" Vulkan0
+}
+
+t_wsl_vulkan_gpus_parses_devices_and_skips_software() { fake_root arch; mkdir -p "$ENCY_ROOT/dev" "$ENCY_ROOT/proc"
+  : >"$ENCY_ROOT/dev/dxg"; printf 'Linux version 6.6.0-microsoft-standard-WSL2\n' >"$ENCY_ROOT/proc/version"
+  stub vulkaninfo 'cat <<'"'"'EOF'"'"'
+GPU0:
+	vendorID           = 0x8086
+	deviceType         = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+	deviceName         = Microsoft Direct3D12 (Intel Arc iGPU)
+	driverName         = Dozen
+GPU1:
+	vendorID           = 0x1002
+	deviceType         = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
+	deviceName         = Microsoft Direct3D12 (AMD Radeon RX)
+	driverName         = Dozen
+GPU2:
+	vendorID           = 0x8086
+	deviceType         = PHYSICAL_DEVICE_TYPE_CPU
+	deviceName         = llvmpipe (LLVM 20)
+	driverName         = llvmpipe
+EOF'
+  eq "$(wsl_vulkan_gpus | wc -l)" 2
+  eq "$(wsl_vulkan_gpus | cut -f2,3,4,5)" "$(printf 'wsl:dxg0\tintel\tigpu\t0\nwsl:dxg1\tamd\tamd\t0')"
+  has "$(wsl_vulkan_gpus | cut -f7)" "Intel Arc iGPU (WSL/DXG)"
+  # _wsl_vulkan_flush rejects Microsoft's basic adapter and software rasterizers
+  eq "$(_wsl_vulkan_flush 0x1414 PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU 'Microsoft Basic Render Driver' Dozen 0)" ""
+  eq "$(_wsl_vulkan_flush 0x8086 PHYSICAL_DEVICE_TYPE_CPU llvmpipe llvmpipe 0)" ""
+}
+
+t_wsl_no_vulkan_falls_back_to_cpu() { fake_root arch; mkdir -p "$ENCY_ROOT/dev" "$ENCY_ROOT/proc"
+  : >"$ENCY_ROOT/dev/dxg"; printf 'Linux version 6.6.0-microsoft-standard-WSL2\n' >"$ENCY_ROOT/proc/version"
+  hide vulkaninfo; eq "$(gpu_list)" ""
+  has "$(hw_report)" "WSL2"; has "$(hw_report)" "no usable GPU found"
+}
+
+t_wsl_gpu_packages_use_dozen() { fake_root arch
+  eq "$(gpu_packages arch intel)" "vulkan-icd-loader vulkan-intel"
+  mkdir -p "$ENCY_ROOT/dev"; : >"$ENCY_ROOT/dev/dxg"
+  eq "$(gpu_packages arch intel)" "vulkan-icd-loader vulkan-dzn vulkan-tools"
+  eq "$(gpu_packages arch nvidia)" "vulkan-icd-loader vulkan-dzn vulkan-tools"
+  eq "$(gpu_packages debian amd)" "libvulkan1 mesa-vulkan-drivers vulkan-tools"
+}
+
+t_wsl_nvidia_cuda_seen_without_vulkaninfo() { fake_root arch; mkdir -p "$ENCY_ROOT/dev" "$ENCY_ROOT/proc"
+  : >"$ENCY_ROOT/dev/dxg"; printf 'Linux version 6.6.0-microsoft-standard-WSL2\n' >"$ENCY_ROOT/proc/version"
+  hide vulkaninfo; fake_smi 01:00.0 4096 8.6 13
+  is_wsl; eq "$(gpu_list | cut -f1,2,3,4,5)" "$(printf 'wsl:dxg0\tnvidia\tnvidia\t4096\t8.6')"
+  has "$(gpu_list | cut -f6)" "NVIDIA Test GPU (WSL/DXG)"
+  eq "$(gpu_backend nvidia 8.6)" cuda13
+}

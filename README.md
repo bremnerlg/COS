@@ -45,6 +45,8 @@ Enter. Nothing appears on screen while you type a password; that is normal.
 - **Linux:** COS is made for Debian, Ubuntu and Arch Linux, and the systems based on them (Linux Mint, Pop!_OS,
   Manjaro, EndeavourOS). The installer also has package lists for Fedora and openSUSE. It needs Python 3.12 or
   newer, which means Debian 13 or Ubuntu 24.04 and later (`python3 --version` shows yours).
+- **Windows:** run COS inside WSL2 using the same Linux installer; see
+  [docs/INSTALL.md](docs/INSTALL.md#windows-with-wsl2) for the short setup and Windows GPU/audio notes.
 - **Graphics card (recommended):** a card with 4 GB of memory or more runs the assistants quickly. Without one,
   COS runs on the processor, which works but is slow. On an **NVIDIA** card, install NVIDIA's own driver first
   (your system's driver manager has it); the command `nvidia-smi` must show your card.

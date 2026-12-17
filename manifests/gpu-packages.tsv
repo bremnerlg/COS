@@ -14,3 +14,19 @@ suse	amd	libvulkan1 libvulkan_radeon
 alpine	nvidia	vulkan-loader vulkan-loader-dev vulkan-headers shaderc
 alpine	intel	vulkan-loader mesa-vulkan-intel vulkan-loader-dev vulkan-headers shaderc
 alpine	amd	vulkan-loader mesa-vulkan-ati vulkan-loader-dev vulkan-headers shaderc
+# WSL2 (GPU paravirtualization /dev/dxg): Mesa Dozen (dzn) Vulkan-over-D3D12 exposes the Windows GPU
+wsl-arch	nvidia	vulkan-icd-loader vulkan-dzn vulkan-tools
+wsl-arch	intel	vulkan-icd-loader vulkan-dzn vulkan-tools
+wsl-arch	amd	vulkan-icd-loader vulkan-dzn vulkan-tools
+wsl-debian	nvidia	libvulkan1 mesa-vulkan-drivers vulkan-tools
+wsl-debian	intel	libvulkan1 mesa-vulkan-drivers vulkan-tools
+wsl-debian	amd	libvulkan1 mesa-vulkan-drivers vulkan-tools
+wsl-fedora	nvidia	vulkan-loader mesa-vulkan-drivers vulkan-tools
+wsl-fedora	intel	vulkan-loader mesa-vulkan-drivers vulkan-tools
+wsl-fedora	amd	vulkan-loader mesa-vulkan-drivers vulkan-tools
+wsl-suse	nvidia	libvulkan1 Mesa-libd3d vulkan-tools
+wsl-suse	intel	libvulkan1 Mesa-libd3d vulkan-tools
+wsl-suse	amd	libvulkan1 Mesa-libd3d vulkan-tools
+wsl-alpine	nvidia	vulkan-loader mesa-vulkan-dzn vulkan-loader-dev vulkan-headers shaderc vulkan-tools
+wsl-alpine	intel	vulkan-loader mesa-vulkan-dzn vulkan-loader-dev vulkan-headers shaderc vulkan-tools
+wsl-alpine	amd	vulkan-loader mesa-vulkan-dzn vulkan-loader-dev vulkan-headers shaderc vulkan-tools

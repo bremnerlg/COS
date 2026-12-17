@@ -16,15 +16,21 @@ for _ency_lib in core sys ui fetch catalog steps; do . "$ENCY_REPO/lib/$_ency_li
 trap 'log "failed at line $LINENO: $BASH_COMMAND"' ERR
 
 hw_report() {
-  local addr ven kind vram cc name n=0
-  printf 'System: %s (%s), %s, %s cores%s, %s RAM\nFree disk in %s: %s\nGraphics, best first:\n' \
-    "$(os_family)" "$(os_id | awk '{print $1}')" "$(arch)" "$(cpu_cores)" "$(cpu_flag avx2 && echo ', AVX2')" \
+  local addr ven kind vram cc name n=0 wsl=""
+  is_wsl && wsl=", WSL2"
+  printf 'System: %s (%s)%s, %s, %s cores%s, %s RAM\nFree disk in %s: %s\nGraphics, best first:\n' \
+    "$(os_family)" "$(os_id | awk '{print $1}')" "$wsl" "$(arch)" "$(cpu_cores)" "$(cpu_flag avx2 && echo ', AVX2')" \
     "$(human "$(ram_mib)")" "$HOME" "$(human "$(disk_free_mib "$HOME")")"
   while IFS=$'\t' read -r addr ven kind vram cc name; do
     [ -n "$addr" ] || continue; n=$((n + 1))
     printf '  %d. %s: %s, %s\n' "$n" "$name" "$(gpu_memory_label "$kind" "$vram")" "$(backend_label "$(gpu_backend "$kind" "$cc")")"
   done <<<"$(gpu_list)"
-  [ "$n" -gt 0 ] || printf '  none found: the model runs on the CPU\n'
+  if [ "$n" -eq 0 ]; then
+    printf '  none found: the model runs on the CPU\n'
+    if is_wsl; then
+      printf '  (WSL2 detected but no usable GPU found: install vulkan-tools (for vulkaninfo) and a Vulkan ICD such as vulkan-dzn/mesa-vulkan-drivers, then check /dev/dxg and the Windows GPU driver; verify with: vulkaninfo --summary)\n'
+    fi
+  fi
 }
 
 # gpu_memory_label KIND VRAM_MIB: "4.0 GB VRAM", "shares RAM" or "VRAM unknown"
