@@ -284,8 +284,11 @@ Pi's own limit subtracts an estimate of the prompt that runs high, while llama-s
   `<!-- cos:end -->`; a reinstall replaces only that block. Write your own rules outside it, below the end
   marker. They are yours: no reinstall changes them. The first install over a file without the markers backs it up
   (`AGENTS.md.bak-<time>`) and keeps the lines that no version of COS's file has below the block.
-- The persona extension moves your rules to the end of the system prompt, next to the conversation, where a small
-  model follows them best. A line in them that starts with `Reminder:` is also added to every message you send.
+- Inside the block, the section between `<!-- persona: ... -->` and `<!-- /persona -->` is the assistant's identity
+  and response style. COS ships a neutral one; replace it with your own (who the assistant is, how it addresses you,
+  how replies end) and a reinstall keeps your version.
+- The persona extension moves the persona section and your rules to the end of the system prompt, next to the
+  conversation, where a small model follows them best. A line in them that starts with `Reminder:` is also added to every message you send.
 - `~/.config/cos/agent.json` holds the models' names and the language style. Every model ships named (C3P0,
   WALL-E, COS, Skynet); `/name` in Pi renames the model in use. The style is formal British English with no slang by
   default; add `"style": "..."` to the file to change it. `settings.json` keeps your own values across reinstalls

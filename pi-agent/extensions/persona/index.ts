@@ -1,6 +1,6 @@
 /**
- * persona: the user's own rules in AGENTS.md (everything outside the cos:begin/end block that
- * install.sh manages) are what a small model forgets first: in the middle of the system prompt they sit thousands of
+ * persona: the user's own rules in AGENTS.md (the persona section, and everything outside the cos:begin/end block
+ * that install.sh manages) are what a small model forgets first: in the middle of the system prompt they sit thousands of
  * tokens away from the conversation, behind tool schemas and harness rules. This extension
  *  - takes them out of the AGENTS.md copy in the system prompt and places them last, right before the conversation,
  *    under a header saying they win over the generic style rules above;
@@ -17,6 +17,18 @@ import { type Identity, identityText, loadIdentity, saveName, validName } from "
 
 export const BEGIN = "<!-- cos:begin -->";
 export const END = "<!-- cos:end -->";
+// the persona section inside the block: identity and response style, the user's own version kept by install.sh
+export const PERSONA_BEGIN = "<!-- persona:";
+export const PERSONA_END = "<!-- /persona -->";
+
+/** the block without its persona section, and the persona text ("" when there is none) */
+export function splitPersona(block: string): { block: string; persona: string } {
+  const b = block.indexOf(PERSONA_BEGIN), e = block.indexOf(PERSONA_END);
+  if (b < 0 || e < b) return { block: block.trim(), persona: "" };
+  const open = block.indexOf("\n", b);
+  const persona = block.slice(open < 0 || open > e ? e : open + 1, e).trim();
+  return { block: (block.slice(0, b) + block.slice(e + PERSONA_END.length)).trim(), persona };
+}
 const HEADER =
   "The user's own standing rules. Follow them in every reply; where an instruction above says otherwise about " +
   "identity, address, tone or how a reply ends, these rules win.";
@@ -28,9 +40,10 @@ export function placeRules(prompt: string, id?: Identity): { prompt: string; rul
   const out = prompt.replace(re, (all, open: string, body: string, close: string) => {
     const b = body.indexOf(BEGIN), e = body.indexOf(END);
     if (b < 0 || e < b) return all;
-    const own = (body.slice(0, b) + "\n" + body.slice(e + END.length)).trim();
+    const { block, persona } = splitPersona(body.slice(b + BEGIN.length, e));
+    const own = [persona, (body.slice(0, b) + "\n" + body.slice(e + END.length)).trim()].filter(Boolean).join("\n\n");
     if (own) rules = rules ? `${rules}\n\n${own}` : own;
-    return open + body.slice(b + BEGIN.length, e).trim() + close;
+    return open + block + close;
   });
   let tail = id ? `\n\n<identity>\n${identityText(id)}\n</identity>` : "";
   if (rules) tail += `\n\n<user_rules>\n${HEADER}\n\n${rules}\n</user_rules>`;

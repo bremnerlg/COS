@@ -149,7 +149,9 @@ t_newest_zim_and_ticked() { local z="$TMP/z"; mkdir -p "$z/sub"
   ticked "dictation speak" speak; fails ticked "dictation speak" spea; fails ticked "" x; }
 t_install_pi_agent_keeps_user_settings_and_rules() { setup_cfg; local a="$HOME/.local/share/cos/agent"; mkdir -p "$a"
   printf '{"defaultModel": "qwen3.5-4b-uabl", "theme": "dark"}\n' >"$a/settings.json"
-  { sed -n '1,4p' "$ENCY_REPO/pi-agent/AGENTS.md"; printf '\n# Personality\nAddress the user as Sir.\n\n'; sed -n '5,$p' "$ENCY_REPO/pi-agent/AGENTS.md"; } >"$a/AGENTS.md"
+  # the user's lines after the persona section of an unmarked file (lines inside it count as the persona)
+  { sed -n '1,/<!-- \/persona -->/p' "$ENCY_REPO/pi-agent/AGENTS.md"; printf '\n# Personality\nAddress the user as Sir.\n\n'
+    sed -n '/<!-- \/persona -->/,$p' "$ENCY_REPO/pi-agent/AGENTS.md" | tail -n +2; } >"$a/AGENTS.md"
   install_pi_agent 2>/dev/null
   eq "$(pi_json "$a/settings.json" 'd["defaultModel"]')" qwen3.5-4b-uabl; eq "$(pi_json "$a/settings.json" 'd["theme"]')" dark
   eq "$(pi_json "$a/settings.json" 'd["defaultThinkingLevel"]')" medium                  # the repo fills what is missing
@@ -163,8 +165,20 @@ t_install_pi_agent_keeps_user_settings_and_rules() { setup_cfg; local a="$HOME/.
   has "$(cat "$a/AGENTS.md")" "MAP OF THIS MACHINE"; eq "$(tail -1 "$a/AGENTS.md")" "One more rule."
   eq "$(grep -c 'Address the user as Sir' "$a/AGENTS.md")" 1; eq "$(ls "$a"/AGENTS.md.bak-* | wc -l)" 1
   ENCY_DRY_RUN=1; has "$(install_pi_agent 2>&1)" "keep your settings"; }
+t_install_pi_agent_keeps_the_users_persona() { setup_cfg; local a="$HOME/.local/share/cos/agent"; mkdir -p "$a"
+  install_pi_agent 2>/dev/null; has "$(cat "$a/AGENTS.md")" "You are an assistant in COS (Central Operating System)"
+  python3 - "$a/AGENTS.md" <<'PY'
+import sys
+f = sys.argv[1]; t = open(f).read()
+a, b = t.index("<!-- persona:"), t.index("<!-- /persona -->")
+open(f, "w").write(t[:a] + "<!-- persona: mine -->\n# Identity\nYou are AM. Address me as Sir.\n" + t[b:])
+PY
+  install_pi_agent 2>/dev/null
+  has "$(cat "$a/AGENTS.md")" "You are AM. Address me as Sir."
+  eq "$(grep -c 'You are an assistant in COS (Central Operating System)' "$a/AGENTS.md")" 0; eq "$(grep -c '<!-- persona:' "$a/AGENTS.md")" 1
+  has "$(cat "$a/AGENTS.md")" "Wikipedia first"; }
 t_install_pi_agent_ignores_lines_of_older_repo_versions() { setup_cfg; local a="$HOME/.local/share/cos/agent" first; mkdir -p "$a"
-  first=$(git -C "$ENCY_REPO" log --reverse --format=%H -- pi-agent/AGENTS.md | head -1)
+  first=$(git -C "$ENCY_REPO" log --reverse --format=%H -- pi-agent/AGENTS.md); first=${first%%$'\n'*}   # no pipe: head would SIGPIPE git
   { git -C "$ENCY_REPO" show "$first:pi-agent/AGENTS.md"; printf '\nMy own rule.\n'; } >"$a/AGENTS.md"
   install_pi_agent 2>/dev/null
   eq "$(sed -n '/<!-- cos:end -->/,$p' "$a/AGENTS.md" | grep -v '^$' | tail -n +2)" "My own rule."; }

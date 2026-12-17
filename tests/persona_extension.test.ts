@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 const dir = mkdtempSync(join(tmpdir(), "persona-"));
 process.env.COS_AGENT_FILE = join(dir, "agent.json");
-const { BEGIN, END, placeRules, reminderOf } = await import("../pi-agent/extensions/persona/index.ts");
+const { BEGIN, END, PERSONA_BEGIN, PERSONA_END, placeRules, reminderOf } = await import("../pi-agent/extensions/persona/index.ts");
 const { DEFAULT_STYLE, loadIdentity } = await import("../pi-agent/extensions/persona/identity.ts");
 
 const agents = (own: string) =>
@@ -104,4 +104,14 @@ test("each model has its own name; /name renames the one in use and keeps the ot
   const r = await emit("before_agent_start", { messageType: "user", prompt: "hi", systemPrompt: PROMPT("") });
   assert.match(r.systemPrompt, /Your name is Mother\./);
   await name.handler("Skynet", ctx);
+});
+
+test("the persona section inside the block counts as the user's own rules: it moves to the end, before the rules below", () => {
+  const body = `${PERSONA_BEGIN} mine -->\n# Identity\nYou are AM.\n${PERSONA_END}\n# About the user\nWrites C99.`;
+  const prompt = PROMPT("Own rule below.").replace("# About the user\nWrites C99.", body);
+  const { prompt: out, rules } = placeRules(prompt);
+  assert.equal(rules, "# Identity\nYou are AM.\n\nOwn rule below.");
+  assert.ok(!out.includes(PERSONA_BEGIN) && !out.includes(PERSONA_END));
+  assert.ok(out.indexOf("Writes C99.") < out.indexOf("<user_rules>"));
+  assert.ok(out.trimEnd().endsWith("Own rule below.\n</user_rules>"));
 });

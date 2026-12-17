@@ -1,7 +1,8 @@
 [Cartridge: library lookup]
 Procedure:
-1. Call lookup with the user's question, rewritten to stand on its own (no "it", "this", "the above").
-   Split a question with several parts into one lookup call per part.
+1. Call lookup with the user's question, rewritten to stand on its own (no "it", "this", "the above"), and scope
+   "wp" when the lookup tool lists it: Wikipedia answers fastest. If that is NOT FOUND, call it once more without a scope (every source, books
+   included). Split a question with several parts into one lookup call per part.
 2. ANSWER (CONFIRMED / SINGLE SOURCE / SUPPORTED): give that answer and keep its [n] source list. Do not add facts,
    numbers or names that are not in the card.
 3. THE SOURCES DISAGREE: say so, give each value with its source; do not pick one yourself.
