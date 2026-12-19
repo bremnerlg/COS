@@ -304,4 +304,6 @@ def main():
     if empty: print("no text layer (need OCR):", *empty, sep="\n  ")
 
 
-main()
+# guarded: worker processes import this file (Python 3.14 starts them with forkserver)
+if __name__ == "__main__":
+    main()

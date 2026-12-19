@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""cos-job: research questions in the background and keep the answers in your notebook.
+
+  cos-job add QUESTION   queue a question; COS researches it (research mode) while you do other things
+  cos-job list           the jobs: queued, running, done or failed, newest last
+  cos-job show ID        a job's answer (or why it failed)
+  cos-job run            work through the queue (cos-job add starts this when it is not running)
+
+Jobs run one at a time, each for at most 30 minutes. A finished answer is saved as a note in the "COS notebook"
+folder of the books folder (LOOKUP_BOOKS in ~/.config/cos/env), under YYYY-MM/, and books-index adds it to kb, so
+later questions find it. A desktop notification says when each job ends; its "Open note" action opens the note.
+The model server answers one request at a time, so questions asked in COS while a job runs wait for the job's
+current step. Job files are kept in ~/.local/state/cos/jobs/.
+"""
+import fcntl, json, os, re, subprocess, sys, time
+
+HOME = os.path.expanduser("~")
+STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state"), "cos", "jobs")
+COS = os.environ.get("COS_JOB_COS") or os.path.join(HOME, ".local/bin/cos")
+BOOKS_INDEX = os.path.join(HOME, ".local/bin/books-index")
+ENV_FILE = os.path.join(HOME, ".config/cos/env")
+JOB_TIMEOUT = int(os.environ.get("COS_JOB_TIMEOUT", 30 * 60))
+NOTEBOOK = "COS notebook"
+
+
+def books_folder():
+    """The books folder from COS's env file (LOOKUP_BOOKS), or None."""
+    try:
+        for line in open(ENV_FILE, errors="replace"):
+            m = re.match(r'\s*LOOKUP_BOOKS=["\']?([^"\'\n]*)', line)
+            if m and m.group(1): return m.group(1)
+    except OSError:
+        pass
+    return None
+
+
+def job_dir(jid):
+    """The folder holding one job's files: question, state, events.jsonl and answer.md."""
+    return os.path.join(STATE, jid)
+
+
+def read(path, default=""):
+    """A file's text, or default when it does not exist."""
+    try:
+        return open(path, errors="replace").read()
+    except OSError:
+        return default
+
+
+def write(path, text):
+    """Write a file atomically (a reader never sees half of it)."""
+    open(path + ".tmp", "w").write(text)
+    os.replace(path + ".tmp", path)
+
+
+def jobs():
+    """The job ids, oldest first (ids start with their creation time)."""
+    return sorted(d for d in os.listdir(STATE) if os.path.isfile(os.path.join(STATE, d, "question"))) if os.path.isdir(STATE) else []
+
+
+def final_text(events):
+    """The last non-empty assistant text in a COS JSON event stream."""
+    text = ""
+    for line in read(events).splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        m = e.get("message") or {}
+        if e.get("type") == "message_end" and m.get("role") == "assistant":
+            t = "\n".join(c.get("text", "") for c in m.get("content", []) if c.get("type") == "text").strip()
+            if t: text = t
+    return text
+
+
+def slug(text):
+    """A short file-name form of a question."""
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60] or "question"
+
+
+def save_note(jid, question, answer):
+    """Write the answer into the notebook and return the note's path (None without a books folder)."""
+    books = books_folder()
+    if not books or not os.path.isdir(books):
+        return None
+    day = time.strftime("%Y-%m-%d")
+    folder = os.path.join(books, NOTEBOOK, day[:7])
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"{day}-{slug(question)}.md")
+    write(path, f"# {question}\n\n_Researched by COS on {day} (background job {jid})._\n\n{answer}\n")
+    return path
+
+
+def notify(title, body, note=None):
+    """A desktop notification; with a note, its Open note action opens it. Never blocks the queue."""
+    script = 'a=$(notify-send -a COS -A open="Open note" "$1" "$2"); [ "$a" = open ] && [ -n "$3" ] && xdg-open "$3"' \
+        if note else 'notify-send -a COS "$1" "$2"'
+    try:
+        subprocess.Popen(["sh", "-c", script, "sh", title, body, note or ""], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
+def run_one(jid):
+    """Research one queued question with COS in research mode, then save, index and announce the answer."""
+    d = job_dir(jid)
+    question = read(os.path.join(d, "question")).strip()
+    write(os.path.join(d, "state"), "running")
+    events = os.path.join(d, "events.jsonl")
+    try:
+        with open(events, "w") as out:
+            code = subprocess.run([COS, "--mode", "json", f"/research {question}"], cwd=HOME, stdin=subprocess.DEVNULL,
+                                  stdout=out, stderr=subprocess.DEVNULL, timeout=JOB_TIMEOUT).returncode
+    except subprocess.TimeoutExpired:
+        code = "timeout"
+    except OSError as e:
+        code = str(e)
+    answer = final_text(events)
+    if not answer:
+        why = f"no answer (COS exit {code})" if code != "timeout" else f"no answer within {JOB_TIMEOUT // 60} minutes"
+        write(os.path.join(d, "answer.md"), why + "\n"); write(os.path.join(d, "state"), "failed")
+        notify("COS research failed", f"{question}\n{why}")
+        return
+    write(os.path.join(d, "answer.md"), answer + "\n")
+    note = save_note(jid, question, answer)
+    if note:
+        write(os.path.join(d, "note"), note)
+        if os.access(BOOKS_INDEX, os.X_OK):                        # only new or changed books are read, so this is quick
+            subprocess.run([BOOKS_INDEX], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    write(os.path.join(d, "state"), "done")
+    notify("COS research done", question, note)
+
+
+def run_queue():
+    """Work through the queued jobs one at a time; a second worker exits at once (a lock file guards the queue)."""
+    os.makedirs(STATE, exist_ok=True)
+    lock = open(os.path.join(STATE, "worker.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return 0
+    while True:
+        queued = [j for j in jobs() if read(os.path.join(job_dir(j), "state")).strip() == "queued"]
+        if not queued:
+            return 0
+        run_one(queued[0])
+
+
+def add(question):
+    """Queue a question, start the worker if it is not running, and print the job's id."""
+    os.makedirs(STATE, exist_ok=True)
+    jid = time.strftime("%Y%m%d-%H%M%S-") + slug(question)[:20]
+    os.makedirs(job_dir(jid))
+    write(os.path.join(job_dir(jid), "question"), question + "\n")
+    write(os.path.join(job_dir(jid), "state"), "queued")
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "run"], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    print(jid)
+    return 0
+
+
+def main(argv):
+    """Parse the command line and run one command."""
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__); return 0 if argv else 2
+    cmd = argv[0]
+    if cmd == "add" and len(argv) > 1:
+        return add(" ".join(argv[1:]).strip())
+    if cmd == "run":
+        return run_queue()
+    if cmd == "list":
+        for j in jobs():
+            print(f"{j}  {read(os.path.join(job_dir(j), 'state')).strip():<8}{read(os.path.join(job_dir(j), 'question')).strip()}")
+        return 0
+    if cmd == "show" and len(argv) > 1:
+        d = job_dir(argv[1])
+        if not os.path.isdir(d): print(f"cos-job: no job {argv[1]}"); return 1
+        state = read(os.path.join(d, "state")).strip()
+        print(read(os.path.join(d, "answer.md")).rstrip() or f"({state})")
+        if read(os.path.join(d, "note")): print(f"\nnote: {read(os.path.join(d, 'note'))}")
+        return 0
+    print(__doc__); return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

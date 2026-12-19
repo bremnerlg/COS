@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""esp-board: build, flash and watch an ESP-IDF project on a connected ESP32 board.
+
+  esp-board ports                                   USB serial ports, each with its chip and MAC address
+  esp-board build DIR [--target CHIP]               idf.py build; prints the errors and warnings, then the image
+  esp-board describe DIR [--port PORT]              what a flash would do: chip, port, image and its size
+  esp-board flash DIR [--port PORT]                 idf.py flash
+  esp-board monitor [--port PORT] [--seconds N] [--until REGEX] [--elf FILE] [--no-reset]
+                                                    reset the board and print its serial output for up to N seconds
+                                                    (default 10), stopping early at REGEX or after a crash's reboot;
+                                                    Backtrace and MEPC/RA addresses are decoded with addr2line
+
+CHIP: esp32, esp32s3, esp32c3 or esp32c6. Without --port, the one connected board is used (an error lists them when
+there are several). Monitor output is cut to about 3,000 characters, keeping the start and the end; decoded backtraces
+are always shown. ESP-IDF v6.1 comes from ~/.espressif (installed by Espressif's installer, EIM), and every idf.py,
+esptool and addr2line call runs in its environment. Only the standard library is used; the serial port is opened
+with termios at 115200 baud.
+"""
+import fcntl, glob, json, os, re, select, struct, subprocess, sys, termios, time
+
+HOME = os.path.expanduser("~")
+ACTIVATE = os.environ.get("ESP_BOARD_ACTIVATE") or os.path.join(HOME, ".espressif/tools/activate_idf_v6.1.sh")
+PORT_GLOBS = os.environ.get("ESP_BOARD_PORTS", "/dev/ttyUSB*:/dev/ttyACM*").split(":")
+CHIPS = ("esp32", "esp32s3", "esp32c3", "esp32c6")
+MAX_OUT = 3000
+BAUD = termios.B115200
+ELF_XTENSA, ELF_RISCV = 94, 243                  # e_machine values in an ELF header
+_env = None
+
+
+def fail(msg, code=1):
+    """Print an error line and exit."""
+    print(f"esp-board: {msg}")
+    sys.exit(code)
+
+
+def idf_env():
+    """The environment ESP-IDF's activation script sets up (cached); exits when ESP-IDF is not installed."""
+    global _env
+    if _env is not None:
+        return _env
+    if not os.path.exists(ACTIVATE):
+        fail(f"ESP-IDF v6.1 is not installed ({ACTIVATE} is missing): run ./install.sh from the COS folder and tick "
+             "Developer tools on the Options screen")
+    p = subprocess.run(["bash", "-c", f'. "{ACTIVATE}" >/dev/null 2>&1 && env -0'], capture_output=True)
+    if p.returncode != 0:
+        fail(f"ESP-IDF's activation script failed: {ACTIVATE}")
+    _env = dict(kv.split("=", 1) for kv in p.stdout.decode(errors="replace").split("\0") if "=" in kv)
+    return _env
+
+
+def run_idf(argv, cwd=None, timeout=900):
+    """(exit code, combined output) of a program run in ESP-IDF's environment."""
+    try:
+        p = subprocess.run(argv, cwd=cwd, env=idf_env(), capture_output=True, text=True, errors="replace", timeout=timeout)
+        return p.returncode, p.stdout + p.stderr
+    except FileNotFoundError:
+        return 127, f"{argv[0]} not found in ESP-IDF's environment"
+    except subprocess.TimeoutExpired:
+        return 124, f"{argv[0]} did not finish within {timeout} s"
+
+
+def cut(text, limit=MAX_OUT):
+    """At most about limit characters: the start and the end, with a marker for what was left out."""
+    if len(text) <= limit:
+        return text
+    head = limit // 3
+    return text[:head] + f"\n...[{len(text) - limit} characters left out]...\n" + text[-(limit - head):]
+
+
+def list_ports():
+    """The USB serial device paths, sorted."""
+    return sorted(p for g in PORT_GLOBS for p in glob.glob(g))
+
+
+def probe(port):
+    """(chip, mac) of the board on port, from esptool's chip-id (which resets the board); '?' when unknown."""
+    code, out = run_idf(["python", "-m", "esptool", "--port", port, "chip-id"], timeout=60)
+    if code != 0 and "invalid choice" in out:                   # esptool before v5 spells it chip_id
+        code, out = run_idf(["python", "-m", "esptool", "--port", port, "chip_id"], timeout=60)
+    chip = re.search(r"(?:Chip type|Chip is):?\s*(ESP32[-\w]*)", out)
+    mac = re.search(r"MAC:\s*([0-9a-fA-F:]{17})", out)
+    if code != 0 and not chip:
+        last = [l for l in out.strip().splitlines() if l.strip()]
+        return "?", (last[-1] if last else f"esptool exit {code}")
+    return (chip.group(1) if chip else "?"), (mac.group(1) if mac else "?")
+
+
+def choose_port(port):
+    """The port to use: the given one, else the only connected board; exits with the list otherwise."""
+    if port:
+        if not os.path.exists(port): fail(f"{port} does not exist; connected: {', '.join(list_ports()) or 'none'}")
+        return port
+    ports = list_ports()
+    if not ports:
+        fail("no board found: connect it by USB (a data cable, not a charge-only one), then run esp-board ports")
+    if len(ports) > 1:
+        fail(f"several boards are connected ({', '.join(ports)}): say which with --port")
+    return ports[0]
+
+
+def cmd_ports():
+    """Print every connected port with its chip and MAC address."""
+    ports = list_ports()
+    if not ports:
+        print("no boards connected (no /dev/ttyUSB* or /dev/ttyACM*)"); return 0
+    for p in ports:
+        if not os.access(p, os.R_OK | os.W_OK):
+            print(f"{p}: no permission (join the group that owns it, e.g. uucp or dialout, then log in again)"); continue
+        chip, mac = probe(p)
+        print(f"{p}: {chip}, MAC {mac}")
+    return 0
+
+
+def project_target(d):
+    """The chip a project is configured for (CONFIG_IDF_TARGET in its sdkconfig), or None."""
+    try:
+        m = re.search(r'^CONFIG_IDF_TARGET="(\w+)"', open(os.path.join(d, "sdkconfig")).read(), re.M)
+        return m.group(1) if m else None
+    except OSError:
+        return None
+
+
+def image_of(d):
+    """(app image path, its size in bytes, ELF path, target) from a built project's build/project_description.json."""
+    try:
+        desc = json.load(open(os.path.join(d, "build", "project_description.json")))
+    except (OSError, ValueError):
+        return None
+    build = desc.get("build_dir") or os.path.join(d, "build")
+    image = os.path.join(build, desc.get("app_bin", ""))
+    elf = os.path.join(build, desc.get("app_elf", ""))
+    size = os.path.getsize(image) if os.path.isfile(image) else 0
+    return image, size, elf, desc.get("target", project_target(d) or "?")
+
+
+def cmd_build(d, target):
+    """Build the project (setting its target first when another one is asked for) and print problems and the image."""
+    if not os.path.isfile(os.path.join(d, "CMakeLists.txt")):
+        fail(f"{d} is not an ESP-IDF project (no CMakeLists.txt)")
+    if target and target != project_target(d):
+        if target not in CHIPS: fail(f"unknown target {target} (one of {', '.join(CHIPS)})")
+        code, out = run_idf(["idf.py", "set-target", target], cwd=d)
+        if code != 0:
+            print(cut(out)); fail(f"idf.py set-target {target} failed (exit {code})")
+    code, out = run_idf(["idf.py", "build"], cwd=d)
+    problems = [l for l in out.splitlines() if re.search(r"\b(error|warning)\b", l, re.I)]
+    if problems:
+        print(cut("\n".join(problems)))
+    if code != 0:
+        if not problems: print(cut(out))
+        print(f"BUILD FAILED (exit {code})"); return 1
+    img = image_of(d)
+    print(f"BUILD OK: {os.path.relpath(img[0], d)}, {img[1]} bytes, target {img[3]}" if img else "BUILD OK")
+    return 0
+
+
+def describe(d, port):
+    """One line saying what flashing would do, or exits when the project is not built."""
+    img = image_of(d)
+    if not img or not img[1]:
+        fail(f"{d} is not built yet: run esp-board build {d}")
+    port = choose_port(port)
+    chip, mac = probe(port)
+    return f"flash {os.path.basename(img[0])} ({img[1]} bytes, built for {img[3]}) from {d} to {chip} (MAC {mac}) on {port}"
+
+
+def cmd_flash(d, port):
+    """Flash the built project to the board."""
+    port = choose_port(port)
+    if not image_of(d):
+        fail(f"{d} is not built yet: run esp-board build {d}")
+    code, out = run_idf(["idf.py", "-p", port, "flash"], cwd=d, timeout=300)
+    if code != 0:
+        print(cut(out)); print(f"FLASH FAILED (exit {code})"); return 1
+    img = image_of(d)
+    print(f"FLASHED {os.path.basename(img[0])} ({img[1]} bytes) to {port}")
+    return 0
+
+
+def open_serial(port):
+    """A raw 115200-baud file descriptor for the port (termios; settings a pseudo-terminal refuses are skipped)."""
+    try:
+        fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    except PermissionError:
+        fail(f"no permission for {port}: join the group that owns it (uucp or dialout), then log in again")
+    try:
+        a = termios.tcgetattr(fd)
+        a[0] = 0; a[1] = 0; a[3] = 0                              # raw input, output and local modes
+        a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+        a[4] = a[5] = BAUD
+        termios.tcsetattr(fd, termios.TCSANOW, a)
+    except termios.error:
+        pass
+    return fd
+
+
+def reset(fd):
+    """Reset the board into its program: EN pulled low through RTS while IO0 stays high (DTR released)."""
+    try:
+        fcntl.ioctl(fd, termios.TIOCMBIC, struct.pack("I", termios.TIOCM_DTR))
+        fcntl.ioctl(fd, termios.TIOCMBIS, struct.pack("I", termios.TIOCM_RTS))
+        time.sleep(0.1)
+        fcntl.ioctl(fd, termios.TIOCMBIC, struct.pack("I", termios.TIOCM_RTS))
+    except OSError:
+        pass                                                       # no modem lines (a pseudo-terminal, some USB bridges)
+
+
+def addresses(text):
+    """The code addresses worth decoding: the PCs of Backtrace pairs and the MEPC/RA registers of a RISC-V panic."""
+    out = []
+    for line in text.splitlines():
+        if "Backtrace:" in line:
+            out += re.findall(r"(0x[0-9a-fA-F]{8}):0x[0-9a-fA-F]{8}", line)
+        out += re.findall(r"\b(?:MEPC|RA)\s*:\s*(0x[0-9a-fA-F]{8})", line)
+    return list(dict.fromkeys(a.lower() for a in out))
+
+
+def decode(elf, addrs):
+    """addr2line's function and file:line for each address, using the toolchain that matches the ELF."""
+    try:
+        machine = struct.unpack_from("<H", open(elf, "rb").read(20), 18)[0]
+    except (OSError, struct.error):
+        return f"(backtrace not decoded: cannot read {elf})"
+    tool = {ELF_XTENSA: "xtensa-esp32-elf-addr2line", ELF_RISCV: "riscv32-esp-elf-addr2line"}.get(machine)
+    if not tool:
+        return f"(backtrace not decoded: unknown ELF machine {machine})"
+    code, out = run_idf([tool, "-pfiaC", "-e", elf, *addrs], timeout=60)
+    return out.strip() if code == 0 else f"(backtrace not decoded: {tool} exit {code})"
+
+
+def cmd_monitor(port, seconds, until, elf, do_reset):
+    """Print the board's serial output for up to seconds, stopping at until or after a crash reboots the board."""
+    port = choose_port(port)
+    fd = open_serial(port)
+    if do_reset: reset(fd)
+    stop = re.compile(until) if until else None
+    data, end, reason, crashed = "", time.time() + seconds, f"{seconds} s passed", False
+    try:
+        while time.time() < end:
+            r, _, _ = select.select([fd], [], [], 0.2)
+            if not r:
+                continue
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                break                                               # the device went away (board unplugged)
+            if not chunk:
+                break
+            data += chunk.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+            crashed = crashed or bool(re.search(r"Guru Meditation|abort\(\) was called|panic", data))
+            if stop and stop.search(data):
+                reason = f"saw {until!r}"; break
+            if crashed and "Rebooting..." in data:
+                reason = "the board crashed and rebooted"; break
+    finally:
+        os.close(fd)
+    print(cut(data.strip()) or "(no output)")
+    print(f"--- monitor stopped: {reason} ({port})")
+    addrs = addresses(data)
+    if addrs:
+        print("--- decoded backtrace:")
+        print(decode(elf, addrs) if elf else "(pass --elf build/APP.elf to decode " + " ".join(addrs) + ")")
+    return 0
+
+
+def main(argv):
+    """Parse the command line and run one command."""
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__); return 0 if argv else 2
+    opt = lambda k, d=None: argv[argv.index(k) + 1] if k in argv and argv.index(k) + 1 < len(argv) else d
+    cmd, rest = argv[0], [a for i, a in enumerate(argv[1:], 1) if not a.startswith("--") and not argv[i - 1].startswith("--")]
+    d = os.path.abspath(rest[0]) if rest else None
+    if cmd == "ports":
+        return cmd_ports()
+    if cmd in ("build", "describe", "flash") and not d:
+        fail(f"usage: esp-board {cmd} DIR", 2)
+    if cmd == "build":
+        return cmd_build(d, opt("--target"))
+    if cmd == "describe":
+        print(describe(d, opt("--port"))); return 0
+    if cmd == "flash":
+        return cmd_flash(d, opt("--port"))
+    if cmd == "monitor":
+        return cmd_monitor(opt("--port"), float(opt("--seconds", "10")), opt("--until"), opt("--elf"), "--no-reset" not in argv)
+    fail(f"unknown command {cmd} (esp-board --help)", 2)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

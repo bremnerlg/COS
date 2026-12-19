@@ -7,7 +7,7 @@ Writes into BUILD_DIR: mean.f32, vec1.bin (48 bytes per row), ids.u32 and, for S
 (20*log10(1+votes)). Interrupt and rerun at any time: it continues after the last complete row. Needs a running
 llama-server with the embedding model; see bin/lookup-build. Run with a Python that has NumPy.
 """
-import base64, json, os, sys, time, urllib.request
+import base64, json, os, sys, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -36,6 +36,8 @@ def rows(path, kind):
 
 
 def embed(port, texts):
+    """Unit vectors for texts. A text longer than one server slot's context (HTTP 400) is found by halving the batch,
+    then shortened by half until the server takes it; other errors are retried, then raised."""
     body = json.dumps({"input": [t or " " for t in texts], "encoding_format": "base64"}).encode()
     for attempt in range(5):
         try:
@@ -44,6 +46,13 @@ def embed(port, texts):
             v = np.vstack([np.frombuffer(base64.b64decode(x["embedding"]), dtype="<f4") for x in sorted(d, key=lambda x: x["index"])])
             if v.shape != (len(texts), DIM): raise ValueError(f"unexpected shape {v.shape}")
             return v / (np.linalg.norm(v, axis=1, keepdims=True) + 1e-9)
+        except urllib.error.HTTPError as e:
+            if e.code != 400: raise
+            if len(texts) > 1:
+                mid = len(texts) // 2
+                return np.vstack([embed(port, texts[:mid]), embed(port, texts[mid:])])
+            if len(texts[0]) < 16: raise
+            return embed(port, [texts[0][:len(texts[0]) // 2]])
         except Exception as e:                       # noqa: BLE001 - retried, then reported
             if attempt == 4: raise
             print(f"retry after {e!r}", flush=True)
@@ -95,4 +104,5 @@ def main():
     if os.path.getsize(vec) // (DIM // 8) != n: sys.exit("row count mismatch")
 
 
-main()
+if __name__ == "__main__":
+    main()

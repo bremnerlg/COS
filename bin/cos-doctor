@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""cos-doctor: check every part of COS and say how to fix what is missing or broken.
+
+  cos-doctor [--online]
+
+Prints one line per check: OK, OFF (a part not chosen in the installer), MISSING or BROKEN, then the part and what
+was found. Every MISSING or BROKEN line is followed by the command that fixes it. The checks cover:
+  - the model server: whether it runs, the llama.cpp build and the graphics card it uses, the active profile;
+  - the library: each Kiwix archive and its lookup index, the books, kb's sources, and archives or unfinished
+    downloads lying outside the archive folder;
+  - the tools that check answers: gcc, ESP-IDF v6.1 with its QEMU, ngspice, nasm, cppcheck, the RISC-V 64 tools,
+    and access to serial ports for ESP32 boards;
+  - voice and desktop control, when they were chosen in the installer.
+--online also checks that the web search tools can reach their service (a TLS handshake, no query is sent).
+Exit code: the number of MISSING and BROKEN checks. Only the standard library is used.
+"""
+import glob, grp, json, os, pwd, re, shutil, socket, ssl, struct, subprocess, sys
+from urllib.parse import urlparse
+
+HOME = os.path.expanduser("~")
+LOCAL_BIN = os.path.join(HOME, ".local/bin")
+CART = os.path.join(HOME, ".local/share/cartridges")
+ENV_FILE = os.path.join(HOME, ".config/cos/env")
+ANSWERS_FILE = os.path.join(HOME, ".config/cos/answers.env")
+IDF = os.path.join(HOME, ".espressif/v6.1/esp-idf")
+IDF_ACTIVATE = os.path.join(HOME, ".espressif/tools/activate_idf_v6.1.sh")
+QWEN_STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state"), "qwen-server")
+PROFILES = os.path.join(HOME, ".local/share/llm-models/profiles")
+BOOK_SOURCES = os.path.join(HOME, ".local/share/llm-models/books-text/.sources.tsv")   # written by books-index
+ZIM_MAGIC = 0x044D495A
+DEVTOOLS_FIX = "run ./install.sh from the COS folder and tick Developer tools on the Options screen"
+STRAY_DEPTH = 4                        # how deep under the home folder to look for misplaced archives
+
+rows = []                              # (status, part, detail, fix)
+
+
+def add(status, part, detail, fix=""):
+    """Record one check's result; fix is the command or step that repairs a MISSING or BROKEN part."""
+    rows.append((status, part, detail, fix))
+
+
+def read_kv(path):
+    """The KEY=value lines of an env or answers file (quotes removed); an absent file gives an empty dict."""
+    out = {}
+    try:
+        for line in open(path, errors="replace"):
+            m = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)", line)
+            if m: out[m.group(1)] = m.group(2).strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
+def run(argv, timeout=30):
+    """(exit code, combined output) of a program; 127 when it is missing, 124 when it ran past the timeout."""
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout)
+        return p.returncode, (p.stdout + p.stderr).strip()
+    except FileNotFoundError:
+        return 127, f"{argv[0]} not found"
+    except subprocess.TimeoutExpired:
+        return 124, f"{os.path.basename(argv[0])} did not finish within {timeout} s"
+
+
+def zim_header(path):
+    """(uuid hex, total length from the header) of a Kiwix archive, or None when the file is not one."""
+    try:
+        with open(path, "rb") as f:
+            h = f.read(80)
+    except OSError:
+        return None
+    if len(h) < 80 or struct.unpack_from("<I", h, 0)[0] != ZIM_MAGIC: return None
+    return h[8:24].hex(), struct.unpack_from("<Q", h, 72)[0] + 16
+
+
+def check_server(env):
+    """The model server: whether it runs, the llama.cpp build, the graphics card, and the active profile."""
+    code, out = run([os.path.join(LOCAL_BIN, "qwen-server"), "status"], timeout=15)
+    if code == 127:
+        add("MISSING", "model server", "qwen-server is not installed", "run ./install.sh from the COS folder")
+    else:
+        add("OK", "model server", out.splitlines()[0] if out else "not running (cos starts it)")
+    # the installer keeps each build in llama.cpp-TAG/BUILD/llama-TAG, BUILD being cuda13, cuda12, cuda, vulkan or cpu
+    llama = env.get("LLAMA_DIR", "")
+    build = os.path.basename(os.path.dirname(llama.rstrip("/"))) if llama else "unknown"
+    if not llama or not os.access(os.path.join(llama, "llama-server"), os.X_OK):
+        add("BROKEN", "llama.cpp", f"no llama-server in {llama or '(LLAMA_DIR not set)'}",
+            "run ./install.sh --config ~/.config/cos/answers.env from the COS folder")
+    else:
+        add("OK", "llama.cpp", f"{build} build, device {env.get('LLAMA_DEVICE') or 'default'}")
+    smi = shutil.which("nvidia-smi")
+    if smi:
+        code, out = run([smi, "--query-gpu=name,memory.used,memory.total", "--format=csv,noheader"], timeout=15)
+        gpu = out.splitlines()[0] if code == 0 and out else ""
+        if gpu and not build.startswith("cuda"):
+            add("BROKEN", "graphics card", f"{gpu}, but the model runs on the {build} build",
+                "run ./install.sh from the COS folder and choose the NVIDIA (CUDA) build")
+        elif gpu:
+            add("OK", "graphics card", gpu)
+    try:
+        profile = open(os.path.join(QWEN_STATE, "profile")).read().strip()
+    except OSError:
+        profile = "core"
+    conf = os.path.join(PROFILES, f"{profile}.conf")
+    if not os.path.exists(conf):
+        add("BROKEN", "profile", f"{profile}: no {conf}", "run ./install.sh from the COS folder")
+        return
+    text = open(conf, errors="replace").read()
+    ngl = re.search(r"(?m)^n-gpu-layers\s+(\d+)", text)
+    on_gpu = env.get("LLAMA_DEVICE", "").upper().startswith(("CUDA", "VULKAN"))
+    if ngl and ngl.group(1) == "0" and on_gpu:
+        add("BROKEN", "profile", f"{profile}: n-gpu-layers 0 although the device is {env['LLAMA_DEVICE']}",
+            "run ./install.sh from the COS folder (it renders the profiles again)")
+    else:
+        add("OK", "profile", f"{profile}" + (f", n-gpu-layers {ngl.group(1)}" if ngl else ""))
+
+
+def newest_archive(zims, prefix):
+    """The newest prefix*.zim in the archive folder (Kiwix names end in the dump's date), or None."""
+    hits = sorted(glob.glob(os.path.join(glob.escape(zims), f"{prefix}*.zim")))
+    return hits[-1] if hits else None
+
+
+def check_library(env):
+    """Each archive and its lookup index, the books index, kb's sources, and archives outside the archive folder."""
+    zims, index = env.get("LOOKUP_ZIMS", ""), env.get("LOOKUP_INDEX", "")
+    sources = os.path.join(CART, "lookup/sources.tsv")
+    if not zims or not os.path.isdir(zims):
+        add("MISSING", "archives", f"no archive folder ({zims or 'LOOKUP_ZIMS not set'})",
+            "run ./install.sh from the COS folder and choose the Kiwix downloads")
+    elif os.path.exists(sources):
+        found = 0
+        for line in open(sources, errors="replace"):
+            f = line.rstrip("\n").split("\t")
+            if line.startswith("#") or len(f) < 5 or f[1] == "bk": continue
+            key, prefix, label = f[0], f[2], f[4]
+            z = newest_archive(zims, prefix)
+            if not z: continue
+            found += 1
+            name, d = os.path.basename(z), os.path.join(index, key)
+            want = (zim_header(z) or ("", 0))[0]
+            try:
+                have = open(os.path.join(d, "zim.uuid")).read().strip()
+            except OSError:
+                have = ""
+            fix = f"cos-index archives {key}"
+            if not have:
+                add("MISSING", f"index {key}", f"{label}: no index for {name}", fix)
+            elif have != want:
+                add("BROKEN", f"index {key}", f"{label}: the index belongs to another archive than {name}", fix)
+            elif not os.path.exists(os.path.join(d, "vec1.bin")):
+                add("MISSING", f"index {key}", f"{label}: {name} has no vectors (meaning search is off; words still work)",
+                    fix + (" (hours)" if key in ("wp", "so") else ""))
+            else:
+                add("OK", f"index {key}", f"{label}: {name}")
+        if not found:
+            add("MISSING", "archives", f"no Kiwix archives in {zims}",
+                "run ./install.sh from the COS folder and choose the Kiwix downloads")
+    bk = os.path.join(index, "bk") if index else ""
+    if bk and os.path.exists(os.path.join(bk, "books.xapian")) and os.path.exists(os.path.join(bk, "vec1.bin")):
+        add("OK", "index bk", "books: lookup index built")
+    elif bk and os.path.exists(os.path.join(bk, "books.xapian")):
+        add("MISSING", "index bk", "books: no vectors (meaning search is off; words still work)", "cos-index archives bk")
+    elif env.get("LOOKUP_BOOKS"):
+        add("MISSING", "index bk", "books: no lookup index", "cos-index archives bk")
+    check_books(env.get("LOOKUP_BOOKS", ""))
+    check_kb()
+    check_stray_archives(zims)
+
+
+def check_books(books):
+    """The books folder: that it exists, and that every book books-index read is still there (a moved or deleted
+    book keeps its old text in the index until cos-index books runs)."""
+    if not books:
+        return
+    short = books.replace(HOME, "~", 1)
+    if not os.path.isdir(books):
+        add("BROKEN", "books folder", f"{short} does not exist (LOOKUP_BOOKS in ~/.config/cos/env)",
+            "set LOOKUP_BOOKS to the folder that holds the books, then run cos-index books")
+        return
+    try:
+        rows_ = [l.rstrip("\n").split("\t") for l in open(BOOK_SOURCES, errors="replace") if l.strip()]
+    except OSError:
+        rows_ = []
+    paths = [r[1] for r in rows_ if len(r) > 1]
+    inside = sum(1 for p in paths if p.startswith(books.rstrip("/") + "/"))
+    gone = sum(1 for p in paths if not os.path.exists(p))
+    if gone:
+        add("BROKEN", "books folder", f"{short}: {gone} of {len(paths)} indexed books are no longer where they were read",
+            "cos-index books")
+    else:
+        add("OK", "books folder", f"{short}: {inside} of {len(paths)} indexed books read from here")
+
+
+def check_kb():
+    """kb's sources: how many books and cards it searches, and the ESP-IDF docs (absent without ESP-IDF)."""
+    code, out = run([os.path.join(CART, "bin/kb"), "books"], timeout=60)
+    if code == 127:
+        add("MISSING", "kb", "kb is not installed", "run ./install.sh from the COS folder"); return
+    if code != 0:
+        add("BROKEN", "kb", (out.splitlines() or ["kb books failed"])[-1], "cos-index books"); return
+    lines = out.splitlines()
+    books = sum(1 for l in lines if l.startswith("book"))
+    cards = sum(1 for l in lines if l.startswith("card"))
+    add("OK" if books else "MISSING", "kb books", f"{books} books, {cards} reference cards",
+        "" if books else "copy books into the books folder, then run cos-index books")
+    idf = next((l for l in lines if l.startswith("idf")), "")
+    m = re.search(r"(\d+) documents", idf)
+    if m and m.group(1) != "0":
+        add("OK", "kb ESP-IDF docs", f"{m.group(1)} documents")
+    else:
+        add("MISSING", "kb ESP-IDF docs", "0 documents (ESP-IDF v6.1 is not installed)", DEVTOOLS_FIX)
+
+
+def check_stray_archives(zims):
+    """Archives and unfinished downloads under the home folder but outside the archive folder: the lookup never
+    sees them. A finished one only needs moving; an unfinished one can be deleted (the installer starts again)."""
+    keep = os.path.realpath(zims) if zims else ""
+    for root, dirs, files in os.walk(HOME):
+        depth = root[len(HOME):].count(os.sep)
+        dirs[:] = [] if depth >= STRAY_DEPTH - 1 else \
+            [d for d in dirs if not d.startswith(".") and os.path.realpath(os.path.join(root, d)) != keep]
+        for f in files:
+            if not (f.endswith(".zim") or f.endswith(".zim.part")): continue
+            p = os.path.join(root, f)
+            h, size = zim_header(p), os.path.getsize(p)
+            short = p.replace(HOME, "~", 1)
+            final = re.sub(r"\.part$", "", f)
+            if h and size == h[1]:
+                add("BROKEN", "stray archive", f"{short} is a complete archive outside the archive folder",
+                    f"mv '{p}' '{os.path.join(zims or '~/cos-data/kiwix', final)}'")
+            else:
+                done = f"{size / h[1]:.1%}" if h else "unreadable"
+                add("BROKEN", "stray archive", f"{short} is an unfinished download ({done})",
+                    f"rm '{p}' (the installer downloads it again when it is chosen)")
+
+
+def check_tools():
+    """The programs that check answers, and access to serial ports for ESP32 boards."""
+    for name, why in (("gcc", "C checks"), ("ngspice", "circuit simulation"), ("nasm", "NASM-syntax x86 assembly"),
+                      ("cppcheck", "C static analysis")):
+        path = shutil.which(name)
+        add("OK" if path else "MISSING", name, path or f"not installed ({why})", "" if path else DEVTOOLS_FIX)
+    rv64 = [n for n in ("riscv64-linux-gnu-gcc", "qemu-riscv64") if not shutil.which(n)]
+    add("MISSING" if rv64 else "OK", "RISC-V 64", ("missing " + ", ".join(rv64)) if rv64 else "cross gcc and qemu-user",
+        DEVTOOLS_FIX if rv64 else "")
+    if os.path.isdir(os.path.join(IDF, "components")) and os.path.exists(IDF_ACTIVATE):
+        add("OK", "ESP-IDF", IDF.replace(HOME, "~", 1))
+    else:
+        add("MISSING", "ESP-IDF", "v6.1 not installed (esp_reg, ESP builds and the ESP-IDF docs need it)", DEVTOOLS_FIX)
+    qemu = [n for n in ("qemu-xtensa", "qemu-riscv32")
+            if not glob.glob(os.path.join(HOME, ".espressif/tools/tools", n, "*/qemu/bin/qemu-system-*"))]   # where asm-run looks
+    add("MISSING" if qemu else "OK", "ESP32 QEMU", ("missing " + ", ".join(qemu)) if qemu else "xtensa and riscv32",
+        DEVTOOLS_FIX if qemu else "")
+    ports = glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*")
+    group = grp.getgrgid(os.stat(ports[0]).st_gid).gr_name if ports else \
+        next((g for g in ("uucp", "dialout") if g in {e.gr_name for e in grp.getgrall()}), "")
+    if not group: return
+    user = pwd.getpwuid(os.getuid()).pw_name
+    active = {grp.getgrgid(g).gr_name for g in os.getgroups()}             # the groups this login has
+    listed = {e.gr_name for e in grp.getgrall() if user in e.gr_mem}        # the groups /etc/group gives the user
+    if group in active:
+        add("OK", "serial ports", f"member of {group}" + (f" ({', '.join(ports)})" if ports else ""))
+    elif group in listed:
+        add("MISSING", "serial ports", f"added to {group}, but this login started before that",
+            "log out and back in")
+    else:
+        add("MISSING", "serial ports", f"not in the {group} group: ESP32 boards cannot be flashed or monitored",
+            f"sudo usermod -aG {group} {user}, then log out and back in")
+
+
+def check_features(answers):
+    """Voice and desktop control: checked when chosen in the installer, OFF otherwise."""
+    if answers.get("VOICE") == "yes":
+        code, out = run([os.path.join(LOCAL_BIN, "cos-voice"), "selftest"], timeout=90)
+        # the verdict line ("ok: recognized ..." or "FAIL: ..."); the preset checks follow it
+        last = next((l for l in out.splitlines() if l.startswith(("ok:", "FAIL"))), (out.splitlines() or [""])[-1])
+        if code == 0: add("OK", "voice", last or "selftest passed")
+        else: add("BROKEN", "voice", last or f"selftest exit {code}", "cos-voice selftest (details), see docs/VOICE.md")
+    else:
+        add("OFF", "voice", "not chosen in the installer")
+    # no DESKTOP answer means "auto": installed on an Omarchy desktop, so check it when cos-desktop is there
+    desktop = os.path.join(LOCAL_BIN, "cos-desktop")
+    if answers.get("DESKTOP") == "yes" or (answers.get("DESKTOP", "auto") == "auto" and os.path.exists(desktop)):
+        code, out = run([desktop, "status"], timeout=20)
+        try:
+            r = json.loads(out.splitlines()[-1])
+        except (ValueError, IndexError):
+            r = {"ok": False, "error": out[-120:] or f"exit {code}"}
+        if r.get("ok"): add("OK", "desktop", r.get("observation", ""))
+        else: add("BROKEN", "desktop", r.get("error") or "status failed", "cos-desktop status (details), see docs/DESKTOP.md")
+    else:
+        add("OFF", "desktop", "not chosen in the installer")
+
+
+def check_web():
+    """Whether the web search service is reachable: a TLS handshake with the host the web tools use."""
+    if os.environ.get("SEARXNG_URL"): host = urlparse(os.environ["SEARXNG_URL"]).hostname or ""
+    elif os.environ.get("TAVILY_API_KEY"): host = "api.tavily.com"
+    elif os.environ.get("BRAVE_API_KEY"): host = "api.search.brave.com"
+    else: host = "mcp.exa.ai"
+    try:
+        with socket.create_connection((host, 443), timeout=5) as s:
+            with ssl.create_default_context().wrap_socket(s, server_hostname=host):
+                pass
+        add("OK", "web", f"{host} reachable")
+    except OSError as e:
+        add("MISSING", "web", f"{host} not reachable ({e.__class__.__name__}): web tools are off, the library still works",
+            "check the network connection")
+
+
+def main(argv):
+    """Run every check, print the table and the fixes, and exit with the number of problems."""
+    if "-h" in argv or "--help" in argv:
+        print(__doc__); return 0
+    env, answers = read_kv(ENV_FILE), read_kv(ANSWERS_FILE)
+    if not env:
+        add("MISSING", "COS", f"{ENV_FILE} not found: COS is not installed", "run ./install.sh from the COS folder")
+    check_server(env)
+    check_library(env)
+    check_tools()
+    check_features(answers)
+    if "--online" in argv: check_web()
+    else: add("OFF", "web", "not checked (cos-doctor --online checks it)")
+    width = max(len(r[1]) for r in rows)
+    for status, part, detail, fix in rows:
+        print(f"{status:<8}{part:<{width + 2}}{detail}")
+        if fix: print(f"{'':<8}{'':<{width + 2}}fix: {fix}")
+    problems = sum(1 for r in rows if r[0] in ("MISSING", "BROKEN"))
+    print(f"\n{problems} problem{'s' if problems != 1 else ''}" if problems else "\nno problems found")
+    return min(problems, 125)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
