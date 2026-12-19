@@ -21,6 +21,8 @@ Item checks ("check" in an eval line):
   math    the ANSWER: value equal to "expected" by mcheck (SymPy)
   c_func, asm_func   "file" written by the model passes the test program "test" (crun, asm-run "arch")
   asm_prog           "file" run by asm-run prints "stdout" (regex) and exits with "exit"
+Any item may also set "max_tools": the run fails when it made more tool calls than that (a question common sense
+answers should not send COS to the library).
 """
 import json, os, re, shutil, subprocess, sys, time
 
@@ -128,6 +130,11 @@ def check(it, wd, final):
         return ok, f"stdout={prog[:30]!r} exit={m.group(1) if m else '?'}", ""
     return False, f"unknown check type {t}", ""
 
+def tool_limit(it, tools, ok, why):
+    """(ok, why) after the item's "max_tools" bound, if it has one, on the number of tool calls the run made."""
+    if "max_tools" not in it or tools <= it["max_tools"]: return ok, why
+    return False, f"{tools} tool calls, want at most {it['max_tools']}; " + why
+
 def main(a):
     if "-h" in a or "--help" in a: print(__doc__); return
     opt = lambda k, d=None: a[a.index(k) + 1] if k in a else d
@@ -195,6 +202,7 @@ def main(a):
             ok, why, ans = check(it, wd, final)
         except Exception as e:
             ok, why, ans = False, f"checker error: {e}", ""
+        ok, why = tool_limit(it, tools, ok, why)
         r = {"id": it["id"], "module": it["module"], "pass": ok, "why": why, "secs": secs, "tools": tools,
              "out_tokens": out_tok, "ctx_tokens": ctx}
         results.append(r)
