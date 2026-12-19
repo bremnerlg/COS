@@ -9,12 +9,17 @@ Formats: PDF, EPUB, HTML, XML (FictionBook, DocBook, TEI…), plain text, Markdo
 AsciiDoc, DOCX, ODT and RTF; DjVu with djvulibre installed; MOBI, AZW3, CHM, LIT, PDB and LRF with calibre installed.
 Kiwix archives and the search indexes inside the books folder are skipped, and so are the glob patterns listed in
 BOOKS_DIR/.cosignore. Only new or changed books are read again (--force reads all); the copy of a book that was
-removed is removed too. The library lookup (lookup's "bk" source) has its own, slower index: refresh it with
+removed is removed too.
+Your folders (`cos-index add DIR`, listed in ~/.config/cos/folders.tsv) are read the same way, each with its own
+.cosignore and without node_modules or __pycache__; a copy is named "NAME - path - file", so kb_search's book filter
+can keep to one folder (--no-folders reads the books folder only). The library lookup (lookup's "bk" source) has its own, slower index: refresh it with
 `lookup-build pass bk` when the library changed. Everything works offline.
 """
 import concurrent.futures as cf, os, re, subprocess, sys
 
 HOME = os.path.expanduser("~")
+FOLDERS = os.path.join(HOME, ".config/cos/folders.tsv")   # NAME<TAB>PATH per line, written by cos-index add
+JUNK = {"node_modules", "__pycache__"}                    # never documents, at any depth of a folder
 OUT = os.path.join(HOME, ".local/share/llm-models/books-text")
 MANIFEST = os.path.join(OUT, ".sources.tsv")          # text name, source path, size, mtime
 for d in (os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "cartridges", "bin"),   # the repo
@@ -49,6 +54,24 @@ def text_names(files, books):
     return out
 
 
+def folders():
+    """[(name, path)] from FOLDERS: the user's own folders, whose files are indexed beside the books"""
+    try:
+        rows = [l.rstrip("\n").split("\t") for l in open(FOLDERS, encoding="utf8") if l.strip() and not l.startswith("#")]
+    except OSError:
+        return []
+    return [(r[0], r[1]) for r in rows if len(r) == 2 and os.path.isdir(r[1])]
+
+
+def folder_names(name, path, files):
+    """a text file name per file of a folder: NAME - its path in the folder, folders joined with " - " """
+    out = {}
+    for f in files:
+        stem = name + " - " + os.path.splitext(os.path.relpath(f, path))[0].replace(os.sep, " - ")
+        out[f] = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", stem)[:200] + ".txt"
+    return out
+
+
 def convert(job):
     src, dst = job
     try:
@@ -73,6 +96,11 @@ def main(args):
     os.makedirs(OUT, exist_ok=True)
     files, missing = bf.scan(books)
     names = text_names(files, books)
+    for name, path in ([] if "--no-folders" in args else folders()):
+        found, lacking = bf.scan(path)
+        found = [f for f in found if not JUNK & set(os.path.relpath(f, path).split(os.sep))]
+        files += found; missing += lacking
+        names.update(folder_names(name, path, found))
     old = {}
     try:
         for line in open(MANIFEST, encoding="utf8"):
@@ -100,7 +128,7 @@ def main(args):
             if src not in failed: m.write(f"{n}\t{src}\t{size}\t{mtime}\n")
     os.replace(MANIFEST + ".tmp", MANIFEST)
     print(f"{len(files) - len(failed)} books indexed in {OUT} ({len(todo) - len([s for s, _ in todo if s in failed])} new or changed, {len(removed)} removed)")
-    for src, err in sorted(failed.items()): print(f"  not read: {os.path.relpath(src, books)}: {err}")
+    for src, err in sorted(failed.items()): print(f"  not read: {os.path.relpath(src, books) if src.startswith(books + os.sep) else src}: {err}")
     if missing:
         tools = sorted({bf.NEEDS_TOOL[os.path.splitext(f)[1].lower()] for f in missing})
         print(f"  {len(missing)} books need a converter that is not installed: {', '.join(tools)} "

@@ -5,6 +5,14 @@
 #   cos-index books           the books only: text copies and Pi's kb index (books-index), then the library map
 #   cos-index archives [KEY]  the lookup indexes only, for all archives or the keys given (e.g. wpn ee ph)
 #   cos-index status          what is indexed and what needs building
+#   cos-index add DIR [--name NAME]   search one of your own folders (notes, project docs) with the books
+#   cos-index remove NAME     stop searching that folder (its files are not touched)
+#   cos-index folders         your folders
+#
+# Your folders are listed in ~/.config/cos/folders.tsv; each is read like the books folder, skipping what its
+# .cosignore lists, and kb_search can keep to one with book="NAME". While there are folders, an hourly systemd user
+# timer (cos-index.timer) runs `cos-index books` at low priority, so changed files are found again; removing the
+# last folder removes the timer. Everything stays on this computer.
 #
 # Books are read from the data folder chosen in the installer (LOOKUP_BOOKS in ~/.config/cos/env), Kiwix archives
 # from LOOKUP_ZIMS (by default its kiwix/ subfolder); indexes are written to LOOKUP_INDEX (by default its index/
@@ -16,6 +24,74 @@ set -euo pipefail
 C="$HOME/.local/share/cartridges"
 BUILD="$C/lookup/bin/lookup-build"
 [ -f "$HOME/.config/cos/env" ] && . "$HOME/.config/cos/env"
+
+FOLDERS="$HOME/.config/cos/folders.tsv"
+UNITS="$HOME/.config/systemd/user"
+
+# timer_on: the hourly, low-priority refresh of the books and folders (when systemd runs user services)
+timer_on() {
+  command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1 || {
+    echo "cos-index: no systemd user session, so no hourly refresh: run cos-index books after changing your files"; return 0; }
+  mkdir -p "$UNITS"
+  printf '[Unit]\nDescription=COS: index changed books and folders\n\n[Service]\nType=oneshot\nExecStart=%s books\nNice=19\nIOSchedulingClass=idle\n' \
+    "$HOME/.local/bin/cos-index" >"$UNITS/cos-index.service"
+  printf '[Unit]\nDescription=COS: index changed books and folders every hour\n\n[Timer]\nOnCalendar=hourly\nRandomizedDelaySec=300\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n' \
+    >"$UNITS/cos-index.timer"
+  systemctl --user daemon-reload && systemctl --user enable --now cos-index.timer >/dev/null 2>&1 \
+    || echo "cos-index: could not start the hourly refresh (systemctl --user enable --now cos-index.timer)" >&2
+}
+
+# timer_off: the refresh is removed with the last folder
+timer_off() {
+  [ -e "$UNITS/cos-index.timer" ] || return 0
+  systemctl --user disable --now cos-index.timer >/dev/null 2>&1 || true
+  rm -f "$UNITS/cos-index.timer" "$UNITS/cos-index.service"
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+}
+
+# inside A B: whether path A is B or inside it
+inside() { case "$1/" in "$2"/*) return 0 ;; esac; return 1; }
+
+# add_folder DIR [--name NAME]: list the folder and index it; refused when it is the home folder, overlaps the books
+# folder or another folder, or its name is taken
+add_folder() {
+  local dir="" name="" n p books
+  while [ $# -gt 0 ]; do
+    case "$1" in --name) name=${2:-}; shift 2 || break ;; *) dir=$1; shift ;; esac
+  done
+  [ -n "$dir" ] && [ -d "$dir" ] || { echo "cos-index add: no folder at '${dir}'" >&2; return 2; }
+  dir=$(cd "$dir" && pwd -P)
+  name=${name:-$(basename "$dir")}
+  [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9\ ._-]{0,39}$ ]] || { echo "cos-index add: a name is letters, digits, spaces, . _ - (at most 40): --name NAME" >&2; return 2; }
+  [ "$dir" != / ] && [ "$dir" != "$(cd "$HOME" && pwd -P)" ] || { echo "cos-index add: $dir is too broad: add the folders in it you want searched" >&2; return 2; }
+  books=$( [ -n "${LOOKUP_BOOKS:-}" ] && [ -d "$LOOKUP_BOOKS" ] && cd "$LOOKUP_BOOKS" && pwd -P || true)
+  if [ -n "$books" ] && { inside "$dir" "$books" || inside "$books" "$dir"; }; then
+    echo "cos-index add: $dir overlaps the books folder ($books), which is already searched" >&2; return 2; fi
+  if [ -f "$FOLDERS" ]; then
+    while IFS=$'\t' read -r n p; do
+      case "$n" in ''|'#'*) continue ;; esac
+      [ "$n" = "$name" ] && { echo "cos-index add: the name '$name' is taken ($p): --name NAME" >&2; return 2; }
+      if inside "$dir" "$p" || inside "$p" "$dir"; then echo "cos-index add: $dir overlaps '$n' ($p)" >&2; return 2; fi
+    done <"$FOLDERS"
+  fi
+  mkdir -p "$(dirname "$FOLDERS")"
+  [ -f "$FOLDERS" ] || printf '# your folders, searched with the books: NAME<TAB>PATH (cos-index add / remove)\n' >"$FOLDERS"
+  printf '%s\t%s\n' "$name" "$dir" >>"$FOLDERS"
+  echo "added '$name' ($dir); kb_search finds its files with book=\"$name\""
+  books
+  timer_on
+}
+
+# remove_folder NAME: the folder is no longer listed; its text copies leave kb, its own files stay
+remove_folder() {
+  local name=${1:-} tmp
+  [ -f "$FOLDERS" ] && awk -F'\t' -v n="$name" '$1 == n { f = 1 } END { exit !f }' "$FOLDERS" \
+    || { echo "cos-index remove: no folder named '$name' (cos-index folders lists them)" >&2; return 2; }
+  tmp=$(mktemp) && awk -F'\t' -v n="$name" '$1 != n' "$FOLDERS" >"$tmp" && cat "$tmp" >"$FOLDERS" && rm -f "$tmp"
+  echo "removed '$name'"
+  books
+  grep -qv '^#' "$FOLDERS" || timer_off
+}
 
 books() {
   "$(dirname "$(readlink -f "$0")")/books-index" ${LOOKUP_BOOKS:+"$LOOKUP_BOOKS"}
@@ -33,8 +109,11 @@ archives() {
 case "${1:-all}" in
   books) books ;;
   archives) shift; archives "$@" ;;
+  add) shift; add_folder "$@" ;;
+  remove) shift; remove_folder "$@" ;;
+  folders) if [ -f "$FOLDERS" ] && grep -qv '^#' "$FOLDERS"; then awk -F'\t' '!/^#/ && NF { print $1 ": " $2 }' "$FOLDERS"; else echo "no folders: cos-index add DIR"; fi ;;
   status) "$BUILD" status | grep -v ": no archive$" || true; n=$(find "$HOME/.local/share/llm-models/books-text" -maxdepth 1 -name '*.txt' 2>/dev/null | wc -l); echo "books for kb: $n" ;;
   all) books; archives ;;
-  -h|--help) sed -n 2,14p "$0" ;;
-  *) echo "usage: cos-index [books|archives [KEY...]|status]" >&2; exit 2 ;;
+  -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0" ;;
+  *) echo "usage: cos-index [books|archives [KEY...]|status|add DIR [--name NAME]|remove NAME|folders]" >&2; exit 2 ;;
 esac

@@ -44,4 +44,8 @@ t_library_map_names_esp_idf_only_when_its_docs_are_indexed() {
   out=$(python3 "$ENCY_REPO/cartridges/bin/library-map" --print)
   has "$out" "- kb_search: 1 books, reference cards, your notebook (findings from past searches, titled Notebook DATE; check their sources)."
   case "$out" in *bme280*) echo "a note was listed as a book"; return 1 ;; esac
+  case "$out" in *"Your folders"*) echo "folders named when there are none"; return 1 ;; esac
+  mkdir -p "$HOME/.config/cos"; printf '# header\nbench notes\t/x\nproj\t/y\n' >"$HOME/.config/cos/folders.tsv"
+  has "$(python3 "$ENCY_REPO/cartridges/bin/library-map" --print)" \
+    '- Your folders, in kb_search (book="NAME" keeps to one): bench notes, proj. Their text is private: never put it in a web search or a web address.'
 }
