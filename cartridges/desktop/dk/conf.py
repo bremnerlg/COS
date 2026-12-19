@@ -11,6 +11,10 @@ PAGE_TIMEOUT_S = 12.0             # for the browser tab's title to show the requ
 MEDIA_SETTLE_S = 2.0              # for the media player to report its new state
 POLL_S = 0.2
 ASK_TIMEOUT_S = 300.0             # for COS's model to answer a question from the panel
+GRAB_TIMEOUT_S = 60.0             # for dragging a screen region, and for reading its text
+MAX_GRAB = 100000                 # characters of grabbed text kept
+PANEL_ID = "cos.assistant"        # the Omarchy shell plugin that is the COS panel
+MAX_ATTACH = 6000                 # characters of an attachment cos -p gets (cos-chat saves a longer one to a file)
 
 # steps and limits
 VOLUME_STEP = 5                   # percent, for "louder" / "quieter"
@@ -41,6 +45,7 @@ HYPRCTL = "hyprctl"
 OMARCHY = "omarchy"
 UWSM_APP = "uwsm-app"
 COS = os.path.join(HOME, ".local", "bin", "cos")   # COS's Pi; `cos -p TEXT` prints the model's reply
+COS_CHAT = os.path.join(HOME, ".local", "bin", "cos-chat")   # one warm COS conversation (cos -p when it fails)
 VOLUME_CMD = "omarchy-audio-output-volume"
 SINK_CMD = "omarchy-audio-output-sink"
 PACTL = "pactl"                   # reads the sink by name, as omarchy-audio-output-volume does

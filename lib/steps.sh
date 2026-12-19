@@ -354,6 +354,8 @@ remove_desktop_files() {
 # the COS panel: an Omarchy shell plugin summoned with a key (cartridges/desktop/panel)
 PANEL_ID=cos.assistant
 PANEL_KEY="SUPER + ALT + A"
+SELECTION_KEY="SUPER + ALT + E"   # ask about the selected text
+SCREEN_KEY="SUPER + ALT + R"      # ask about the text in a screen region
 PANEL_BEGIN="-- cos:begin (COS's installer manages this block)"
 PANEL_END="-- cos:end"
 panel_dir() { echo "$ENCY_HOME/.config/omarchy/plugins/$PANEL_ID"; }
@@ -373,7 +375,7 @@ install_desktop_panel() {
     omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
     if omarchy plugin enable "$PANEL_ID" >/dev/null 2>&1; then
       if [ "$changed" = yes ]; then omarchy restart shell >/dev/null 2>&1 || true; fi
-      [ -f "$(hypr_bindings)" ] && log "COS panel: $PANEL_KEY" \
+      [ -f "$(hypr_bindings)" ] && log "COS panel: $PANEL_KEY (about the selection: $SELECTION_KEY, a screen region: $SCREEN_KEY)" \
         || warn "COS panel installed, but $(hypr_bindings) is missing, so $PANEL_KEY was not bound"
       return 0
     fi
@@ -386,14 +388,30 @@ install_desktop_panel() {
 # reload_hypr: Hyprland reads its changed bindings
 reload_hypr() { if have hyprctl; then hyprctl reload >/dev/null 2>&1 || true; fi; }
 
-# bind_panel_key: the panel's key, as a marked block in the user's Hyprland bindings (their other lines stay)
+# panel_key_block: the marked block of the panel's keys: the panel, and the panel with the selected text or a screen
+# region's text attached (cos-desktop grab)
+panel_key_block() {
+  local grab="$ENCY_HOME/.local/bin/cos-desktop grab"
+  printf '%s\n' "$PANEL_BEGIN" \
+    "o.bind(\"$PANEL_KEY\", \"COS assistant\", \"omarchy-shell shell summon $PANEL_ID '{}'\")" \
+    "o.bind(\"$SELECTION_KEY\", \"Ask COS about the selection\", \"$grab selection\")" \
+    "o.bind(\"$SCREEN_KEY\", \"Ask COS about a screen region\", \"$grab screen\")" \
+    "$PANEL_END"
+}
+
+# bind_panel_key: the panel's keys, as a marked block in the user's Hyprland bindings (their other lines stay); a
+# block from an earlier install that differs is replaced
 bind_panel_key() {
   local f; f=$(hypr_bindings)
   [ -f "$f" ] || return 0
-  grep -qF -- "$PANEL_BEGIN" "$f" && return 0
-  [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] $PANEL_KEY for the COS panel in $f"; return 0; }
-  printf '\n%s\no.bind("%s", "COS assistant", "omarchy-shell shell summon %s %s")\n%s\n' \
-    "$PANEL_BEGIN" "$PANEL_KEY" "$PANEL_ID" "'{}'" "$PANEL_END" >>"$f"
+  [ "$(awk -v b="$PANEL_BEGIN" -v e="$PANEL_END" '$0 == b { on = 1 } on { print } on && $0 == e { exit }' "$f")" = "$(panel_key_block)" ] \
+    && return 0
+  [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] $PANEL_KEY, $SELECTION_KEY and $SCREEN_KEY for the COS panel in $f"; return 0; }
+  if grep -qF -- "$PANEL_BEGIN" "$f"; then
+    unbind_panel_key
+    grep -qF -- "$PANEL_BEGIN" "$f" && return 0          # a block with no end line stays, and unbind said so
+  fi
+  printf '\n%s\n' "$(panel_key_block)" >>"$f"
   reload_hypr
 }
 

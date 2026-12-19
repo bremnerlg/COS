@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "COS",
   "license": "GPL-3.0",
-  "description": "Ask COS or give it a desktop command without a terminal (SUPER + ALT + A)",
+  "description": "Ask COS or give it a desktop command without a terminal (SUPER + ALT + A; about the selection SUPER + ALT + E, a screen region SUPER + ALT + R)",
   "kinds": ["overlay"],
   "entryPoints": { "overlay": "Panel.qml" }
 }

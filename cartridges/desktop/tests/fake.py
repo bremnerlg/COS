@@ -46,6 +46,8 @@ class FakeDesktop(unittest.TestCase):
         for k, v in SHORT.items():
             p = mock.patch.object(conf, k, v)
             p.start(); self.addCleanup(p.stop)
+        p = mock.patch.object(conf, "COS_CHAT", os.path.join(self.dir, "no-cos-chat"))   # never the installed one
+        p.start(); self.addCleanup(p.stop)
         self.state_file = os.path.join(state, "state.json")
         self.set_state({})
 

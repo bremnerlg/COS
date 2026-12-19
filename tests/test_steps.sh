@@ -238,6 +238,12 @@ t_desktop_panel_install_key_and_removal() { setup_cfg
   [ ! -e "$TMP/omarchy.log" ]                                  # no live shell (stubbed): nothing enabled or restarted
   install_desktop_panel 2>/dev/null; bind_panel_key; eq "$(grep -c 'SUPER + ALT + A' "$b")" 1   # the key is added once
   unbind_panel_key; eq "$(grep -c 'SUPER + ALT + A' "$b")" 0; bind_panel_key; eq "$(grep -c 'SUPER + ALT + A' "$b")" 1
+  has "$(cat "$b")" "o.bind(\"SUPER + ALT + E\", \"Ask COS about the selection\", \"$HOME/.local/bin/cos-desktop grab selection\")"
+  has "$(cat "$b")" "o.bind(\"SUPER + ALT + R\", \"Ask COS about a screen region\", \"$HOME/.local/bin/cos-desktop grab screen\")"
+  unbind_panel_key; printf -- '%s\no.bind("SUPER + ALT + A", "COS assistant", "old")\n%s\n' "$PANEL_BEGIN" "$PANEL_END" >>"$b"
+  bind_panel_key; eq "$(grep -c 'SUPER + ALT + [AER]"' "$b")" 3; fails grep -q '"old"' "$b"    # an earlier block is replaced
+  eq "$(panel_key_block | head -1)" "$PANEL_BEGIN"; eq "$(panel_key_block | tail -1)" "$PANEL_END"
+  has "$(cat "$b")" 'o.bind("SUPER + X", "Mine", "true")'
   stub omarchy-shell 'exit 0'
   rm -f "$TMP/omarchy.log"; echo "// edit" >>"$dir/Panel.qml"; install_desktop_panel 2>/dev/null   # changed: restart
   has "$(cat "$TMP/omarchy.log")" "omarchy plugin enable cos.assistant"; has "$(cat "$TMP/omarchy.log")" "omarchy restart shell"

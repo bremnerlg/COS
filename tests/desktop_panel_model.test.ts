@@ -12,7 +12,8 @@ const M: any = {};
 vm.runInNewContext(readFileSync(file, "utf8").replace(/^\.pragma library$/m, ""), M);
 // objects made in the vm context have its prototypes: compare plain copies
 const answer = (out: string, code: number) => JSON.parse(JSON.stringify(M.answer(out, code)));
-const payload = (json: string) => JSON.parse(JSON.stringify(M.payload(json)));
+const payload = (json: string, run = "/run/user/1000/cos") => JSON.parse(JSON.stringify(M.payload(json, run)));
+const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
 
 const line = (r: object) => JSON.stringify({ ok: false, observation: "", error: "", ...r });
 
@@ -36,11 +37,11 @@ test("a long reply is cut with a mark", () => {
 });
 
 test("the summon payload: text on one line and bounded; anything malformed is an empty, unsent request", () => {
-  assert.deepEqual(payload('{"text": "louder", "send": true}'), { text: "louder", send: true });
-  assert.deepEqual(payload('{"text": "two\\nlines\\there"}'), { text: "two lines here", send: false });
+  assert.deepEqual(payload('{"text": "louder", "send": true}'), { text: "louder", send: true, attach: "", attachName: "" });
+  assert.deepEqual(payload('{"text": "two\\nlines\\there"}'), { text: "two lines here", send: false, attach: "", attachName: "" });
   assert.equal(M.payload(JSON.stringify({ text: "y".repeat(M.MAX_REQUEST + 10) })).text.length, M.MAX_REQUEST);
   for (const bad of ["", "{}", "not json", '{"text": 42, "send": "yes"}'])
-    assert.deepEqual(payload(bad), { text: "", send: false });
+    assert.deepEqual(payload(bad), { text: "", send: false, attach: "", attachName: "" });
 });
 
 test("a long question shows its end, so what is being typed stays in view", () => {
@@ -49,4 +50,36 @@ test("a long question shows its end, so what is being typed stays in view", () =
   assert.equal(shown.length, M.SHOWN_QUESTION);
   assert.ok(shown.startsWith("…") && shown.endsWith("the end"));
   assert.equal(M.tail("short question"), "short question");
+});
+
+test("an attachment is accepted only as a grab file in the runtime folder", () => {
+  const run = "/run/user/1000/cos";
+  assert.deepEqual(payload(JSON.stringify({ attach: `${run}/grab-1734567890123.txt`, attachName: "screen" })),
+    { text: "", send: false, attach: `${run}/grab-1734567890123.txt`, attachName: "screen" });
+  assert.equal(payload(JSON.stringify({ attach: `${run}/grab-1.txt`, attachName: "<b>x</b>" })).attachName, "selection");
+  for (const bad of [`${run}/../../home/u/.ssh/id_ed25519`, "/etc/passwd", `${run}/grab-1.txt/../x`, `${run}x/grab-1.txt`, `${run}/grab-a.txt`])
+    assert.deepEqual(payload(JSON.stringify({ attach: bad })), { text: "", send: false, attach: "", attachName: "" }, bad);
+  assert.equal(payload(JSON.stringify({ attach: `${run}/grab-1.txt` }), "").attach, "");     // no runtime folder known
+});
+
+test("streamed lines become text, tool notes, confirmations and the final answer", () => {
+  assert.deepEqual(plain(M.streamLine('{"type": "delta", "text": "Stores "}')), { kind: "delta", text: "Stores " });
+  assert.deepEqual(plain(M.streamLine('{"type": "tool", "name": "lookup"}')), { kind: "tool", name: "lookup" });
+  assert.deepEqual(plain(M.streamLine('{"type": "confirm", "id": "ui1", "title": "Flash the ESP32 board?", "message": "flash hello.bin"}')),
+    { kind: "confirm", id: "ui1", title: "Flash the ESP32 board?", message: "flash hello.bin" });
+  assert.deepEqual(plain(M.streamLine(line({ ok: true, observation: "Stores charge.", action: "ask", session: "/s/1.jsonl" }))),
+    { kind: "final", ok: true, text: "Stores charge.", session: "/s/1.jsonl" });
+  for (const bad of ["", "not json", "42", '{"type": "confirm"}', '{"type": "other"}'])
+    assert.deepEqual(plain(M.streamLine(bad)), { kind: "none" }, bad);
+  let t = "";
+  for (const d of ["a", "b".repeat(M.MAX_REPLY)]) t = M.grow(t, d);
+  assert.ok(t.endsWith("\n[...]") && t.length === M.MAX_REPLY + "\n[...]".length);
+});
+
+test("the panel keeps the last exchanges, shortened", () => {
+  let h: any[] = [];
+  for (const n of [1, 2, 3, 4]) h = M.remember(h, `question ${n}`, `answer\n${n}`);
+  assert.deepEqual(plain(h.map((x: any) => x.q)), ["question 2", "question 3", "question 4"]);
+  assert.equal(M.earlier(h).split("\n\n")[0], "› question 2\nanswer 2");
+  assert.equal(M.remember([], "q", "x".repeat(500))[0].a.length, M.SHOWN_EARLIER);
 });

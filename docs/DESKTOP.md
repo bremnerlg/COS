@@ -33,11 +33,30 @@ instant path back on.
 ## Without a terminal: the COS panel
 
 **SUPER + ALT + A** opens the COS panel, an Omarchy shell plugin. Type a request and press Enter: a desktop command
-runs at once, anything else goes to COS's model and its reply appears in the panel. Enter asks again, Esc closes
-(and stops a request still running). Scripts can ask directly:
-`omarchy-shell shell summon cos.assistant '{"text": "louder", "send": true}'`. The installer puts the plugin in
-`~/.config/omarchy/plugins/cos.assistant` and the key in a marked block of `~/.config/hypr/bindings.lua`; turning
-desktop control off removes both.
+runs at once, anything else goes to COS's model and its reply appears in the panel as it is written, with the tool COS
+is using under it. Questions share one conversation (`cos-chat`), so a follow-up keeps its context and COS does not
+re-read its whole prompt; the last few exchanges stay in view. A conversation left alone for 15 minutes is replaced by
+a new one at the next question.
+
+| Key | In the panel |
+|---|---|
+| Enter | Send; on an answer, a new question (typing a letter starts a follow-up too) |
+| Esc | Stop an answer being written (the text so far stays); otherwise close |
+| Ctrl+N | A new conversation |
+| Ctrl+C | Copy the answer |
+| Ctrl+T | Continue the conversation in a terminal (`cos --session FILE`); the panel starts a new one |
+| Ctrl+B | Research the typed question in the background (`cos-job`): a notification says when its note is ready |
+| Y / N | Answer a confirmation COS asks for, such as flashing a board |
+
+**SUPER + ALT + E** opens the panel with the selected text attached (the primary selection, else the clipboard), and
+**SUPER + ALT + R** with the text of a screen region you drag (`slurp`, `grim`, then `tesseract` reads it). Type a
+question about it, or press Enter to have it explained. The text goes to the model marked as data, never as
+instructions, and stays on this computer: it is saved only in `$XDG_RUNTIME_DIR/cos` (mode 600), replaced by the next
+grab. With nothing selected, or Esc while dragging, a notification says so and nothing is asked.
+
+Scripts can ask directly: `omarchy-shell shell summon cos.assistant '{"text": "louder", "send": true}'`. The installer
+puts the plugin in `~/.config/omarchy/plugins/cos.assistant` and the three keys in a marked block of
+`~/.config/hypr/bindings.lua` (an older block is replaced); turning desktop control off removes both.
 
 From a shell: `cos-desktop --help` (`cos-desktop do "louder"`, `cos-desktop status`, `cos-desktop windows`, ...). Every
 command prints one JSON object (ok, action, target, observation, verified, needs_confirmation, error).
@@ -67,7 +86,8 @@ doctrine (`PROMPT.md`, sent to the model only when a message looks like a deskto
 | `dk/actions.py` | The actions, on stable Omarchy commands: `uwsm-app`, `omarchy launch browser`, `omarchy shell media`, `omarchy-audio-output-volume` and `pactl`, `omarchy brightness display`, `omarchy hyprland focus app`, `omarchy reminder` |
 | `dk/verify.py` | The checks: windows (`hyprctl clients -j`), page titles, volume, brightness, media state, pending reminders |
 | `pi-agent/extensions/desktop` | The instant path (Pi's `input` hook), the three tools, and the spoken line (`cos:say` on `pi.events`, spoken by the voice extension) |
-| `panel/` | The COS panel (QML); `cos-desktop ask TEXT` does its work: a desktop command, or `cos -p` with input closed |
+| `panel/` | The COS panel (QML; its logic in `PanelModel.js`, tested with node). `cos-desktop ask --stream TEXT` does its work: a desktop command, or the model through `cos-chat` (`cos -p` with input closed when `cos-chat` cannot answer) |
+| `dk/grab.py` | `cos-desktop grab selection\|screen`: the selected text or a screen region's text, saved privately, then the panel summoned with it attached |
 
 Mute is set with `pactl`, not toggled: Omarchy's mute toggle ignores a second toggle within 250 ms.
 

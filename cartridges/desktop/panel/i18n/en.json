@@ -1,6 +1,18 @@
 {
   "prompt": "Ask COS, or give it a command",
+  "promptAttached": "Ask about it, or press Enter to have it explained",
+  "attachedSelection": "With the selected text",
+  "attachedScreen": "With the text read off the screen",
+  "explainSelection": "Explain the selected text",
+  "explainScreen": "Explain the text on the screen",
   "working": "Working… (a question for the model can take a while)",
-  "hint": "Enter: send · Esc: close",
-  "hintResult": "Enter: ask again · Esc: close"
+  "usingTool": "Using %1…",
+  "stopped": "Stopped.",
+  "copied": "Copied.",
+  "queued": "Researching in the background: a notification says when the note is ready.",
+  "hint": "Enter: send · Ctrl+B: in the background · Ctrl+N: new · Esc: close",
+  "hintWorking": "Esc: stop",
+  "hintConfirm": "Y: yes · N: no",
+  "hintResult": "Type to follow up · Ctrl+C: copy · Ctrl+T: terminal · Ctrl+N: new · Esc: close",
+  "hintResultNoSession": "Type to follow up · Ctrl+C: copy · Ctrl+N: new · Esc: close"
 }
