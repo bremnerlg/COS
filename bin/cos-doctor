@@ -5,7 +5,7 @@
 
 Prints one line per check: OK, OFF (a part not chosen in the installer), MISSING or BROKEN, then the part and what
 was found. Every MISSING or BROKEN line is followed by the command that fixes it. The checks cover:
-  - the model server: whether it runs, the llama.cpp build and the graphics card it uses, the active profile;
+  - the model server: whether it runs, the llama.cpp build and the graphics card it uses, the active profile, and its key;
   - the library: each Kiwix archive and its lookup index, the books, kb's sources, and archives or unfinished
     downloads lying outside the archive folder;
   - the tools that check answers: gcc, ESP-IDF v6.1 with its QEMU, ngspice, nasm, cppcheck, the RISC-V 64 tools,
@@ -25,6 +25,7 @@ ANSWERS_FILE = os.path.join(HOME, ".config/cos/answers.env")
 IDF = os.path.join(HOME, ".espressif/v6.1/esp-idf")
 IDF_ACTIVATE = os.path.join(HOME, ".espressif/tools/activate_idf_v6.1.sh")
 QWEN_STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state"), "qwen-server")
+SERVER_KEY = os.path.join(HOME, ".config/cos/server.key")                 # made by qwen-server
 PROFILES = os.path.join(HOME, ".local/share/llm-models/profiles")
 BOOK_SOURCES = os.path.join(HOME, ".local/share/llm-models/books-text/.sources.tsv")   # written by books-index
 ZIM_MAGIC = 0x044D495A
@@ -73,6 +74,28 @@ def zim_header(path):
     return h[8:24].hex(), struct.unpack_from("<Q", h, 72)[0] + 16
 
 
+def check_server_key():
+    """The model server's key: without it any web page open in a browser can send the server requests."""
+    try:
+        mode = os.stat(SERVER_KEY).st_mode
+    except OSError:
+        add("MISSING", "server key", "none yet: web pages in a browser can use the model server",
+            "qwen-server restart (it makes the key)")
+        return
+    if mode & 0o077:
+        add("BROKEN", "server key", f"{SERVER_KEY} can be read by other users", f"chmod 600 {SERVER_KEY}")
+        return
+    try:                                                    # a server started before the key existed runs without it
+        pid = open(os.path.join(QWEN_STATE, "pid")).read().strip()
+        argv = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+    except OSError:
+        argv = None
+    if argv is not None and b"--api-key-file" not in argv:
+        add("MISSING", "server key", "the running model server was started without it", "qwen-server restart")
+    else:
+        add("OK", "server key", "requests to the model server need it")
+
+
 def check_server(env):
     """The model server: whether it runs, the llama.cpp build, the graphics card, and the active profile."""
     code, out = run([os.path.join(LOCAL_BIN, "qwen-server"), "status"], timeout=15)
@@ -80,6 +103,7 @@ def check_server(env):
         add("MISSING", "model server", "qwen-server is not installed", "run ./install.sh from the COS folder")
     else:
         add("OK", "model server", out.splitlines()[0] if out else "not running (cos starts it)")
+    check_server_key()
     # the installer keeps each build in llama.cpp-TAG/BUILD/llama-TAG, BUILD being cuda13, cuda12, cuda, vulkan or cpu
     llama = env.get("LLAMA_DIR", "")
     build = os.path.basename(os.path.dirname(llama.rstrip("/"))) if llama else "unknown"

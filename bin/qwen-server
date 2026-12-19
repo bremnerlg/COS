@@ -11,6 +11,9 @@
 #
 # Profile files: one "flag value" or "flag" per line -> --flag value. Optional directives:
 #   # require-free-vram-mib N      # require-free-ram-mib N
+#
+# The server takes requests only with the key in ~/.config/cos/server.key (made on the first start, readable by this
+# user only), so web pages in a browser cannot use it; /health stays open. Clients send "Authorization: Bearer KEY".
 set -euo pipefail
 
 [ -f "$HOME/.config/cos/env" ] && . "$HOME/.config/cos/env"
@@ -21,6 +24,7 @@ STATE="${XDG_STATE_HOME:-$HOME/.local/state}/qwen-server"
 PIDFILE="$STATE/pid"; LOG="$STATE/server.log"; PROFFILE="$STATE/profile"
 # where a slot's state is parked while another job (a lookup) uses the model; in RAM, and private to this user
 SLOTS="${XDG_RUNTIME_DIR:-/tmp}/qwen-server-slots"
+KEYFILE="${COS_SERVER_KEY:-$HOME/.config/cos/server.key}"
 DEFAULT_PROFILE=core
 [[ -f "$PROFILES/core.conf" ]] || DEFAULT_PROFILE=$(ls "$PROFILES" 2>/dev/null | sed -n 's/\.conf$//p' | head -1 || true)
 mkdir -p "$STATE"
@@ -31,6 +35,12 @@ healthy() { curl -sf --max-time 2 "http://127.0.0.1:$PORT/health" 2>/dev/null | 
 free_vram_mib() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' '; }
 free_ram_mib() { awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo; }
 gpu_apps() { nvidia-smi 2>/dev/null | awk '/Processes:/{p=1} p && /MiB/ {print "  " $0}'; }
+make_key() {  # the server key, made once: 32 random characters in a file only this user can read
+  [[ -s "$KEYFILE" ]] && return
+  mkdir -p "$(dirname "$KEYFILE")"
+  (umask 077; head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32 >"$KEYFILE")
+}
+auth() { printf 'Authorization: Bearer %s' "$(cat "$KEYFILE" 2>/dev/null)"; }
 directive() { { grep -E "^#\s*$2\s+[0-9]+" "$1" 2>/dev/null || true; } | awk '{print $3}' | head -1; }
 
 profile_args() {  # print one argument per line
@@ -61,6 +71,7 @@ start() {
   mapfile -t args < <(profile_args "$prof") || exit 1
   [[ ${#args[@]} -gt 0 ]] || exit 1
   if [[ -n "${LLAMA_DEVICE:-}" ]] && ! printf '%s\n' "${args[@]}" | grep -qx -- '--device'; then args+=(--device "$LLAMA_DEVICE"); fi
+  make_key; args+=(--api-key-file "$KEYFILE")
   if running || [[ -n "$(server_pids)" ]]; then stop >/dev/null; fi
   if command -v ollama >/dev/null; then   # free VRAM held by Ollama models
     ollama ps 2>/dev/null | awk 'NR>1{print $1}' | xargs -r -n1 ollama stop 2>/dev/null || true
@@ -99,7 +110,7 @@ idle() {  # wait until no slot is processing
   local secs="${1:-300}" t=0
   while (( t < secs * 2 )); do
     if ! running; then return 0; fi
-    if curl -s --max-time 2 "http://127.0.0.1:$PORT/slots" 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if not any(s.get("is_processing") for s in json.load(sys.stdin)) else 1)' 2>/dev/null; then return 0; fi
+    if curl -s --max-time 2 -H "$(auth)" "http://127.0.0.1:$PORT/slots" 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if not any(s.get("is_processing") for s in json.load(sys.stdin)) else 1)' 2>/dev/null; then return 0; fi
     sleep 0.5; t=$((t + 1))
   done
   return 1

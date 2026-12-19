@@ -17,6 +17,15 @@ SERVER = os.environ.get("VOTE_SERVER", "http://127.0.0.1:9931")
 MODEL = os.environ.get("VOTE_MODEL", "qwen3.5-4b")
 SAMPLE_TIMEOUT = float(os.environ.get("VOTE_SAMPLE_TIMEOUT", "180"))
 TOTAL_BUDGET = float(os.environ.get("VOTE_BUDGET", "300"))
+KEY_FILE = os.path.join(os.path.expanduser("~"), ".config/cos/server.key")   # the model server's key (qwen-server)
+
+
+def auth():
+    """The model server's Authorization header, or none before qwen-server has made its key."""
+    try:
+        return {"Authorization": "Bearer " + open(KEY_FILE).read().strip()}
+    except OSError:
+        return {}
 
 COT_SYS = ("You are a careful mathematician. Solve the problem step by step, double-check the arithmetic, "
            "and finish with a single final line exactly of the form: ANSWER: <final answer>. Give exact values "
@@ -31,7 +40,7 @@ def ask(system, user, temperature, max_tokens=2048, think=True, budget=1024, tim
             "chat_template_kwargs": {"enable_thinking": think}, "thinking_budget_tokens": budget,
             "cache_prompt": False}       # one-off samples: keep the server's prompt cache for the Pi conversation
     req = urllib.request.Request(f"{SERVER}/v1/chat/completions", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json", **auth()})
     r = json.load(urllib.request.urlopen(req, timeout=timeout))
     return r["choices"][0]["message"].get("content") or ""
 

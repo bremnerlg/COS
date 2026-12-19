@@ -37,8 +37,23 @@ d = Lookupd()
 pool = ThreadPoolExecutor(6)
 
 
+def auth():
+    """The header the model server wants (its key, from qwen-server's key file); empty before the file exists.
+    The reranker and embedder have no key and ignore it."""
+    try:
+        return {"Authorization": "Bearer " + open(conf.SERVER_KEY).read().strip()}
+    except OSError:
+        return {}
+
+
+def get(port, path, timeout=5):
+    """GET a JSON reply from a local server."""
+    return json.load(urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=auth()), timeout=timeout))
+
+
 def post(port, path, body, timeout=300):
-    r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body).encode(),
+                               headers={"Content-Type": "application/json", **auth()})
     try:
         return json.load(urllib.request.urlopen(r, timeout=timeout))
     except urllib.error.HTTPError as e:

@@ -98,6 +98,15 @@ export function resultTitles(text) {
   return String(text ?? "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 3).map((l) => l.slice(0, 150));
 }
 
+/** the model server's Authorization header from the key qwen-server makes; none before the key exists */
+export function serverAuth(): Record<string, string> {
+  try {
+    return { authorization: `Bearer ${readFileSync(join(homedir(), ".config/cos/server.key"), "utf8").trim()}` };
+  } catch {
+    return {};
+  }
+}
+
 /** ask the local model for 3 alternative queries; returns [] on any failure */
 export async function proposeQueries(prompt, tool, earlier, signal) {
   const base = process.env.SEARCH_GUARD_URL ?? "http://127.0.0.1:9931";
@@ -105,7 +114,7 @@ export async function proposeQueries(prompt, tool, earlier, signal) {
   try {
     const r = await fetch(base + "/v1/chat/completions", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...serverAuth() },
       signal: sigs.length > 1 ? AbortSignal.any(sigs) : sigs[0],
       body: JSON.stringify({
         messages: [

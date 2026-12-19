@@ -1,5 +1,5 @@
 """Calls to the 4B model: grammar-constrained JSON, and yes/no judgements read from token probabilities."""
-import json, math, subprocess, time, urllib.request
+import json, math, subprocess, time
 
 from . import conf, net, svc, timing
 
@@ -7,7 +7,7 @@ from . import conf, net, svc, timing
 def _stuck():
     """True if every slot of the model server is busy (or it cannot be asked)."""
     try:
-        slots = json.load(urllib.request.urlopen(f"http://127.0.0.1:{conf.LLM}/slots", timeout=5))
+        slots = net.get(conf.LLM, "/slots")
         return all(x.get("is_processing") for x in slots)
     except Exception:
         return True

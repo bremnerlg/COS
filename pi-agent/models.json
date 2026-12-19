@@ -5,7 +5,7 @@
       "name": "Local llama.cpp (qwen-server)",
       "baseUrl": "http://127.0.0.1:9931/v1",
       "api": "openai-completions",
-      "apiKey": "local",
+      "apiKey": "!cat ~/.config/cos/server.key 2>/dev/null || echo none",
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,

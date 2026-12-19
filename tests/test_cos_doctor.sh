@@ -25,6 +25,7 @@ doctor_setup() {
     "$HOME/.local/share/cartridges/lookup" "$HOME/.local/share/cartridges/bin" "$TMP/opt/cpu/llama-test" "$TMP/kiwix" "$TMP/index/ee"
   printf 'LLAMA_DIR="%s"\nLLAMA_DEVICE="CPU"\nLOOKUP_ZIMS="%s"\nLOOKUP_INDEX="%s"\n' "$TMP/opt/cpu/llama-test" "$TMP/kiwix" "$TMP/index" \
     >"$HOME/.config/cos/env"
+  (umask 077; echo testkey >"$HOME/.config/cos/server.key")
   printf 'VOICE=no\nDESKTOP=no\n' >"$HOME/.config/cos/answers.env"
   printf '#!/bin/sh\n' >"$TMP/opt/cpu/llama-test/llama-server"; chmod +x "$TMP/opt/cpu/llama-test/llama-server"
   printf 'n-gpu-layers 0\n' >"$HOME/.local/share/llm-models/profiles/core.conf"
@@ -149,4 +150,17 @@ t_cos_doctor_reports_books_read_from_elsewhere() {
   has "$out" "1 of 2 indexed books are no longer where they were read"; has "$out" "fix: cos-index books"
   rm -r "$TMP/books"; doctor_run
   has "$out" "does not exist (LOOKUP_BOOKS in ~/.config/cos/env)"
+}
+
+t_cos_doctor_checks_the_server_key() {
+  doctor_setup
+  rm "$HOME/.config/cos/server.key"
+  doctor_run; has "$out" "MISSING server key       none yet: web pages in a browser can use the model server"
+  echo testkey >"$HOME/.config/cos/server.key"; chmod 644 "$HOME/.config/cos/server.key"
+  doctor_run; has "$out" "BROKEN  server key       $HOME/.config/cos/server.key can be read by other users"
+  chmod 600 "$HOME/.config/cos/server.key"
+  mkdir -p "$HOME/.local/state/qwen-server"; sleep 30 & local server=$!     # a server started without the key
+  echo "$server" >"$HOME/.local/state/qwen-server/pid"
+  doctor_run; has "$out" "MISSING server key       the running model server was started without it"
+  kill "$server"
 }
