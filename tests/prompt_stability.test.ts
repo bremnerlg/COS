@@ -76,6 +76,7 @@ after(() => rmSync(home, { recursive: true, force: true }));
 test("the system prompt is identical across mode changes, skill triggers, /remember and guard trips", async () => {
   const first = await prompt("Who was Ada Lovelace?");
   assert.ok(first.systemPrompt.includes("<memory>\n# Persistent Memory\n- The user's board is an ESP32-C3.\n</memory>"));
+  assert.match(first.systemPrompt, /<\/memory>\n\nThis session started on \w+day, \d{1,2} \w+ \d{4} \(time zone [^)]+\)\./);
   assert.ok(!first.systemPrompt.includes("<skills>"));
   const seen = [first.systemPrompt];
   seen.push((await prompt("Write a C function for the ESP32 that toggles GPIO 2")).systemPrompt);   // coding + c99

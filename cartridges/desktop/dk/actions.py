@@ -2,7 +2,7 @@
 shell), then reads the desktop back: ok is True only when that check confirms the change.
 
 Every result is the same dict: ok, action, target, observation, verified, needs_confirmation, error."""
-import json, re, urllib.parse
+import datetime, json, re, urllib.parse
 
 from . import apps, conf, limits, route, sh, verify
 
@@ -219,6 +219,12 @@ def status(cmd):
     return result("status", "", ok=True, verified=True, observation="; ".join(parts))
 
 
+def clock(cmd):
+    """The local date and time, so "what time is it" needs neither the model nor a search."""
+    now = datetime.datetime.now().astimezone()
+    return result("time", "", ok=True, verified=True, observation=now.strftime("%A %-d %B %Y, %H:%M ") + f"({now.tzname()})")
+
+
 def read_window(cmd):
     """The text of one of the person's windows, through Omarchy's agent computer (read-only), as untrusted data."""
     q = " ".join(str(cmd.get("target") or cmd.get("value") or "").split())
@@ -239,7 +245,8 @@ def read_window(cmd):
 
 
 HANDLERS = {"open": open_target, "search": search, "media": media, "volume": volume, "brightness": brightness,
-            "focus": focus, "remind": remind, "windows": windows, "apps": apps_list, "status": status, "read": read_window}
+            "focus": focus, "remind": remind, "windows": windows, "apps": apps_list, "status": status, "read": read_window,
+            "time": clock}
 
 
 def run(cmd, confirmed=False):
@@ -249,6 +256,6 @@ def run(cmd, confirmed=False):
         return result(verb or "?", "", error=f"'{verb}' is not something the desktop tools do")
     if verb in conf.NEEDS_CONFIRMATION and not confirmed:
         return result(verb, str(cmd.get("target", "")), needs_confirmation=True, error="this needs the person's confirmation first")
-    why = sh.missing_desktop()
+    why = sh.missing_desktop() if verb != "time" else ""            # the clock needs no desktop
     if why: return result(verb, "", error=f"the desktop tools are unavailable: {why}")
     return HANDLERS[verb](cmd)

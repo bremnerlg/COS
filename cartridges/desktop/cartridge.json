@@ -12,6 +12,7 @@
     "^(?:[\\w-]+, ?)?(?:please )?(?:play|pause|play ?/ ?pause|toggle playback|darker|dimmer)(?:,? please)?[.!?]*$",
     "\\b(?:remind me in|remind me to|set an? (?:timer|reminder)|timer for)\\b",
     "\\b(?:minutes?|mins?|hours?)[\\s-]+timer\\b|\\btimer (?:half an|\\S+) (?:minutes?|mins?|hours?)\\b",
-    "\\b(?:on youtube|search youtube|youtube for|search the web|web search|google)\\b|^(?:[\\w-]+, ?)?youtube\\b"
+    "\\b(?:on youtube|search youtube|youtube for|search the web|web search|google)\\b|^(?:[\\w-]+, ?)?youtube\\b",
+    "\\b(?:what time is it|the time|the date|today['’]s date|what day is (?:it|today)|what['’]?s today|what is today)\\b"
   ]
 }

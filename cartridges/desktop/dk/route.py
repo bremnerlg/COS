@@ -32,6 +32,8 @@ A_BIT = r"(?:\s+(?:a bit|a little|a touch))?"
 
 # (verb, pattern, slots builder) in order: the first full match wins. Searches come before media ("play X on youtube").
 RULES = [
+    ("time", r"what(?:['’]s| is) the time(?: now)?|what time is it(?: now)?|tell me the time", lambda m: {}),
+    ("time", r"what(?:['’]s| is) (?:the date|today['’]s date|the day)(?: today)?|what day is (?:it|today)(?: today)?|what(?:['’]s| is) today", lambda m: {}),
     ("search", rf"(?:look up|search(?: for)?|find|show me|play|put on|watch)\s+(?P<q>.+?)\s+(?:on|in)\s+youtube", lambda m: {"site": "youtube", "query": m["q"]}),
     ("search", rf"(?:search\s+)?youtube\s+(?:for\s+)?{NOT_A_QUERY}(?P<q>.+)", lambda m: {"site": "youtube", "query": m["q"]}),
     ("search", r"(?:search the web|web search|search online|look online|search google)\s+for\s+(?P<q>.+)", lambda m: {"site": "web", "query": m["q"]}),

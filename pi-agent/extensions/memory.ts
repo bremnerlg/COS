@@ -2,8 +2,9 @@
  * memory: persistent memory file for Pi.
  *
  * Reads memory.md in Pi's folder (PI_CODING_AGENT_DIR, which cos sets) once per session and adds it to the system
- * prompt after the project context, so facts persist across sessions. The prompt stays the same for the whole
- * session: a changed prompt makes the model server read the whole conversation again.
+ * prompt after the project context, so facts persist across sessions, followed by the date the session started
+ * (Pi itself gives the model no date). The prompt stays the same for the whole session: a changed prompt makes the
+ * model server read the whole conversation again. For the current time the model runs date (SYSTEM.md says so).
  *
  * Commands:
  *   /remember <fact>   Append a fact to the memory file; the running session gets it as a hidden note
@@ -46,9 +47,16 @@ function appendMemory(fact: string): void {
   appendFileSync(MEMORY_PATH, `- ${fact}\n`);
 }
 
-/** the system prompt with the memory after the project context (at the end when there is none) */
-export function withMemory(prompt: string, memory: string): string {
-  const section = `<memory>\n${memory.trim()}\n</memory>`;
+/** "This session started on Saturday, 19 December 2026 (time zone America/Toronto)." for the given moment */
+export function sessionDate(now: Date, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone): string {
+  const day = new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone }).format(now);
+  return `This session started on ${day} (time zone ${timeZone}).`;
+}
+
+/** the system prompt with the memory, then the session's date line, after the project context (at the end when there
+ * is none) */
+export function withMemory(prompt: string, memory: string, date = ""): string {
+  const section = `<memory>\n${memory.trim()}\n</memory>` + (date ? `\n\n${date}` : "");
   const end = prompt.indexOf("</project_context>");
   if (end < 0) return `${prompt}\n\n${section}`;
   const at = end + "</project_context>".length;
@@ -57,13 +65,16 @@ export function withMemory(prompt: string, memory: string): string {
 
 export default function memoryExtension(pi: ExtensionAPI) {
   let memory = "";
+  let date = "";                                     // fixed for the session, so the prompt does not change at midnight
   pi.on("session_start", async () => {
     memory = readMemory();
+    date = sessionDate(new Date());
   });
 
   pi.on("before_agent_start", async (event) => {
     if (!memory) memory = readMemory();
-    return { systemPrompt: withMemory(event.systemPrompt, memory) };
+    if (!date) date = sessionDate(new Date());
+    return { systemPrompt: withMemory(event.systemPrompt, memory, date) };
   });
 
   // /remember <fact> — append a fact to persistent memory
