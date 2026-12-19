@@ -40,6 +40,10 @@ def errs(text, files, limit=30):
             keep.append(re.sub(r"\x1b\[[0-9;]*[mK]", "", line))
     return "\n".join(keep[:limit]) or "\n".join(text.splitlines()[-limit:])
 
+# what a missing tool means: the check cannot run on this computer, so another attempt gives the same answer
+NO_TOOLS = ("is not installed here: the user can add it by running ./install.sh from the COS folder and ticking "
+            "Developer tools. Do not retry; say the code is unchecked.")
+
 def fail(msg, detail=""):
     print(f"FAIL: {msg}")
     if detail: print(detail)
@@ -69,10 +73,10 @@ def native(arch, asm, test, check):
             cc = shutil.which("riscv64-linux-gnu-gcc"); qemu = shutil.which("qemu-riscv64"); nasm = False
             syntax = "GNU as, rv64gc"
             if not cc or not qemu:
-                fail("rv64 needs `sudo apt install gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user` (not installed yet)")
+                fail(f"the RISC-V 64 toolchain (riscv64-linux-gnu-gcc and qemu-riscv64) {NO_TOOLS}")
         obj = os.path.join(w, "func.o")
         if nasm:
-            if not shutil.which("nasm"): fail("NASM syntax detected but nasm is not installed (sudo apt install nasm), or rewrite for GNU as with .intel_syntax noprefix")
+            if not shutil.which("nasm"): fail(f"NASM syntax detected, but nasm {NO_TOOLS} Or rewrite for GNU as with .intel_syntax noprefix.")
             rc, out = run(["nasm", "-f", "elf64", "-g", "-o", obj, asm])
         else:
             rc, out = run([cc, "-c", "-g", "-o", obj, asm])
@@ -122,6 +126,8 @@ def _harness(arch, asm, test, check, tmp):
         cc = tool("riscv32-esp-elf/*/riscv32-esp-elf/bin/riscv32-esp-elf-gcc"); flags = ["-march=rv32imc_zicsr_zifencei", "-mabi=ilp32"]
         qemu = tool("tools/qemu-riscv32/*/qemu/bin/qemu-system-riscv32"); machine = ["-M", "esp32c3"]
         a2l = tool("riscv32-esp-elf/*/riscv32-esp-elf/bin/riscv32-esp-elf-addr2line")
+    if not cc or not qemu:
+        fail(f"the ESP-IDF {'compiler' if not cc else 'QEMU'} for {arch} ({chip}) {NO_TOOLS}")
     if asm == "-":                                            # C-only test running on the target chip
         asm = os.path.join(tmp, "none.S")
         open(asm, "w").write("    .text\n")

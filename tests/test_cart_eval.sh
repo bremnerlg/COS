@@ -1,5 +1,6 @@
 # shellcheck shell=bash
-# cart-eval's checks that need no model: the max_tools bound and the eval sets that use it.
+# Cartridge helpers that need no model: cart-eval's max_tools bound and the eval sets that use it, and library-map's
+# library line.
 
 t_cart_eval_max_tools_fails_a_run_with_too_many_tool_calls() {
   out=$(python3 -I - "$ENCY_REPO/cartridges/bin/cart-eval" <<'PY'
@@ -27,4 +28,15 @@ assert all(isinstance(i["max_tools"], int) and 0 <= i["max_tools"] <= 1 for i in
 assert len({i["id"] for i in items}) == len(items), "duplicate ids"
 print(len(bounded))' "$ENCY_REPO/cartridges/quick/evals/core.jsonl")
   eq "$out" 4
+}
+
+t_library_map_names_esp_idf_only_when_its_docs_are_indexed() {
+  mkdir -p "$HOME/.local/share/cartridges/bin" "$HOME/.local/share/cartridges/lookup"
+  printf '#!/usr/bin/env bash\necho "book [c99] The C Programming Language"\n${KB_IDF:+echo "idf  [embedded,c99] ESP-IDF v6.1 docs: $KB_IDF documents (always searched)"}\n' \
+    >"$HOME/.local/share/cartridges/bin/kb"
+  chmod +x "$HOME/.local/share/cartridges/bin/kb"; printf "# key\tkind\tprefix\tlabel\tlang\n" >"$HOME/.local/share/cartridges/lookup/sources.tsv"
+  out=$(python3 "$ENCY_REPO/cartridges/bin/library-map" --print)
+  has "$out" "- kb_search: 1 books, reference cards. Exact values: isa (instructions)."
+  out=$(KB_IDF=373 python3 "$ENCY_REPO/cartridges/bin/library-map" --print)
+  has "$out" "- kb_search: 1 books, the ESP-IDF v6.1 docs (373), reference cards. Exact values: esp_reg (registers), isa (instructions)."
 }

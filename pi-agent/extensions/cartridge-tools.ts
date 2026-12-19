@@ -6,6 +6,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -31,7 +32,8 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
-  pi.registerTool({
+  // esp_reg reads ESP-IDF's register headers: without Developer tools it could only fail, so it is not offered
+  if (existsSync(join(homedir(), ".espressif/v6.1/esp-idf/components/soc"))) pi.registerTool({
     name: "esp_reg",
     label: "ESP register lookup",
     description:

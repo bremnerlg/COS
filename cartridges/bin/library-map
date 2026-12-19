@@ -76,8 +76,8 @@ def build():
     # counts, not titles: kb_search finds a book by its content, and the tools' own descriptions say how to call them
     out = [BEGIN, "# Library",
            "- lookup sources: " + ", ".join(src) + ".",
-           f"- kb_search: {n_books} books, the ESP-IDF v6.1 docs ({n_idf}), reference cards. Exact values: esp_reg "
-           "(registers), isa (instructions)."]
+           f"- kb_search: {n_books} books, " + (f"the ESP-IDF v6.1 docs ({n_idf}), " if n_idf else "") + "reference cards. "
+           "Exact values: " + ("esp_reg (registers), " if n_idf else "") + "isa (instructions)."]   # no ESP-IDF, no esp_reg
     subjects = [f"{name} ({len(set(by_mod[mod]))})" for mod, name in SUBJECT.items() if by_mod.get(mod)]
     groups = {}
     for t in dict.fromkeys(other):
