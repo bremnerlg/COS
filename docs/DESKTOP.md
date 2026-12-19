@@ -21,6 +21,7 @@ Type or say the command in COS. A message that is nothing but a desktop command 
 | set the volume to 20 percent, louder, turn it down a bit, mute, unmute | the output volume |
 | set the brightness to 60, brighter, dim the screen | the display brightness |
 | remind me in 10 minutes to check the oven, set a 15 minute timer | an Omarchy reminder |
+| what time is it, what's the date, what day is it | the local date and time, read from the clock |
 
 With spoken replies on (`/voice on`), COS says a few words after an instant command ("Volume set.", or why it
 failed).

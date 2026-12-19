@@ -29,7 +29,7 @@ COS runs as a Pi of its own: the `cos` command starts COS's own Pi on its own co
 | `cartridges/` | Domain modules, tools, the lookup engine (C++/Python), evals, benchmarks, harness |
 | `pi-agent/` | Pi config: AGENTS.md, extensions, models.json, settings |
 | `templates/` | llama-server profiles for each model |
-| `bin/` | `cos`, `qwen-server`, `cos-index`, `books-index`, `book-search`, `ccheck`, `cos-voice` |
+| `bin/` | `cos`, `qwen-server`, `cos-index`, `books-index`, `book-search`, `ccheck`, `cos-voice`, `cos-doctor`, `cos-chat`, `cos-job` |
 | `lib/`, `manifests/` | the installer's steps, and the models, archives and packages it installs |
 | `docs/` | installing, voice and porting |
 
@@ -85,9 +85,11 @@ It asks, in order:
    archives to download (Wikipedia, Wiktionary, 49 Stack Exchange sites and more), and a folder of your own books
    (PDF, EPUB or Markdown) if you have one.
 4. **Voice (optional):** talk to the assistant and hear its replies, and pick its voice.
-5. **Options:** whether to build the search indexes for the archives now. Wikipedia's takes hours, so it is off
-   by default; the library can only be searched once you have run `cos-index` (see below). Then a summary of
-   your answers, before anything is installed.
+5. **Options:** whether to build the search indexes for the archives now (Wikipedia's takes hours, so it is off
+   by default; the library can only be searched once you have run `cos-index`, see below), and whether to add the
+   **Developer tools** (off by default, about 4 GB): ESP-IDF for ESP32 boards with its emulators, circuit simulation,
+   NASM and the RISC-V tools, so COS can build and check embedded code and flash a board. Then a summary of your
+   answers, before anything is installed.
 
 The installer then asks for your password once, to install the system packages COS needs, and downloads and sets
 up everything else. Large archives can take hours to download and index. If it stops (for example, the
@@ -115,7 +117,11 @@ Type a question and press Enter. COS answers from its offline library when the q
 | List the pages that match a search | `/find your search` |
 | Rename the assistant | `/name NewName` |
 | Make answers more focused or more varied | `/temperature 0.2` (focused) to `/temperature 1.0` (creative); `/temperature default` undoes it |
-| Open the COS panel without a terminal (Omarchy) | **Super+Alt+A** |
+| Open the COS panel without a terminal (Omarchy); it keeps one conversation going | **Super+Alt+A** |
+| Ask about the selected text, or about text on the screen (drag a region) | **Super+Alt+E**, **Super+Alt+R** |
+| Research a question in the background (a notification says when its note is ready) | `/bg your question` |
+| See the notes COS kept from its searches | `/notebook` |
+| Check that every part of COS works, with the fix for anything that does not | `/doctor`, or `cos-doctor` in a terminal |
 | Make it remember something | `/remember the fact` |
 | Quit | **Ctrl+D**, or **Ctrl+C** twice |
 | Carry on the last conversation later | `cos -c` |
@@ -125,6 +131,8 @@ Type a question and press Enter. COS answers from its offline library when the q
   run `cos-index`. Besides PDF and EPUB, it reads HTML, XML, Word (DOCX), OpenDocument, RTF, plain text, DjVu, and
   the calibre formats when calibre is installed.
 - **More archives:** run `./install.sh` again from the `COS` folder and tick them in the library screen.
+- **Your own folders** (notes, project documentation): `cos-index add ~/notes` makes a folder searchable beside the
+  books, and keeps it up to date every hour; `cos-index remove notes` stops. Their text never goes into a web search.
 - `cos-index status` shows what is searchable and what still needs indexing.
 
 ### Updating COS
@@ -140,6 +148,8 @@ This keeps all your answers and asks no questions; it redoes only what changed. 
 ### If something goes wrong
 - **"cos: command not found":** open a new terminal. If that does not help, start it as `~/.local/bin/cos`, and
   run `./install.sh` again to add it to your terminal's settings.
+- **Something does not work:** run `cos-doctor`. It checks the model server, the library, the tools and the
+  desktop, and prints the command that fixes each problem.
 - **The installer stopped with an error:** run `./install.sh --config ~/.config/cos/answers.env` again. The
   full log is in `~/.local/state/cos/install.log`.
 - **Very slow answers:** the assistant is running on the processor. Check that your graphics driver works

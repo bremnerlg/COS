@@ -13,6 +13,9 @@ ESP-IDF docs, cards, Wikipedia, Stack Exchange) is always available. In Pi:
     /code PROMPT                # one prompt in a mode (also /quick, /research, /design, /math)
     /model                      # Normal (core) | Normal (fast: 2x code/maths) | Abliterated | Ultra-abliterated:
                                 # picking one switches the model server (footer shows "model: <profile>")
+    /doctor                     # every part checked, with the fix for each problem (cos-doctor in a shell)
+    /bg QUESTION                # research in the background (cos-job); the answer becomes a notebook note
+    /notebook                   # notes kept from cited searches, newest first; /notebook forget N deletes one
 The mode's and packs' PROMPT.md are sent as hidden notes (CART_DOCTRINE=0 cos turns that off).
 
 ## Model server (qwen-server)
@@ -23,6 +26,8 @@ The mode's and packs' PROMPT.md are sent as hidden notes (CART_DOCTRINE=0 cos tu
 - If it fails to start, it names the programs holding GPU memory (Steam's web helper caused the original
   crash): close them or use a smaller profile. The server unloads itself after 30 idle minutes.
 - Profiles live in ~/.local/share/llm-models/profiles/*.conf (one llama-server flag per line).
+- The server answers only requests that carry the key in ~/.config/cos/server.key (made at its first start, readable
+  by you alone), so a web page cannot use it; COS's own programs send it, and /health needs no key.
 
 ## Tools the agent uses (also usable from your shell; in ~/.local/share/cartridges/bin)
 | tool | what it does |
@@ -33,6 +38,7 @@ The mode's and packs' PROMPT.md are sent as hidden notes (CART_DOCTRINE=0 cos tu
 | verify FILE [TEST.c] | compile/assemble/run/simulate: C (strict C99 + sanitizers), .S (x86-64 native, RV32 on emulated ESP32-C3, Xtensa on emulated ESP32, RV64 via qemu-user), .py, .cir |
 | asm-explain ARCH 'C code' | the assembly gcc generates (local Compiler Explorer) |
 | ccheck / crun / asm-run | the individual checkers behind verify |
+| esp-board ports\|build\|describe\|flash\|monitor | an ESP-IDF project on a USB board: build (errors only), flash, and the serial output with crash backtraces decoded; the agent's esp_board asks before flashing |
 | ecalc ... | electronics calculator (Ohm, LED, dividers, RC/LC, E-series, dB, ADC) |
 | pyrun FILE.py / mcheck A B | sandboxed SymPy/NumPy/SciPy/NetworkX/Z3 scripts; maths answer equality |
 | vote "problem" | optional: re-solve a maths problem 4x with the model and report the majority (only on request) |
@@ -43,6 +49,8 @@ Books live under the data folder chosen in the installer (LOOKUP_BOOKS in ~/.con
 any format docs/INSTALL.md lists (PDF, EPUB, HTML, XML, DOCX, ODT, RTF, text, DjVu, calibre formats). After adding books:
     books-index && library-map   # extract new or changed books and re-index them for kb, then refresh the
                                  # library map in ~/.local/share/cos/agent/AGENTS.md
+Your own folders join them with `cos-index add DIR`, and answers found by searching are kept in the books folder's
+"COS notebook" (docs/INSTALL.md, Your books).
 
 ## Where things are
 - Modes: ~/.local/share/cartridges/<mode>/ and packs: ~/.local/share/cartridges/packs/<id>/ (cartridge.json =
@@ -58,6 +66,7 @@ any format docs/INSTALL.md lists (PDF, EPUB, HTML, XML, DOCX, ODT, RTF, text, Dj
     cart-eval --quick --snapshot DIR      # evaluate a configuration folder (AGENTS.md, extensions/, cartridges/)
     cart-eval --quick --agent-dir DIR     # run on another Pi folder, to compare two configurations
 
-## Optional system packages (one command, needs your password)
-    sudo apt install -y ngspice qemu-user nasm cppcheck gdb-multiarch gcc-riscv64-linux-gnu libc6-dev-riscv64-cross
-Enables circuit simulation (ngspice), RV64 programs, and NASM-syntax x86. Everything else works without them.
+## Developer tools
+ESP-IDF with its QEMU (esp_reg, esp_board, the ESP-IDF docs in kb, Xtensa and RISC-V checks on emulated chips),
+ngspice, RV64 programs and NASM-syntax x86 come with the installer's Developer tools tick (docs/INSTALL.md). Without
+it those tools are not offered, and a check that needs one says so at once. Everything else works without them.

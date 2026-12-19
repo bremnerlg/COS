@@ -69,6 +69,12 @@ install it (`whiptail`, `newt` or `libnewt`); answer no to get plain questions i
    [DESKTOP.md](DESKTOP.md)). Desktop control is ticked on an Omarchy desktop and off elsewhere; `DESKTOP=yes|no` in
    the answers file sets it, and an answers file without it gets the default for the machine. Turning it off removes
    the desktop extension, cartridge and `cos-desktop`.
+   **Developer tools** (`DEVTOOLS=yes|no`, off by default; about 4 GB): ESP-IDF v6.1 for the ESP32, ESP32-S3,
+   ESP32-C3 and ESP32-C6 with Espressif's QEMU, plus ngspice, nasm, cppcheck, gdb, the RISC-V 64 cross compiler and
+   qemu-user. With them COS checks Xtensa and RISC-V assembly on emulated chips, reads register addresses from the
+   ESP-IDF headers (`esp_reg`), searches the ESP-IDF documentation, and builds, flashes and monitors a board on USB
+   (`esp_board`; flashing always asks first). Without them those tools are not offered, and the checks that need
+   them say so at once.
 
 The last screen sums up the answers, lists the system packages that are missing, and asks whether to install.
 
@@ -77,6 +83,10 @@ The installer installs the distribution packages the answers need, and only the 
 - `manifests/packages.tsv`: build tools, Python, and the libzim and Xapian libraries the lookup compiles against.
 - `manifests/voice-packages.tsv`, with voice: espeak-ng and sox.
 - `manifests/gpu-packages.tsv`, with the Vulkan build: the Vulkan loader and Mesa driver.
+- `manifests/devtools-packages.tsv`, with Developer tools: the simulators, cross compilers and debuggers above, and
+  the libraries ESP-IDF's QEMU needs (Debian, Fedora, Arch and openSUSE rows). The same step adds you to the
+  serial-port group (`uucp` or `dialout`), so a board on USB can be flashed without root; it takes effect at your next
+  login.
 
 It uses sudo, which asks for your password once, so run it in a terminal. When everything is installed already, it
 runs no sudo at all. As root it calls the package manager directly. On a distribution it does not know, it warns
@@ -140,6 +150,7 @@ later gets the same software:
 | Pi and every package it needs | `manifests/pi/package-lock.json` (`npm ci`) | sha512 of each package |
 | The cartridges' Python packages | `manifests/requirements.txt` (`pip --require-hashes`) | sha256 of each file on PyPI |
 | Models, the lookup's models, speech models | `manifests/models.tsv`, `manifests/lookup-models.tsv`, `manifests/voice-models.tsv` | sha256 of each file |
+| ESP-IDF (Developer tools) | `IDF_VERSION`, installed by Espressif's installer `EIM_VERSION`, in `manifests/versions.env` | `EIM_SHA256_X64`, `EIM_SHA256_ARM64` for the installer |
 
 Two things come from the system and are not pinned: the system packages (`manifests/packages.tsv`, which also
 hold the libraries the lookup tools are compiled against) and Python itself. The Python packages need Python 3.12 or newer (`PYTHON_MIN` in `manifests/versions.env`); they are tested on
@@ -173,7 +184,10 @@ mv /tmp/requirements.txt manifests/requirements.txt
 A changed lock or list makes the next `./install.sh` reinstall Pi or the Python packages.
 
 ## Steps (resumable)
-The steps run in this order: `packages files llama models node_pi python books kiwix lookup voice verify`.
+The steps run in this order: `packages files llama models node_pi python devtools books kiwix lookup voice verify`.
+- `devtools` installs ESP-IDF to `~/.espressif` and its QEMU emulators when Developer tools were chosen, then indexes
+  the ESP-IDF documentation for kb. It runs again when `IDF_VERSION` or `EIM_VERSION` changes; unticking Developer
+  tools removes nothing.
 - `books` indexes the books in the data folder for Pi with `books-index` (see [Your books](#your-books)); it runs
   again when the data folder changes.
 - `packages`, `llama`, `models` and `voice` record the answers they depend on. Changing the device, build,
@@ -196,7 +210,7 @@ Everything installs into your home folder:
 - `~/.local/share/cartridges`: the cartridges, the lookup and their Python environment
 - `~/.local/share/cos/pi`: COS's own Pi, the version COS is tested with
 - `~/.local/share/cos/agent`: COS's own Pi folder (rules, extensions, models, settings, sessions)
-- `~/.local/bin`: `cos`, `qwen-server`, `cos-voice` and the indexing commands
+- `~/.local/bin`: `cos`, `qwen-server`, `cos-voice`, `cos-doctor`, `cos-chat`, `cos-job` and the indexing commands
 - `~/.local/share/llm-models`: models and server profiles
 - `~/.local/opt/llama.cpp-<tag>`, `~/.local/opt/node-v<version>-linux-<arch>`
 
@@ -283,6 +297,26 @@ cos-index status            # what is indexed and what still needs building
 Kiwix archives and the indexes kept in the data folder are skipped. List more to skip, as glob patterns, in a
 `.cosignore` file in the data folder (for example `media/`). A scanned PDF without a text layer is reported as having
 no text: run OCR on it first (for example with `ocrmypdf`). Indexing needs no network.
+
+Your own folders (notes, project documentation) are searched the same way:
+
+```bash
+cos-index add ~/notes --name notes   # read now, then every hour while any folder is listed
+cos-index folders                    # the folders (kept in ~/.config/cos/folders.tsv)
+cos-index remove notes               # out of kb again; the folder's files are not touched
+```
+
+Each folder can have its own `.cosignore`; `node_modules` and `__pycache__` are always skipped. A file's copy is named
+"NAME - path", and `kb_search` with `book="NAME"` keeps to one folder. The home folder itself, a folder inside the
+books folder (or around it) and a folder overlapping another are refused. The hourly refresh is a systemd user timer,
+`cos-index.timer`, at the lowest CPU and disk priority; removing the last folder removes it. The library map tells COS
+the folders' text is private, never to be put in a web search.
+
+**The notebook.** When COS answers with a cited link after a lookup or a web search, the answer is kept as a note in
+the `COS notebook` folder of the books folder (`YYYY-MM/Notebook DATE QUESTION.md`) and indexed at once, so the same
+question later is answered from kb without searching again; background research (`/bg`, `cos-job`) is kept there too.
+`/notebook` lists the newest notes and `/notebook forget N` deletes one. Evals (`CART_NO_CASEBOOK=1`) and
+`COS_NO_NOTEBOOK=1` keep nothing.
 
 ## Pi's context budget
 Pi sends each model's window (`contextWindow` in `~/.local/share/cos/agent/models.json`, taken from its profile's `ctx-size`) and
