@@ -287,3 +287,30 @@ t_kiwix_downloads_go_to_zim_dir_and_old_stamps_stay_valid() { setup_cfg; ENCY_DR
   kv_set "$ENCY_CONFIG" ZIM_DIR "$TMP/zims"
   has "$(step_kiwix 2>&1)" "fetch $TMP/zims/electronics.stackexchange.com_en_all_2026-10.zim"
   eq "$(step_stamp kiwix)" "done:$TMP/data:ee:$TMP/zims"; }
+t_system_packages_add_developer_tools_when_chosen() { setup_cfg; fake_root arch
+  case " $(system_packages | tr '\n' ' ') " in *" ngspice "*) echo "developer packages without DEVTOOLS"; return 1 ;; esac
+  kv_set "$ENCY_CONFIG" DEVTOOLS yes; out=" $(system_packages | tr '\n' ' ') "
+  has "$out" " riscv64-linux-gnu-gcc "; has "$out" " ngspice "; has "$out" " sdl2-compat "
+  fake_root rocky fedora; eq "$(pkg_list fedora devtools-packages.tsv)" ""; }      # RHEL rebuilds: none
+t_serial_join_adds_the_user_to_the_serial_group_once() { setup_cfg
+  stub getent '[ "$2" = dialout ] && echo "dialout:x:20:"'; stub sudo 'echo "$@" >>"$TMP/sudo"'
+  serial_group_of_test=$(serial_group); [ -e /dev/ttyUSB0 ] || [ -e /dev/ttyACM0 ] || eq "$serial_group_of_test" dialout
+  stub id 'case "$1" in -un) echo tester ;; -nG) echo "tester wheel" ;; -u) echo 1000 ;; esac'
+  [ -e /dev/ttyUSB0 ] || [ -e /dev/ttyACM0 ] || { serial_join 2>/dev/null; eq "$(cat "$TMP/sudo")" "usermod -aG dialout tester"; }
+  stub id 'case "$1" in -un) echo tester ;; -nG) echo "tester dialout" ;; -u) echo 1000 ;; esac'; rm -f "$TMP/sudo"
+  [ -e /dev/ttyUSB0 ] || [ -e /dev/ttyACM0 ] || { serial_join 2>/dev/null; [ ! -e "$TMP/sudo" ]; }
+  stub getent 'exit 2'; [ -e /dev/ttyUSB0 ] || [ -e /dev/ttyACM0 ] || has "$(serial_join 2>&1)" "no serial-port group"; }
+t_step_devtools_installs_esp_idf_with_the_pinned_installer() { setup_cfg; fake_root arch; arch() { echo x86_64; }; ENCY_DRY_RUN=1
+  has "$(step_devtools 2>&1)" "skipping Developer tools"
+  kv_set "$ENCY_CONFIG" DEVTOOLS yes; out=$(step_devtools 2>&1)
+  has "$out" "releases/download/v$EIM_VERSION/eim-cli-linux-x64-v$EIM_VERSION.zip"
+  has "$out" "eim_v$EIM_VERSION install -i v$IDF_VERSION -t esp32,esp32s3,esp32c3,esp32c6 -p $HOME/.espressif -n true"
+  has "$out" "idf_tools.py\" install qemu-xtensa qemu-riscv32"
+  eq "$(idf_activate)" "$HOME/.espressif/tools/activate_idf_v$IDF_VERSION.sh"
+  mkdir -p "$HOME/.espressif/tools/tools/qemu-xtensa/9/qemu/bin" "$HOME/.espressif/tools/tools/qemu-riscv32/9/qemu/bin"
+  : >"$(idf_activate)"; : >"$HOME/.espressif/tools/tools/qemu-xtensa/9/qemu/bin/qemu-system-xtensa"
+  : >"$HOME/.espressif/tools/tools/qemu-riscv32/9/qemu/bin/qemu-system-riscv32"
+  out=$(step_devtools 2>&1); has "$out" "ok: ESP-IDF v$IDF_VERSION"
+  case "$out" in *eim-cli*|*idf_tools.py*) echo "installed again: $out"; return 1 ;; esac
+  arch() { echo riscv64; }; rm "$(idf_activate)"; fails eim_install
+  fake_root alpine; has "$(step_devtools 2>&1)" "not packaged for this distribution"; }

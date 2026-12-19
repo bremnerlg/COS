@@ -181,9 +181,12 @@ ask_options() {
   o=$(ui_checklist "Options" \
     index "Build the search indexes now (Wikipedia can take hours; can run later)" off \
     desktop "Desktop control on Omarchy: open apps, media, volume, brightness, reminders, video and web searches" \
-    "$(on_omarchy && echo on || echo off)") || return 1
+    "$(on_omarchy && echo on || echo off)" \
+    devtools "Developer tools: ESP-IDF v$IDF_VERSION for ESP32 boards, QEMU, ngspice, nasm, cppcheck, RISC-V tools (~4 GB; adds you to the serial-port group)" \
+    "$([ "$(cfg DEVTOOLS)" = yes ] && echo on || echo off)") || return 1
   kv_set "$ENCY_CONFIG" LOOKUP_BUILD "$(ticked "$o" index && echo yes || echo no)"
   kv_set "$ENCY_CONFIG" DESKTOP "$(ticked "$o" desktop && echo yes || echo no)"
+  kv_set "$ENCY_CONFIG" DEVTOOLS "$(ticked "$o" devtools && echo yes || echo no)"
 }
 
 # answers_summary: what will be installed, for the last screen
@@ -194,9 +197,9 @@ answers_summary() {
   v=no; [ "$(cfg VOICE)" = yes ] && v="dictation $(voice_feature dictation), spoken replies $(voice_feature speak), default voice $(voice_default_preset)"
   # shellcheck disable=SC2046
   pk=$(pkg_missing "$(os_family)" $(system_packages) | paste -sd' ' -)
-  printf 'Model runs on: %s (%s, %s for the model)\nAssistants:%s\nData folder: %s\nKiwix folder: %s\nDownloads: %s\nBooks: %s\nVoice: %s\nDesktop control: %s\nSystem packages to install with sudo: %s\nSearch indexes now: %s' \
+  printf 'Model runs on: %s (%s, %s for the model)\nAssistants:%s\nData folder: %s\nKiwix folder: %s\nDownloads: %s\nBooks: %s\nVoice: %s\nDesktop control: %s\nDeveloper tools: %s\nSystem packages to install with sudo: %s\nSearch indexes now: %s' \
     "$(cfg GPU_NAME)" "$(backend_label "$(cfg BACKEND)")" "$(human "$(cfg VRAM_MIB)")" "$a" "$(cfg DATA_DIR)" "$(cfg KIWIX_DIR)" \
-    "$(cfg KIWIX)" "$(cfg BOOKS_DIR)" "$v" "$(desktop_wanted)" "${pk:-none}" "$(cfg LOOKUP_BUILD)"
+    "$(cfg KIWIX)" "$(cfg BOOKS_DIR)" "$v" "$(desktop_wanted)" "$([ "$(cfg DEVTOOLS)" = yes ] && echo yes || echo no)" "${pk:-none}" "$(cfg LOOKUP_BUILD)"
 }
 
 # voice_default_model: tiny on small machines (under 4 cores or 4 GB RAM), else base

@@ -6,12 +6,13 @@
 # COS runs its own Pi (cos/pi) on its own Pi folder (cos/agent, through PI_CODING_AGENT_DIR): a Pi of the user's,
 # its pi command and its ~/.pi/agent, is neither used nor changed.
 #   voice (optional): ~/.local/opt/whisper.cpp-TAG  ~/.local/share/llm-models/whisper  ~/.local/share/cos-voice
+#   developer tools (optional): ~/.espressif (ESP-IDF and its tools, installed by Espressif's EIM)  ~/.cache/cos/eim-*
 ENCY_HOME=${ENCY_HOME:-$HOME}
 ENCY_STATE=${ENCY_STATE:-$ENCY_HOME/.local/state/cos/state}
 ENCY_ENV=${ENCY_ENV:-$ENCY_HOME/.config/cos/env}
 # tokens of the fixed prompt Pi sends before any message (tool schemas, rules, AGENTS.md): compaction budgets leave room for it
 PI_PROMPT_TOKENS=8000
-STEPS="packages files llama models node_pi python books kiwix lookup voice verify"
+STEPS="packages files llama models node_pi python devtools books kiwix lookup voice verify"
 
 models_dir() { echo "$ENCY_HOME/.local/share/llm-models"; }
 llama_dir()  { echo "$ENCY_HOME/.local/opt/llama.cpp-$LLAMA_TAG/$1/llama-$LLAMA_TAG"; }
@@ -57,7 +58,8 @@ hw_snapshot() {
 # packages, files, lookup and voice steps a checksum of the repo files they install), so changing an answer or updating the repo redoes the step.
 step_stamp() {
   case "$1" in
-    packages) echo "done:$(cfg VOICE):$(cfg GPU_VENDOR):$(cfg BACKEND):$(tree_sum "$ENCY_REPO"/manifests/*packages.tsv)" ;;
+    packages) echo "done:$(cfg VOICE):$(cfg GPU_VENDOR):$(cfg BACKEND):$(cfg DEVTOOLS):$(tree_sum "$ENCY_REPO"/manifests/*packages.tsv)" ;;
+    devtools) echo "done:$(cfg DEVTOOLS):$IDF_VERSION:$EIM_VERSION" ;;
     llama) echo "done:$LLAMA_TAG:$(cfg BACKEND):$(cfg GPU)" ;;
     models) echo "done:$(cfg VRAM_MIB):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl):$(tree_sum "$ENCY_REPO/templates")" ;;   # a changed profile template re-renders the profiles
     voice) echo "done:$(cfg VOICE):$(cfg VOICE_DICTATION):$(cfg VOICE_SPEAK):$(cfg VOICE_PRESETS):$(cfg VOICE_PRESET):$(cfg VOICE_DOMAINS):$(cfg VOICE_MODEL):$(cfg VOICE_STT):$(tree_sum \
@@ -80,18 +82,40 @@ tree_sum() {
 step_done()  { [ "$(kv_get "$ENCY_STATE" "step_$1")" = "$(step_stamp "$1")" ]; }
 mark_done()  { [ "$ENCY_DRY_RUN" = 1 ] || kv_set "$ENCY_STATE" "step_$1" "$(step_stamp "$1")"; }
 
-# system_packages: every distro package the chosen answers need (base, voice, and the Vulkan driver for the GPU)
+# system_packages: every distro package the chosen answers need (base, voice, Developer tools, and the Vulkan driver
+# for the GPU)
 system_packages() {
   local fam; fam=$(os_family)
   pkg_list "$fam"
   if [ "$(cfg VOICE)" = yes ]; then pkg_list "$fam" voice-packages.tsv; fi
+  if [ "$(cfg DEVTOOLS)" = yes ]; then pkg_list "$fam" devtools-packages.tsv; fi
   if [ "$(cfg BACKEND)" = vulkan ]; then gpu_packages "$fam" "$(cfg GPU_VENDOR)"; fi
 }
 
 step_packages() {
   pkg_cmd "$(os_family)" >/dev/null || { warn "unknown distro: install the packages listed in manifests/packages.tsv yourself"; return 0; }
   # shellcheck disable=SC2046
-  pkg_ensure "COS" $(system_packages)
+  pkg_ensure "COS" $(system_packages) || return 1
+  [ "$(cfg DEVTOOLS)" != yes ] || serial_join                  # right after the packages, while sudo still remembers
+}
+
+# serial_group: the group that owns USB serial ports here (a plugged-in board's port, else uucp on Arch, dialout on
+# Debian, Fedora and openSUSE); empty when there is neither
+serial_group() {
+  local p
+  for p in /dev/ttyUSB* /dev/ttyACM*; do [ -e "$p" ] && { stat -c %G "$p"; return; }; done
+  for p in uucp dialout; do getent group "$p" >/dev/null && { echo "$p"; return; }; done
+}
+
+# serial_join: add the user to the serial-port group, so esp-board can flash and monitor ESP32 boards (the user ticked
+# Developer tools, whose description says so). It takes effect at the next login.
+serial_join() {
+  local g u; g=$(serial_group); u=$(id -un)
+  [ -n "$g" ] || { warn "no serial-port group (uucp or dialout) on this system: ESP32 boards need a udev rule instead"; return 0; }
+  id -nG "$u" | tr ' ' '\n' | grep -qx "$g" && return 0
+  local su=sudo; [ "${ENCY_UID:-$(id -u)}" != 0 ] || su=
+  run $su usermod -aG "$g" "$u" || { warn "could not add $u to $g: run sudo usermod -aG $g $u"; return 0; }
+  log "added $u to the $g group for ESP32 boards: log out and back in for it to take effect"
 }
 
 # gpu_packages FAMILY VENDOR: the Vulkan loader and driver for that GPU (manifests/gpu-packages.tsv); the NVIDIA
@@ -728,6 +752,41 @@ lookup_report() {
 # step_books: index the books in the data folder for Pi (kb_search, kb_page), every format books-index reads, offline;
 # then the library map in AGENTS.md lists them. Later runs read only new or changed books: run books-index after
 # adding books.
+# idf_activate: ESP-IDF's environment script, which EIM writes and esp-board, asm-run and kb read
+idf_activate() { echo "$ENCY_HOME/.espressif/tools/activate_idf_v$IDF_VERSION.sh"; }
+
+# eim_install: Espressif's installer EIM (CLI), pinned and checked by sha256; prints the path of its program
+eim_install() {
+  local a sha dir="$ENCY_HOME/.cache/cos/eim-v$EIM_VERSION"
+  case "$(arch)" in x86_64) a=x64; sha=$EIM_SHA256_X64 ;; aarch64) a=aarch64; sha=$EIM_SHA256_ARM64 ;; *) die "ESP-IDF's installer has no build for $(arch)" ;; esac
+  fetch "https://github.com/espressif/idf-im-ui/releases/download/v$EIM_VERSION/eim-cli-linux-$a-v$EIM_VERSION.zip" "$dir/eim.zip" "$sha" >&2
+  [ -x "$dir/bin/eim_v$EIM_VERSION" ] || run unzip -oq "$dir/eim.zip" -d "$dir/bin" >&2
+  echo "$dir/bin/eim_v$EIM_VERSION"
+}
+
+# step_devtools: with DEVTOOLS=yes, ESP-IDF v$IDF_VERSION for the ESP32, ESP32-S3, ESP32-C3 and ESP32-C6 (about 3 GB,
+# through EIM), Espressif's QEMU for Xtensa and RISC-V, then kb indexes the ESP-IDF docs. The distro packages and the
+# serial-port group come with the packages step. Nothing is removed when DEVTOOLS is no.
+step_devtools() {
+  local act eim cart="$ENCY_HOME/.local/share/cartridges/bin"
+  if [ "$(cfg DEVTOOLS)" != yes ]; then log "skipping Developer tools (DEVTOOLS != yes)"; return 0; fi
+  [ -n "$(pkg_list "$(os_family)" devtools-packages.tsv)" ] || { warn "Developer tools are not packaged for this distribution"; return 0; }
+  act=$(idf_activate)
+  if [ -f "$act" ]; then log "ok: ESP-IDF v$IDF_VERSION"
+  else
+    eim=$(eim_install) || return 1
+    log "installing ESP-IDF v$IDF_VERSION with Espressif's installer (about 3 GB; this takes a while)"
+    run "$eim" install -i "v$IDF_VERSION" -t esp32,esp32s3,esp32c3,esp32c6 -p "$ENCY_HOME/.espressif" -n true \
+      --do-not-track true --cleanup true || return 1
+  fi
+  if ! compgen -G "$ENCY_HOME/.espressif/tools/tools/qemu-riscv32/*/qemu/bin/qemu-system-riscv32" >/dev/null ||
+     ! compgen -G "$ENCY_HOME/.espressif/tools/tools/qemu-xtensa/*/qemu/bin/qemu-system-xtensa" >/dev/null; then
+    run bash -c '. "$1" >/dev/null && python "$IDF_PATH/tools/idf_tools.py" install qemu-xtensa qemu-riscv32' _ "$act" || return 1
+  fi
+  [ ! -x "$cart/kb" ] || run "$cart/kb" build || warn "kb build failed: run ~/.local/share/cartridges/bin/kb build later"
+  [ ! -x "$cart/library-map" ] || run "$cart/library-map" || true
+}
+
 step_books() {
   local d; d=$(cfg DATA_DIR)
   if [ -z "$d" ] || [ ! -d "$d" ]; then log "no books folder (${d:-none chosen}): run books-index after adding books"; return 0; fi

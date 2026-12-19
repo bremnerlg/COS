@@ -1,0 +1,12 @@
+# family	packages for Developer tools (DEVTOOLS=yes): ngspice, nasm and cppcheck to check answers; the RISC-V 64 cross
+# compiler, its C library and qemu-user to run rv64 programs; gdb; and what ESP-IDF and Espressif's QEMU need
+# (flex, bison, gperf, ninja, ccache, dfu-util, libusb, pip where its name is stable, and QEMU's libslirp, pixman,
+# SDL2 and libgcrypt).
+# Fedora and openSUSE package the RISC-V 64 cross compiler without a C library: rv64 code compiles and assembles
+# there, but programs that need libc do not link. A family without a row (Alpine, whose musl ESP-IDF's tools do
+# not run on) or with an empty one (RHEL and its rebuilds, which lack most of these) has no Developer tools.
+debian	ngspice nasm cppcheck gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user gdb-multiarch flex bison gperf ninja-build ccache dfu-util libusb-1.0-0 python3-pip python3-venv libffi-dev libssl-dev libslirp0 libpixman-1-0 libsdl2-2.0-0 libgcrypt20
+fedora	ngspice nasm cppcheck gcc-riscv64-linux-gnu qemu-user gdb flex bison gperf ninja-build ccache dfu-util libusb1 python3-pip libffi-devel openssl-devel libslirp pixman sdl2-compat libgcrypt
+arch	ngspice nasm cppcheck riscv64-linux-gnu-gcc riscv64-linux-gnu-glibc qemu-user gdb flex bison gperf ninja ccache dfu-util libusb python-pip libslirp pixman sdl2-compat libgcrypt
+suse	ngspice nasm cppcheck cross-riscv64-gcc14 qemu-linux-user gdb flex bison gperf ninja ccache dfu-util libusb-1_0-0 libffi-devel libopenssl-devel libslirp0 libpixman-1-0 libSDL2-2_0-0 libgcrypt20
+el	
