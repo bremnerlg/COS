@@ -2,11 +2,13 @@
 # cos: COS, the Central Operating System. Starts the local model server if needed, then runs COS's own Pi (installed
 # by install.sh in ~/.local/share/cos/pi) on COS's own Pi folder (~/.local/share/cos/agent), with any arguments.
 # A Pi of your own, its pi command and its ~/.pi/agent, is neither used nor changed.
+# COS_AGENT_DIR=DIR cos runs on another Pi folder (cart-eval --agent-dir compares configurations this way).
 set -euo pipefail
+given=${COS_AGENT_DIR:-}
 [ -f "$HOME/.config/cos/env" ] && . "$HOME/.config/cos/env"
 pi=${COS_PI:-$HOME/.local/share/cos/pi/bin/pi}
 [ -x "$pi" ] || { echo "cos: COS's Pi is not installed ($pi): run install.sh" >&2; exit 1; }
-export PI_CODING_AGENT_DIR=${COS_AGENT_DIR:-$HOME/.local/share/cos/agent}
+export PI_CODING_AGENT_DIR=${given:-${COS_AGENT_DIR:-$HOME/.local/share/cos/agent}}
 export PATH="$HOME/.local/share/cartridges/bin:${COS_NODE:+$COS_NODE:}$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 qwen-server start >/dev/null
 exec "$pi" "$@"

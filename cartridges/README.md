@@ -1,18 +1,19 @@
-# Cartridge agent: local Qwen3.5-4B with domain modules
+# Cartridge agent: local Qwen3.5-4B with modes and packs
 
-One resident model (Qwen3.5-4B on the RTX 3050) plus swappable domain "cartridges" for C99/ESP32, x86-64,
-RISC-V and Xtensa assembly, electronics and mathematics. Accuracy comes from three things the 4B model cannot
-do alone: looking facts up (your books, the ESP-IDF v6.1 docs, the ISA manuals) and checking its work with real
-tools (compilers, assemblers, ESP32/ESP32-C3 emulators, SymPy, ngspice).
+One resident model (Qwen3.5-4B on the RTX 3050) working in five modes (quick, research, design, math, coding) with
+packs of notes for C99/ESP32, x86-64, RISC-V and Xtensa assembly, electronics and the desktop. Accuracy comes from
+three things the 4B model cannot do alone: looking facts up (your books, the ESP-IDF v6.1 docs, the ISA manuals) and
+checking its work with real tools (compilers, assemblers, ESP32/ESP32-C3 emulators, SymPy, ngspice).
 
 ## Daily use
     cos                         # in any project folder: starts the model server if needed, opens COS's Pi
-Ask normally: there are no modes. Every tool and every source (books, ESP-IDF docs, cards, Wikipedia, Stack
-Exchange) is always available; AGENTS.md holds the research playbook, the domain rules and the library map.
-The topic is still detected invisibly for sampling, the accuracy gates and the casebook. In Pi:
+Ask normally: each prompt gets a mode and the packs it needs (docs/MODES.md); every tool and every source (books,
+ESP-IDF docs, cards, Wikipedia, Stack Exchange) is always available. In Pi:
+    /mode research              # pin a mode (quick, research, design, math, code); /mode auto lets prompts choose
+    /code PROMPT                # one prompt in a mode (also /quick, /research, /design, /math)
     /model                      # Normal (core) | Normal (fast: 2x code/maths) | Abliterated | Ultra-abliterated:
                                 # picking one switches the model server (footer shows "model: <profile>")
-The detected topic's PROMPT.md is injected as a hidden message (CART_DOCTRINE=0 cos turns that off).
+The mode's and packs' PROMPT.md are sent as hidden notes (CART_DOCTRINE=0 cos turns that off).
 
 ## Model server (qwen-server)
     qwen-server status | start | stop | restart | log
@@ -44,16 +45,18 @@ any format docs/INSTALL.md lists (PDF, EPUB, HTML, XML, DOCX, ODT, RTF, text, Dj
                                  # library map in ~/.local/share/cos/agent/AGENTS.md
 
 ## Where things are
-- Cartridges: ~/.local/share/cartridges/<id>/ (cartridge.json = triggers/tools/settings, PROMPT.md = procedure,
-  cards/ = verified reference notes, evals/ = test questions, casebook/ = verified past solutions it learns from)
+- Modes: ~/.local/share/cartridges/<mode>/ and packs: ~/.local/share/cartridges/packs/<id>/ (cartridge.json =
+  triggers and settings, PROMPT.md = procedure, cards/ = verified reference notes, evals/ = test questions,
+  casebook/ = verified past solutions it learns from)
 - Pi configuration: ~/.local/share/cos/agent/ (AGENTS.md, extensions/, models.json, settings.json; no skills)
 - Server profiles: ~/.local/share/llm-models/profiles/; models: ~/.local/share/llm-models/
 
 ## Checking that everything works
     cart-selftest                         # every verifier accepts good and rejects bad samples
-    cart-eval --quick                     # 22 scored questions through the full agent (~30-40 min)
+    cart-eval --quick                     # 39 scored questions through the full agent (~1.5 h on a 4 GB GPU)
     cart-eval --quick --set holdout       # 22 questions not covered by the cards
     cart-eval --quick --snapshot DIR      # evaluate a configuration folder (AGENTS.md, extensions/, cartridges/)
+    cart-eval --quick --agent-dir DIR     # run on another Pi folder, to compare two configurations
 
 ## Optional system packages (one command, needs your password)
     sudo apt install -y ngspice qemu-user nasm cppcheck gdb-multiarch gcc-riscv64-linux-gnu libc6-dev-riscv64-cross

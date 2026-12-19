@@ -59,15 +59,15 @@ step_stamp() {
   case "$1" in
     packages) echo "done:$(cfg VOICE):$(cfg GPU_VENDOR):$(cfg BACKEND):$(tree_sum "$ENCY_REPO"/manifests/*packages.tsv)" ;;
     llama) echo "done:$LLAMA_TAG:$(cfg BACKEND):$(cfg GPU)" ;;
-    models) echo "done:$(cfg VRAM_MIB):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl)" ;;
+    models) echo "done:$(cfg VRAM_MIB):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl):$(tree_sum "$ENCY_REPO/templates")" ;;   # a changed profile template re-renders the profiles
     voice) echo "done:$(cfg VOICE):$(cfg VOICE_DICTATION):$(cfg VOICE_SPEAK):$(cfg VOICE_PRESETS):$(cfg VOICE_PRESET):$(cfg VOICE_DOMAINS):$(cfg VOICE_MODEL):$(cfg VOICE_STT):$(tree_sum \
       "$ENCY_REPO"/manifests/voice*.tsv "$ENCY_REPO/manifests/voice-vocab"):$WHISPER_TAG" ;;
-    books) echo "done:$(cfg DATA_DIR)" ;;
-    kiwix) echo "done:$(cfg DATA_DIR):$(cfg KIWIX)" ;;
+    books) echo "done:$(cfg DATA_DIR):$(tree_sum "$ENCY_REPO/cartridges/bin/library-map")" ;;   # a new map format reaches AGENTS.md
+    kiwix) local z; z=$(cfg ZIM_DIR); echo "done:$(cfg DATA_DIR):$(cfg KIWIX)${z:+:$z}" ;;   # ZIM_DIR only when set: old stamps stay valid
     node_pi) echo "done:$NODE_VERSION:$(tree_sum "$ENCY_REPO/manifests/pi"):$(cos_dir)/pi" ;;
     python) echo "done:$(tree_sum "$ENCY_REPO/manifests/requirements.txt")" ;;
     lookup) echo "done:$(cfg LOOKUP_BUILD):$(lookup_tools_ok && echo built || echo missing):$(tree_sum "$ENCY_REPO/cartridges/lookup/src")" ;;
-    files) echo "done:$(cfg VOICE):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl):$(tree_sum "$ENCY_REPO/cartridges" "$ENCY_REPO/pi-agent" "$ENCY_REPO/bin")" ;;
+    files) echo "done:$(cfg VOICE):$(desktop_wanted):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl):$(cfg ZIM_DIR):$(cfg INDEX_DIR):$(tree_sum "$ENCY_REPO/cartridges" "$ENCY_REPO/pi-agent" "$ENCY_REPO/bin")" ;;
     *) echo done ;;
   esac
 }
@@ -106,12 +106,27 @@ copy_tree() {
   run cp -a --remove-destination "$1/." "$2/"
 }
 
+# retire_old_cartridges: the language and domain cartridges became packs (cartridges/packs/<id>) and the lookup
+# cartridge became quick mode; the copy never deletes, so the old installed folders go here (their cards would be
+# indexed twice). A casebook of verified solutions moves with its pack.
+retire_old_cartridges() {
+  local c="$ENCY_HOME/.local/share/cartridges" id
+  for id in c99 asm-x86 asm-riscv asm-xtensa electronics; do
+    [ -f "$c/$id/cartridge.json" ] || continue
+    if [ -d "$c/$id/casebook" ]; then run mkdir -p "$c/packs/$id/casebook"; run cp -a "$c/$id/casebook/." "$c/packs/$id/casebook/"; fi
+    run rm -rf "${c:?}/$id"
+  done
+  run rm -f "$c/lookup/cartridge.json" "$c/lookup/PROMPT.md"
+}
+
 step_files() {
   copy_tree "$ENCY_REPO/cartridges" "$ENCY_HOME/.local/share/cartridges"
+  retire_old_cartridges
   adopt_pi_agent && release_pi_agent || return 1
   install_pi_agent                                                # auth.json and sessions/ are never in the repo
   copy_tree "$ENCY_REPO/bin" "$ENCY_HOME/.local/bin"
   [ "$(cfg VOICE)" = yes ] || remove_voice_files
+  if [ "$(desktop_wanted)" = yes ]; then install_desktop_panel; else remove_desktop_files; fi
   pi_models
   write_env
 }
@@ -289,6 +304,95 @@ open(os.path.join(dest, "AGENTS.md"), "w").write(out)
 PY
 }
 
+# on_omarchy: the omarchy command and Hyprland are here, so the desktop tools can work
+on_omarchy() { have omarchy && have hyprctl; }
+
+# desktop_wanted: yes or no for the desktop tools. An answers file without DESKTOP (or with "auto") gets them on an
+# Omarchy desktop and not elsewhere.
+desktop_wanted() {
+  case "$(cfg DESKTOP)" in
+    yes | no) cfg DESKTOP ;;
+    *) on_omarchy && echo yes || echo no ;;
+  esac
+}
+
+# remove_desktop_files: desktop control off means no desktop extension in Pi, no desktop cartridge, no cos-desktop,
+# no panel and no panel key
+remove_desktop_files() {
+  local ext cart bin="$ENCY_HOME/.local/bin/cos-desktop" panel; panel=$(panel_dir)
+  ext="$(cos_agent_dir)/extensions/desktop"; cart="$ENCY_HOME/.local/share/cartridges/desktop"
+  if [ -e "$ext" ] || [ -e "$cart" ] || [ -e "$bin" ] || [ -e "$panel" ]; then
+    run rm -rf "$ext" "$cart" "$bin" "$panel" || return 1; log "desktop control is off: no desktop tools in Pi"
+  fi
+  unbind_panel_key
+}
+
+# the COS panel: an Omarchy shell plugin summoned with a key (cartridges/desktop/panel)
+PANEL_ID=cos.assistant
+PANEL_KEY="SUPER + ALT + A"
+PANEL_BEGIN="-- cos:begin (COS's installer manages this block)"
+PANEL_END="-- cos:end"
+panel_dir() { echo "$ENCY_HOME/.config/omarchy/plugins/$PANEL_ID"; }
+hypr_bindings() { echo "$ENCY_HOME/.config/hypr/bindings.lua"; }
+
+# install_desktop_panel: on an Omarchy desktop, the panel plugin, enabled, and its key. The shell keeps a plugin's
+# code once loaded, so changed panel files mean a shell restart when one is running.
+install_desktop_panel() {
+  on_omarchy || return 0
+  local dir src="$ENCY_REPO/cartridges/desktop/panel" changed=yes; dir=$(panel_dir)
+  [ -d "$dir" ] && diff -rq "$src" "$dir" >/dev/null 2>&1 && changed=no
+  copy_tree "$src" "$dir" || return 1
+  bind_panel_key
+  [ "$ENCY_DRY_RUN" = 1 ] && return 0
+  # the shell summons only enabled plugins, and nothing enables this one later: say how when it cannot be done now
+  if have omarchy-shell && omarchy-shell shell ping >/dev/null 2>&1; then
+    omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
+    if omarchy plugin enable "$PANEL_ID" >/dev/null 2>&1; then
+      if [ "$changed" = yes ]; then omarchy restart shell >/dev/null 2>&1 || true; fi
+      [ -f "$(hypr_bindings)" ] && log "COS panel: $PANEL_KEY" \
+        || warn "COS panel installed, but $(hypr_bindings) is missing, so $PANEL_KEY was not bound"
+      return 0
+    fi
+    warn "could not enable the COS panel: run omarchy plugin enable $PANEL_ID"
+  else
+    warn "the Omarchy shell is not running: after logging in, run omarchy plugin enable $PANEL_ID for the COS panel ($PANEL_KEY)"
+  fi
+}
+
+# reload_hypr: Hyprland reads its changed bindings
+reload_hypr() { if have hyprctl; then hyprctl reload >/dev/null 2>&1 || true; fi; }
+
+# bind_panel_key: the panel's key, as a marked block in the user's Hyprland bindings (their other lines stay)
+bind_panel_key() {
+  local f; f=$(hypr_bindings)
+  [ -f "$f" ] || return 0
+  grep -qF -- "$PANEL_BEGIN" "$f" && return 0
+  [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] $PANEL_KEY for the COS panel in $f"; return 0; }
+  printf '\n%s\no.bind("%s", "COS assistant", "omarchy-shell shell summon %s %s")\n%s\n' \
+    "$PANEL_BEGIN" "$PANEL_KEY" "$PANEL_ID" "'{}'" "$PANEL_END" >>"$f"
+  reload_hypr
+}
+
+# unbind_panel_key: the marked block out of the user's Hyprland bindings. A block whose end marker is gone is left as
+# it is (with a warning), so no line of theirs is dropped; the file is rewritten in place, so a linked bindings file
+# (dotfiles) stays a link.
+unbind_panel_key() {
+  local f tmp; f=$(hypr_bindings)
+  [ -f "$f" ] && grep -qF -- "$PANEL_BEGIN" "$f" || return 0
+  [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] remove the COS panel key from $f"; return 0; }
+  tmp=$(mktemp) || return 1
+  if ! awk -v b="$PANEL_BEGIN" -v e="$PANEL_END" '
+      { l = $0; sub(/[ \t\r]+$/, "", l) }
+      l == b { skip = 1; held = $0 "\n"; next }
+      skip { held = held $0 "\n"; if (l == e) { skip = 0; held = "" }; next }
+      { print }
+      END { printf "%s", held; exit skip }' "$f" >"$tmp"; then
+    rm -f "$tmp"; warn "the COS panel key block in $f has no end line ($PANEL_END): remove it by hand"; return 0
+  fi
+  cat "$tmp" >"$f"; rm -f "$tmp"
+  reload_hypr
+}
+
 # remove_voice_files: voice off means Pi has no voice extension (no voice keys) and there is no cos-voice
 remove_voice_files() {
   local ext bin="$ENCY_HOME/.local/bin/cos-voice"; ext="$(cos_agent_dir)/extensions/voice"
@@ -296,15 +400,31 @@ remove_voice_files() {
   return 0
 }
 
+# cos_tier: how fast the model's device is, for the agent's per-request limits (COS_TIER): gpu, igpu (graphics built
+# into the CPU, sharing its memory) or cpu. On igpu and cpu the agent halves its thinking budgets and cuts web output
+# shorter: they generate about five times slower than a 4 GB discrete card.
+cos_tier() {
+  [ "$(cfg BACKEND)" = cpu ] && { echo cpu; return; }
+  case "$(cfg GPU_KIND)" in igpu) echo igpu ;; cpu | "") echo cpu ;; *) echo gpu ;; esac
+}
+
+# zim_dir: the folder of the Kiwix archives (downloads go there too): ZIM_DIR from the answers, an absolute path, by
+# default kiwix/ in the data folder
+zim_dir() { local d; d=$(cfg ZIM_DIR); echo "${d:-$(cfg DATA_DIR)/kiwix}"; }
+# index_dir: the folder of the lookup's published indexes: INDEX_DIR from the answers, an absolute path, by default
+# index/ in the data folder
+index_dir() { local d; d=$(cfg INDEX_DIR); echo "${d:-$(cfg DATA_DIR)/index}"; }
+
 write_env() {
   [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] write $ENCY_ENV"; return 0; }
   mkdir -p "$(dirname "$ENCY_ENV")"
   {
     printf '# written by COS install.sh\n'
-    printf 'LLAMA_DIR="%s"\nLLAMA_DEVICE="%s"\nLOOKUP_BOOKS="%s"\nexport LLAMA_DIR LLAMA_DEVICE LOOKUP_BOOKS\n' \
-      "$(llama_dir "$(llama_backend)")" "$(kv_get "$ENCY_STATE" llama_device)" "$(cfg DATA_DIR)"
-    printf 'COS_PI="%s"\nCOS_NODE="%s"\nCOS_AGENT_DIR="%s"\nexport COS_PI COS_NODE COS_AGENT_DIR\n' \
-      "$(cos_dir)/pi/bin/pi" "$(node_dir)/bin" "$(cos_agent_dir)"
+    printf 'LLAMA_DIR="%s"\nLLAMA_DEVICE="%s"\nLOOKUP_BOOKS="%s"\nLOOKUP_ZIMS="%s"\nLOOKUP_INDEX="%s"\n' \
+      "$(llama_dir "$(llama_backend)")" "$(kv_get "$ENCY_STATE" llama_device)" "$(cfg DATA_DIR)" "$(zim_dir)" "$(index_dir)"
+    printf 'export LLAMA_DIR LLAMA_DEVICE LOOKUP_BOOKS LOOKUP_ZIMS LOOKUP_INDEX\n'
+    printf 'COS_PI="%s"\nCOS_NODE="%s"\nCOS_AGENT_DIR="%s"\nCOS_TIER="%s"\nexport COS_PI COS_NODE COS_AGENT_DIR COS_TIER\n' \
+      "$(cos_dir)/pi/bin/pi" "$(node_dir)/bin" "$(cos_agent_dir)" "$(cos_tier)"
     if [ "$(cfg VOICE)" = yes ]; then
       local stt; stt=$(cfg VOICE_STT); [ "$(voice_feature dictation)" = yes ] || stt=none
       printf 'VOICE_STT="%s"\nVOICE_WHISPER_DIR="%s"\nVOICE_MODEL="%s"\nVOICE_VAD="%s"\nVOICE_PRESET="%s"\nVOICE_DOMAINS="%s"\n' \
@@ -460,6 +580,7 @@ slot_model() { local m; m=$(cfg "SLOT_$1"); [ "$m" = skip ] && m=""; echo "$m"; 
 step_models() {
   local md slot id vram f u s; md=$(models_dir); vram=$(cfg VRAM_MIB); vram=${vram:-0}
   run mkdir -p "$md/profiles" "$md/lookup"
+  run cp "$ENCY_REPO/templates/chat/qwen3.5.jinja" "$md/profiles/qwen3.5.jinja"    # the profiles' chat template
   while IFS=$'\t' read -r f u s; do fetch "$u" "$md/lookup/$f" "$s"; done < <(grep -v '^#' "$ENCY_REPO/manifests/lookup-models.tsv")
   for slot in core fast abl uabl; do
     id=$(slot_model "$slot"); [ -n "$id" ] || { run rm -f "$md/profiles/$slot.conf"; continue; }
@@ -570,9 +691,9 @@ step_kiwix() {
     prefix=$(awk -F'\t' -v k="$key" '$1 == k { print $3 }' "$ENCY_REPO/manifests/kiwix.tsv")
     [ -n "$dir" ] || { warn "unknown Kiwix key $key"; continue; }
     f=$(kiwix_latest "$dir" "$prefix"); [ -n "$f" ] || die "no $prefix dump found at $dir"
-    fetch "$dir$f" "$(cfg DATA_DIR)/kiwix/$f" "$(kiwix_sha "$dir$f")"
+    fetch "$dir$f" "$(zim_dir)/$f" "$(kiwix_sha "$dir$f")"
   done
-  [ -n "$(cfg KIWIX)" ] || [ -n "$(newest_zim "$(cfg DATA_DIR)/kiwix" "")" ] \
+  [ -n "$(cfg KIWIX)" ] || [ -n "$(newest_zim "$(zim_dir)" "")" ] \
     || warn "no Kiwix archives chosen or found: the lookup can only search your books (re-run the wizard to add Wikipedia)"
 }
 
@@ -593,7 +714,7 @@ newest_zim() { find -H "$1" -maxdepth "${3:-1}" -xtype f -name "$2*.zim" -printf
 # lookup_report: what the lookup can search, with a warning for each missing piece (after every install run)
 lookup_report() {
   local z k pre label f
-  z="$(cfg DATA_DIR)/kiwix"
+  z=$(zim_dir)
   lookup_tools_ok || warn "lookup: the search tools are not built (bin/lookupd is missing): re-run the installer"
   while IFS=$'\t' read -r k _ pre _ label; do
     [ "$k" != bk ] || continue
@@ -633,7 +754,7 @@ step_lookup() {
   run make -C "$c/src" || die "lookup tools failed to build (see the compiler output above)"
   [ "$ENCY_DRY_RUN" = 1 ] || lookup_tools_ok || die "lookup build incomplete: a tool is missing from $c/bin (run make -C $c/src)"
   [ "$(cfg LOOKUP_BUILD)" = yes ] || { log "archive indexes not built yet: run 'cos-index' later (hours for Wikipedia)"; return 0; }
-  run env LOOKUP_BOOKS="$(cfg DATA_DIR)" "$c/bin/lookup-build"
+  run env LOOKUP_BOOKS="$(cfg DATA_DIR)" LOOKUP_ZIMS="$(zim_dir)" LOOKUP_INDEX="$(index_dir)" "$c/bin/lookup-build"
 }
 
 # step_voice: voice on = the presets and vocabulary in place (step_files installs the extension and cos-voice, and

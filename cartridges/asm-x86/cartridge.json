@@ -1,6 +1,0 @@
-{"id": "asm-x86", "title": "x86-64 assembly (Linux, System V)", "kbModule": "asm-x86",
- "triggers": ["\\bx86", "\\bx64\\b", "amd64", "intel syntax", "at&t", "\\bnasm\\b", "\\b(rax|rbx|rcx|rdx|rsi|rdi|rsp|rbp|rip|eax|ebx|ecx|edx)\\b", "%r[a-z0-9]+", "\\bsyscall\\b", "int 0x80", "system v", "\\bmovsxd?\\b", "\\bimul\\b", "\\blea\\b"],
- "sampling": {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "presence_penalty": 0},
- "thinkingBudget": 3072,
- "tools": ["isa", "asm_explain", "verify", "kb_search", "kb_page"],
- "vote": {"auto": false}}

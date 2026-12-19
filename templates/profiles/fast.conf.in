@@ -12,9 +12,13 @@ cache-type-k q8_0
 cache-type-v q8_0
 parallel 1
 jinja
+# the COS chat template keeps every turn's reasoning, so each request extends the one before it in the cache
+chat-template-file @CHAT@
 chat-template-kwargs {"preserve_thinking":true}
-ctx-checkpoints 8
-checkpoint-min-step 512
+# context checkpoints are only needed to rewind into older context (folded tool output); each is ~50 MiB for
+# Qwen3.5-4B, sits in host memory and travels with a conversation that a lookup parks in /run/user
+ctx-checkpoints @CKPT@
+checkpoint-min-step 1024
 temp 0.6
 top-p 0.95
 top-k 20

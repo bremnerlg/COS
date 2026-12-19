@@ -136,8 +136,13 @@ from then on, `/voice` is where the defaults are set.
 
 ## Presets
 The presets are defined in `manifests/voices.tsv`, with the columns `name espeak_voice speed pitch sox_fx
-description`. Add a line to make a new voice. `espeak-ng --voices=variant` lists the espeak variants, and
-`cos-voice presets --check` renders every preset to confirm it works.
+description`. Add a line to make a new voice. `espeak-ng --voices=variant` lists the espeak variants,
+`cos-voice presets --check` renders every preset to confirm it works, and `cos-voice presets --hear` renders each one
+and runs it through the speech recognizer, reporting how many words of a test sentence came back.
+
+Every sentence is rendered at espeak amplitude 60 and then, with sox, brought to a −3 dB peak after its effects.
+At espeak's default amplitude the Klatt voices clipped, flattening the ends of words, and the presets played at
+different loudness.
 
 The variants and effects were chosen by passing each candidate through whisper. A robot voice that whisper can
 follow is one a listener can follow too. Some espeak variants, such as the plain `robosoft`, were garbled, and
@@ -152,6 +157,17 @@ stronger effects made words disappear.
 | `hal` | slow and calm, lowered and with reverb |
 | `dalek` | harsh and ring-modulated (sox overdrive and a 30 Hz modulator at half depth) |
 | `c64` | lo-fi 8-bit (sox resampled to 8 kHz) |
+| `announcer` | public-address announcer in a big hall (telephone band and reverb) |
+| `anika` | female robot |
+| `mainframe` | slow mainframe with an echo |
+| `overlord` | deep and menacing (lowered a fifth, with overdrive) |
+| `terminal` | thin and quick |
+| `radio` | robot over a crackling radio link (band-pass and overdrive) |
+| `glitch` | jittery, glitchy bot |
+| `sentinel` | low and steady, with reverb |
+
+`cos-voice presets --hear` with the base recognizer: robot, klatt, hal, dalek, announcer and mainframe 9 of 9 words;
+overlord 8; anika, terminal, radio, glitch and sentinel 7; unirobot 7; droid and c64 5.
 
 Presets with sox effects fall back to the plain espeak voice when sox is missing.
 

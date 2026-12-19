@@ -1,0 +1,23 @@
+{
+  "id": "asm-x86",
+  "kind": "pack",
+  "title": "x86-64 assembly (Linux, System V)",
+  "kbModule": "asm-x86",
+  "mode": "coding",
+  "triggers": [
+    "\\bx86",
+    "\\bx64\\b",
+    "amd64",
+    "intel syntax",
+    "at&t",
+    "\\bnasm\\b",
+    "\\b(rax|rbx|rcx|rdx|rsi|rdi|rsp|rbp|rip|eax|ebx|ecx|edx)\\b",
+    "%r[a-z0-9]+",
+    "\\bsyscall\\b",
+    "int 0x80",
+    "system v",
+    "\\bmovsxd?\\b",
+    "\\bimul\\b",
+    "\\blea\\b"
+  ]
+}

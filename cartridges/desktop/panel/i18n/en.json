@@ -1,0 +1,6 @@
+{
+  "prompt": "Ask COS, or give it a command",
+  "working": "Working… (a question for the model can take a while)",
+  "hint": "Enter: send · Esc: close",
+  "hintResult": "Enter: ask again · Esc: close"
+}

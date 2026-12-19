@@ -73,50 +73,56 @@ def build():
     src = []
     for key, lang, label in installed_sources():
         src.append(f"{key} = {label}" + (f" ({lang})" if lang not in ("en", "multi") else ""))
-    out = [BEGIN, "# Library map (what you can look up; every source is always searchable)",
-           "- lookup (checked answer with quotes): " + ", ".join(src) + ".",
-           "  For general facts, definitions, people, history, science and programming Q&A. References look like",
-           "  <wp:Title> or <so:123>: read one with lookup_open <wp:Title>.",
-           f"- kb_search (ranked pages with citations): {n_books} books, the ESP-IDF v6.1 docs ({n_idf} documents) and",
-           "  the reference cards. For anything in the user's books or ESP-IDF; read a hit with",
-           "  kb_page title=\"<title words>\" page=N and cite (title, PDF p.N). book=\"...\" narrows to matching titles.",
-           "- Registers: esp_reg. Instructions: isa. Both beat kb_search for exact values.",
-           "Books by subject:"]
-    for mod, name in SUBJECT.items():
-        titles = sorted(dict.fromkeys(by_mod.get(mod, [])))
-        if titles:
-            out += join_titles(f"- {name}: ", titles)
+    # counts, not titles: kb_search finds a book by its content, and the tools' own descriptions say how to call them
+    out = [BEGIN, "# Library",
+           "- lookup sources: " + ", ".join(src) + ".",
+           f"- kb_search: {n_books} books, the ESP-IDF v6.1 docs ({n_idf}), reference cards. Exact values: esp_reg "
+           "(registers), isa (instructions)."]
+    subjects = [f"{name} ({len(set(by_mod[mod]))})" for mod, name in SUBJECT.items() if by_mod.get(mod)]
     groups = {}
     for t in dict.fromkeys(other):
         topic = next((n for rx, n in TOPICS if re.search(rx, t, re.I)), "Misc")
         groups.setdefault(topic, []).append(t)
-    # untagged books: topic counts only (titles are noisy); kb_search finds them
-    counts = [f"{n} ({len(groups[n])})" for n in [n for _, n in TOPICS] + ["Misc"] if groups.get(n)]
-    out += join_titles("- Also: ", counts, max_lines=3)
+    others = [f"{n} ({len(groups[n])})" for n in [n for _, n in TOPICS] + ["Misc"] if groups.get(n)]
+    out += join_titles("- Books: ", subjects + others, max_lines=3)
     out.append(END)
     return out
 
 
-def books_dir():
-    """the data folder (LOOKUP_BOOKS in ~/.config/cos/env)"""
-    if os.environ.get("LOOKUP_BOOKS"): return os.environ["LOOKUP_BOOKS"]
+def env_setting(key):
+    """KEY from the environment, else from ~/.config/cos/env (written by the installer); "" when neither has it"""
+    if os.environ.get(key): return os.environ[key]
     try:
         for line in open(os.path.join(HOME, ".config/cos/env")):
-            m = re.match(r'^LOOKUP_BOOKS="?([^"]*)"?$', line.strip())
+            m = re.match(rf'^{key}="?([^"]*)"?$', line.strip())
             if m: return m[1]
     except OSError:
         pass
+    return ""
+
+
+def data_folder(key, sub):
+    """the Kiwix archive folder (LOOKUP_ZIMS) or the index folder (LOOKUP_INDEX); a LOOKUP_BOOKS given in the
+    environment without it means books_dir()/SUB, as in the lookup's own settings (lk/conf.py)"""
+    if os.environ.get(key): return os.environ[key]
+    if not os.environ.get("LOOKUP_BOOKS") and env_setting(key): return env_setting(key)
+    return os.path.join(books_dir(), sub)
+
+
+def books_dir():
+    """the data folder (LOOKUP_BOOKS in ~/.config/cos/env)"""
+    if env_setting("LOOKUP_BOOKS"): return env_setting("LOOKUP_BOOKS")
     return os.path.join(HOME, "Documents/notes/Books")
 
 
 def installed_sources():
-    """(key, language, label) of the lookup sources this machine has: an archive in the kiwix folder or a built index,
+    """(key, language, label) of the lookup sources this machine has: an archive in the Kiwix folder or a built index,
     and the books"""
-    books, out = books_dir(), []
+    zims, index, out = data_folder("LOOKUP_ZIMS", "kiwix"), data_folder("LOOKUP_INDEX", "index"), []
     for line in open(os.path.join(C, "lookup/sources.tsv")):
         if line.startswith("#") or not line.strip(): continue
         key, kind, prefix, lang, label = line.rstrip("\n").split("\t")[:5]
-        if kind == "bk" or glob.glob(os.path.join(books, "kiwix", glob.escape(prefix) + "*.zim")) or os.path.isdir(os.path.join(books, "index", key)):
+        if kind == "bk" or glob.glob(os.path.join(zims, glob.escape(prefix) + "*.zim")) or os.path.isdir(os.path.join(index, key)):
             out.append((key, lang, label))
     return out
 

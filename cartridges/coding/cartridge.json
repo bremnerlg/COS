@@ -1,0 +1,30 @@
+{
+  "id": "coding",
+  "kind": "mode",
+  "title": "Coding: verified code in any language",
+  "sticky": true,
+  "triggers": [
+    "\\b(write|implement|code|refactor|debug|optimi[sz]e|port|fix)\\b.{0,40}\\b(function|program|script|code|class|method|module|library|loop|bug|test|tests|routine|driver|parser|api)\\b",
+    "\\b(python|rust|javascript|typescript|java|kotlin|swift|golang|c\\+\\+|c#|bash|shell script|sql|lua|zig|haskell|ruby|php|assembly|asm|qml|html|css)\\b",
+    "```|#include\\b|\\bdef \\w+\\(|\\bfn \\w+\\(|\\bint main\\b|\\w+\\(\\)",
+    "\\.(c|h|cpp|hpp|py|rs|js|ts|go|java|sh|S|s|asm|qml)\\b",
+    "\\b(compile|compiler|linker|segfault|traceback|stack trace|exception|undefined reference|syntax error|build error|unit tests?)\\b",
+    "\\b(algorithm|data structure|regex|recursion|linked list|hash ?map|binary tree)\\b"
+  ],
+  "sampling": {
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20,
+    "presence_penalty": 0
+  },
+  "thinking": {
+    "first": 2048,
+    "afterTool": 0,
+    "afterError": 512
+  },
+  "searchCap": 10,
+  "searchOrder": [
+    "local",
+    "web"
+  ]
+}

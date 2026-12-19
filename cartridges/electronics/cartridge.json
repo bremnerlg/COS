@@ -1,6 +1,0 @@
-{"id": "electronics", "title": "Electronics and circuits", "kbModule": "electronics",
- "triggers": ["resistor", "capacitor", "inductor", "\\bled\\b", "voltage", "current", "\\bohms?\\b", "\\bwatts?\\b", "transistor", "\\bmosfet", "\\bbjt\\b", "op-?amp", "\\bdiode", "circuit", "schematic", "\\bspice\\b", "netlist", "low-pass", "high-pass", "cutoff", "resonan", "divider", "datasheet", "\\b\\d+(\\.\\d+)?\\s*(k|m|u|n|p)?(ohm|ω|v|a|ma|ua|hz|khz|mhz|f|uf|nf|pf|h|uh|mh)\\b"],
- "sampling": {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "presence_penalty": 0},
- "thinkingBudget": 2048,
- "tools": ["ecalc", "kb_search", "kb_page", "pyrun", "verify", "math_check"],
- "vote": {"auto": false}}

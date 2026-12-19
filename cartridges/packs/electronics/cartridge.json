@@ -1,0 +1,33 @@
+{
+  "id": "electronics",
+  "kind": "pack",
+  "title": "Electronics and circuits",
+  "kbModule": "electronics",
+  "mode": "math",
+  "triggers": [
+    "resistor",
+    "capacitor",
+    "inductor",
+    "\\bled\\b",
+    "voltage",
+    "\\bcurrent (through|limit|limiting|draw|flows?|rating|source|sense)\\b|\\bhow much current\\b",
+    "\\bohms?\\b",
+    "\\bwatts?\\b",
+    "transistor",
+    "\\bmosfet",
+    "\\bbjt\\b",
+    "op-?amp",
+    "\\bdiode",
+    "circuit",
+    "schematic",
+    "\\bspice\\b",
+    "netlist",
+    "low-pass",
+    "high-pass",
+    "cutoff",
+    "resonan",
+    "divider",
+    "datasheet",
+    "\\b\\d+(\\.\\d+)?\\s*(k|m|u|n|p)?(ohm|ω|v|a|ma|ua|hz|khz|mhz|f|uf|nf|pf|h|uh|mh)\\b"
+  ]
+}

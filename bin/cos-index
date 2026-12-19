@@ -7,10 +7,11 @@
 #   cos-index status          what is indexed and what needs building
 #
 # Books are read from the data folder chosen in the installer (LOOKUP_BOOKS in ~/.config/cos/env), Kiwix archives
-# from its kiwix/ subfolder; indexes are written to its index/ subfolder. Indexing an archive runs a full pass and
+# from LOOKUP_ZIMS (by default its kiwix/ subfolder); indexes are written to LOOKUP_INDEX (by default its index/
+# subfolder). Indexing an archive runs a full pass and
 # then embeds it on the GPU: minutes for a Stack Exchange site, hours for the whole of Wikipedia. Interrupted builds
 # resume. New archives: download them with the installer (./install.sh, Kiwix screen) or copy the .zim files into
-# kiwix/ yourself, then run cos-index.
+# the archive folder yourself, then run cos-index.
 set -euo pipefail
 C="$HOME/.local/share/cartridges"
 BUILD="$C/lookup/bin/lookup-build"

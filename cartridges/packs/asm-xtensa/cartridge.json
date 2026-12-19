@@ -1,0 +1,16 @@
+{
+  "id": "asm-xtensa",
+  "kind": "pack",
+  "title": "Xtensa assembly (ESP32 LX6, windowed ABI)",
+  "kbModule": "asm-xtensa",
+  "mode": "coding",
+  "triggers": [
+    "xtensa",
+    "\\blx6\\b",
+    "\\blx7\\b",
+    "esp32 assembly",
+    "windowed (abi|register)",
+    "\\b(entry|retw(\\.n)?|l32r|l32i|s32i|movi|call8|callx8|loopnez|nsau|extui)\\b",
+    "\\ba1[0-5]?\\b.*\\bentry\\b"
+  ]
+}

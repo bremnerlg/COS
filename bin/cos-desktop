@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# cos-desktop: verified desktop actions on Omarchy (see cos-desktop --help and docs/DESKTOP.md)
+exec "$HOME/.local/share/cartridges/desktop/bin/cos-desktop" "$@"

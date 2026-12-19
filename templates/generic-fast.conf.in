@@ -19,11 +19,15 @@ spec-type draft-mtp,ngram-mod
 spec-draft-n-max 3
 cache-type-k-draft q8_0
 cache-type-v-draft q8_0
-# bounded host memory: the prompt cache (default 8 GiB) and context checkpoints (~50 MiB each for Qwen3.5-4B, one per
-# 512 new tokens at most, so the short one-off prompts of lookups and votes keep none and cannot crowd out the conversation)
+# bounded host memory for the prompt cache (default 8 GiB)
 cache-ram 3072
-ctx-checkpoints 8
-checkpoint-min-step 512
+# the COS chat template keeps every turn's reasoning, so each request extends the one before it in the cache
+chat-template-file @CHAT@
+chat-template-kwargs {"preserve_thinking":true}
+# context checkpoints are only needed to rewind into older context (folded tool output); each is ~50 MiB for
+# Qwen3.5-4B, sits in host memory and travels with a conversation that a lookup parks in /run/user
+ctx-checkpoints @CKPT@
+checkpoint-min-step 1024
 # every size above is set, so llama.cpp's automatic fitting only prints a misleading warning
 fit off
 sleep-idle-seconds 1800

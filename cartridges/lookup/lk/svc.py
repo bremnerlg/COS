@@ -153,6 +153,9 @@ def _slot(action, name):
         return 0
 
 
+PARKED = {"now": False}                                     # the conversation is saved to a file (lookup calls may cache)
+
+
 @contextmanager
 def conversation_parked():
     """Parks the model server's conversation slot during a lookup and puts it back afterwards. Qwen3.5 is a hybrid
@@ -164,9 +167,11 @@ def conversation_parked():
     with open(conf.PARK_LOCK, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)                     # released when the file closes, also on SIGTERM's exit
         saved = net.healthy(conf.LLM) and _slot("save", name)
+        PARKED["now"] = bool(saved)
         try:
             yield
         finally:
+            PARKED["now"] = False
             if saved:
                 _slot("restore", name)
                 try: os.remove(f"{conf.SLOT_DIR}/{name}")

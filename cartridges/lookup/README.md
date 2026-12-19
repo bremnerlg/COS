@@ -12,7 +12,7 @@ In Pi:
 |---|---|
 | `/ask QUESTION` | checked answer card straight from the pipeline (the model does not rewrite it) |
 | `/ask scope:bk QUESTION` | only some sources: `wp` Wikipedia, `so` Stack Overflow, `ee` Electronics SE, `de`, `es`, `bk` books |
-| `/research QUESTION` | several facts combined ("how much deeper is X than Y", "capital of the country where Z happened") |
+| `/ask steps: QUESTION` | several facts combined ("how much deeper is X than Y", "capital of the country where Z happened") |
 | `/find QUERY` | ranked pages only, a few seconds |
 | `/why` | how the last answer was reached: plan, best pages, what each source said on its own |
 | `/lookup status` / `/lookup stop` | helper services |
@@ -47,7 +47,7 @@ result and by stage from `~/.local/state/lookup/traces/log.jsonl`; `lookup why -
 | SINGLE SOURCE | one page says it, checked |
 | SUPPORTED | longer answer; every sentence was checked against the sources it cites; unsupported sentences were removed |
 | CONFLICT / THE SOURCES DISAGREE | the sources give different answers; all are shown with their sources |
-| DERIVED | `/research`: combined from verified steps, arithmetic done by code |
+| DERIVED | `/ask steps:`: combined from verified steps, arithmetic done by code |
 | NOT FOUND | no source states it; the nearest pages are listed. Nothing is guessed |
 
 Quotes are inserted by code from the source text, never typed by the model. `<wp:Lake_Baikal#11>` style references
@@ -57,7 +57,8 @@ open the source: `lookup open wp:Lake_Baikal#11` or the `lookup_open` tool.
 
 | What | Where |
 |---|---|
-| Indexes (shared, synced, read-only) | `~/Documents/notes/Books/index/<source>/` with `manifest.json` |
+| Indexes (shared, read-only) | `<source>/` with `manifest.json` in `LOOKUP_INDEX` (`~/.config/cos/env`; by default `index/` in the books folder) |
+| Kiwix archives | `LOOKUP_ZIMS` (by default `kiwix/` in the books folder) |
 | Code | `~/.local/share/cartridges/lookup/` (`lk/` Python, `src/` C++, `pi/index.ts`, `bin/`) |
 | Pi extension | `~/.local/share/cos/agent/extensions/lookup/index.ts` (copy of `pi/index.ts`) |
 | Models | `~/.local/share/llm-models/lookup/` (pinned in `SHA256SUMS`) |

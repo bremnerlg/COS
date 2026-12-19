@@ -25,16 +25,26 @@ ngl_ctx() {
     n = int(L * (v - 1024) / s); if (n > L) n = L; if (n < 0) n = 0; print n, 16384 }'
 }
 
-# render_profile ID SLOT VRAM MODELS_DIR -> profile text on stdout
+# ckpt_count RAM_MIB: context checkpoints per conversation. Each is ~50 MiB of host memory for Qwen3.5-4B and is saved
+# with the conversation when a lookup parks it in /run/user, a tmpfs of a tenth of the RAM by default
+ckpt_count() { awk -v r="$1" 'BEGIN { print (r >= 14336 ? 12 : 6) }'; }
+
+# render_profile ID SLOT VRAM MODELS_DIR -> profile text on stdout: the model's tuned profile when the VRAM fits it, else
+# the generic one sized for the VRAM, or the CPU one when no layer fits on the GPU
 render_profile() {
-  local id=$1 slot=$2 vram=$3 mdir=$4 tpl file size need layers nc
+  local id=$1 slot=$2 vram=$3 mdir=$4 tpl file size need layers nc ckpt
+  ckpt=$(ckpt_count "$(ram_mib)")
   tpl=$(cat_field "$id" 10); file=$(cat_field "$id" 7); size=$(cat_field "$id" 4); need=$(cat_field "$id" 5); layers=$(cat_field "$id" 6)
   [ -n "$file" ] || return 1
   if [ "${tpl#profiles/}" != "$tpl" ] && [ -f "$ENCY_REPO/templates/$tpl.conf.in" ] && [ "$vram" -ge "$need" ]; then
-    sed -e "s|@MODELS@|$mdir|g" -e "s|@MODEL@|$mdir/$file|g" -e "s|@LABEL@|$(cat_field "$id" 3)|g" "$ENCY_REPO/templates/$tpl.conf.in"
+    sed -e "s|@MODELS@|$mdir|g" -e "s|@MODEL@|$mdir/$file|g" -e "s|@LABEL@|$(cat_field "$id" 3)|g" \
+        -e "s|@CHAT@|$mdir/profiles/qwen3.5.jinja|g" -e "s|@CKPT@|$ckpt|g" "$ENCY_REPO/templates/$tpl.conf.in"
   else
     nc=$(ngl_ctx "$size" "$need" "$layers" "$vram")
+    case "$tpl" in generic*) [ -f "$ENCY_REPO/templates/$tpl.conf.in" ] || tpl=generic ;; *) tpl=generic ;; esac
+    [ "${nc% *}" = 0 ] && tpl=generic-cpu                   # no layer on a GPU: the CPU profile (threads, n-gram drafts)
     sed -e "s|@MODEL@|$mdir/$file|g" -e "s|@SLOT@|$slot|g" -e "s|@LABEL@|$(cat_field "$id" 3)|g" \
-        -e "s|@NGL@|${nc% *}|g" -e "s|@CTX@|${nc#* }|g" "$ENCY_REPO/templates/$(case "$tpl" in generic*) [ -f "$ENCY_REPO/templates/$tpl.conf.in" ] && echo "$tpl" || echo generic ;; *) echo generic ;; esac).conf.in"
+        -e "s|@NGL@|${nc% *}|g" -e "s|@CTX@|${nc#* }|g" -e "s|@CHAT@|$mdir/profiles/qwen3.5.jinja|g" -e "s|@CKPT@|$ckpt|g" \
+        -e "s|@THREADS@|$(physical_cores)|g" "$ENCY_REPO/templates/$tpl.conf.in"
   fi
 }

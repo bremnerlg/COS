@@ -1,0 +1,131 @@
+# utterance	expected verb (- = must not route)	expected slots (key=value;...)
+look up Majora's Mask videos on YouTube	search	site=youtube;query=Majora's Mask videos
+search youtube for lofi hip hop	search	site=youtube;query=lofi hip hop
+youtube how to solder smd parts	search	site=youtube;query=how to solder smd parts
+find cat videos on youtube	search	site=youtube;query=cat videos
+play never gonna give you up on youtube	search	site=youtube;query=never gonna give you up
+Skynet, look up the zelda soundtrack on youtube	search	site=youtube;query=the zelda soundtrack
+search the web for esp32 deep sleep current	search	site=web;query=esp32 deep sleep current
+google rust borrow checker	search	site=web;query=rust borrow checker
+web search for arch linux wiki hyprland	search	site=web;query=arch linux wiki hyprland
+please search the web for weather in Lisbon	search	site=web;query=weather in Lisbon
+open spotify	open	target=spotify
+Open Files	open	target=Files
+launch the youtube app	open	target=youtube
+can you open spotify please	open	target=spotify
+Skynet, open files.	open	target=files
+start spotify	open	target=spotify
+open youtube.com	-	
+go to github.com/bremnerlg	-	
+visit https://omarchy.org/manual	-	
+play	media	op=play
+play the music	media	op=play
+resume playback	media	op=play
+pause	media	op=pause
+pause the music	media	op=pause
+stop the music	media	op=pause
+next song	media	op=next
+skip this track	media	op=next
+previous track	media	op=previous
+play/pause	media	op=toggle
+set the volume to 20 percent	volume	value=20
+volume 35	volume	value=35
+set volume to 50%	volume	value=50
+turn the volume up	volume	value=up
+louder	volume	value=up
+turn it down	volume	value=down
+quieter please	volume	value=down
+mute	volume	value=mute
+mute the sound	volume	value=mute
+unmute	volume	value=unmute
+set the brightness to 60	brightness	value=60
+screen brightness 30 percent	brightness	value=30
+brighter	brightness	value=up
+dim the screen	brightness	value=down
+turn down the brightness	brightness	value=down
+remind me in 10 minutes to check the oven	remind	minutes=10;message=check the oven
+remind me to stretch in 2 hours	remind	minutes=120;message=stretch
+set a timer for 5 minutes	remind	minutes=5;message=Timer
+set a reminder for twenty minutes to call mum	remind	minutes=20;message=call mum
+remind me in half an hour to take the bread out	remind	minutes=30;message=take the bread out
+switch to spotify	focus	target=spotify
+focus the files window	focus	target=files
+what is the volume of a sphere	-
+how do I open a file in C	-
+open a file in C and read it line by line	-
+play a game of chess with me	-
+let's play twenty questions	-
+stop	-
+next	-
+skip	-
+resume	-
+what is the brightness of the sun in lumens	-
+how loud is a jet engine	-
+search for the boiling point of tungsten in my books	-
+look up the population of Lisbon	-
+who invented youtube	-
+when was google founded	-
+start a fire with flint	-
+run the tests	-
+open source licenses compared	-
+remind me what we were talking about	-
+mute the microphone	-
+turn the volume knob on a guitar amp up	-
+write a timer in C for the esp32	-
+explain how the volume control on a mixer works	-
+can you open up about how you feel	-
+switch to python 3	-
+go to sleep	-
+could you pull up spotify	open	
+put on some lofi on youtube	search	
+turn the sound down a bit	volume	
+make it louder	volume	
+volume at 30 percent	volume	
+skip to the next song	media	
+can you play the next track	media	
+set brightness to max	brightness	
+open up firefox	open	
+show me videos of cats on youtube	search	
+timer 10 minutes	remind	
+bring up discord	open	
+search google for rust lifetimes	search	
+fire up the calculator	open	
+pause the video	media	
+turn it up a little	volume	
+volume 10	volume	
+next track please	media	
+search youtube for synthwave mixes	search	
+brightness 40%	brightness	
+set a 15 minute timer	remind	
+remind me in 1 hour to stretch	remind	
+open chromium	open	
+go to wikipedia.org	-	
+switch to firefox	focus	
+quieter	volume	
+remind me at 5pm to call mum	-	
+open the window to let some air in	-	
+pause for a second and think	-	
+turn up the heat in this argument	-	
+what does a 10 minute timer circuit look like with a 555	-	
+search youtube's api docs for quota limits	-	
+start writing the report	-	
+volume of a cone formula	-	
+skip the introduction and get to the point	-	
+bring up the topic of rust lifetimes again	-	
+remind me how pointers work	-	
+louder than a jet engine?	-	
+open question: is P equal to NP	-	
+open the pod bay doors	-	
+what does pause do in bash	-	
+how do I mute a discord channel	-	
+search my books for pid tuning	-	
+play me a song about robots	-	
+switch to dark mode	-	
+set the volume of the cylinder to 5 litres	-	
+launch a rocket	-	
+is youtube down	-	
+turn off the lights	-	
+youtube keeps crashing on my laptop, any idea?	-
+YouTube is down again	-
+google is better than bing, right?	-
+google says my phone is fine	-

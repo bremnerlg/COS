@@ -1,0 +1,17 @@
+{
+  "id": "asm-riscv",
+  "kind": "pack",
+  "title": "RISC-V assembly (RV32 ESP32-C3, RV64)",
+  "kbModule": "asm-riscv",
+  "mode": "coding",
+  "triggers": [
+    "risc-?v",
+    "\\brv32",
+    "\\brv64",
+    "esp32-?c3",
+    "esp32-?c6",
+    "\\b(a[0-7]|t[0-6]|s1[01]|s[0-9]|zero|ra)\\b.*\\b(addi|lw|sw|jal|beq|bne)\\b",
+    "\\b(addi|lui|auipc|jalr|ecall|mulhsu)\\b",
+    "\\b(lw|sw|ld|sd)\\s+[a-z]+\\d*\\s*,"
+  ]
+}

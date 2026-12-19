@@ -1,6 +1,0 @@
-{"id": "c99", "title": "C99 + embedded (ESP32 / ESP-IDF v6.1)", "kbModule": "c99",
- "triggers": ["\\bc99\\b", "\\bin c\\b", "\\bc (code|function|program)\\b", "\\.c\\b", "\\bgcc\\b", "undefined behaviou?r", "\\bint(8|16|32|64)_t\\b", "\\bsizeof\\b", "\\bmalloc\\b", "\\bpointer", "\\bstruct\\b", "esp32", "esp-idf", "\\bidf\\b", "freertos", "\\bgpio\\b", "\\bregister\\b", "\\buart\\b", "\\bi2c\\b", "\\bspi\\b", "\\badc\\b", "\\bpwm\\b", "\\bledc\\b", "\\bisr\\b", "interrupt", "firmware", "microcontroller", "\\bxtaskcreate", "\\bvolatile\\b"],
- "sampling": {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "presence_penalty": 0},
- "thinkingBudget": 3072,
- "tools": ["esp_reg", "kb_search", "kb_page", "verify", "asm_explain", "pyrun"],
- "vote": {"auto": false}}

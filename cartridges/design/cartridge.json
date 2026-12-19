@@ -1,0 +1,32 @@
+{
+  "id": "design",
+  "kind": "mode",
+  "title": "Design: creative options and a recommendation",
+  "sticky": true,
+  "triggers": [
+    "\\bdesign(ing)?\\b",
+    "\\bbrainstorm",
+    "\\binvent\\b|\\bcome up with\\b|\\bideas? (for|about)\\b|\\bsome ideas\\b",
+    "\\bsketch\\b|\\bmock-?up\\b|\\bwireframe\\b|\\bconcept\\b",
+    "\\barchitect(ure)?\\b|\\bplan out\\b",
+    "\\b(name|names|slogan|tagline|logo) for\\b",
+    "\\b(story|poem|lyrics|haiku|limerick|tale)\\b|\\b(write|compose) (a |me a )?song\\b",
+    "\\bcreative\\b|\\bimagine\\b|\\bwhat if\\b"
+  ],
+  "sampling": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "presence_penalty": 1.0
+  },
+  "thinking": {
+    "first": 2048,
+    "afterTool": 512,
+    "afterError": 512
+  },
+  "searchCap": 10,
+  "searchOrder": [
+    "local",
+    "web"
+  ]
+}

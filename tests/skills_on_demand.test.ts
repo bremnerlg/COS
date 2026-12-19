@@ -19,7 +19,7 @@ const pi = { on: (e: string, h: Handler) => handlers.set(e, [...(handlers.get(e)
 const run = async (prompt: string) => {
   let r: any;
   for (const h of handlers.get("before_agent_start") ?? []) r = await h({ type: "before_agent_start", messageType: "user", prompt, systemPrompt: PROMPT }, {});
-  return r?.systemPrompt ?? PROMPT;
+  return { prompt: r?.systemPrompt ?? PROMPT, note: r?.message?.content as string | undefined, hidden: r?.message?.display === false };
 };
 
 before(async () => {
@@ -35,18 +35,27 @@ test("phrases come from the Triggers list and the name", () => {
   assert.ok(!mentions("crashed", "crash"));                   // whole words only
 });
 
-test("no skill is listed until a prompt asks for one; other sections stay as they were", async () => {
-  const out = await run("What is Ohm's law?");
-  assert.ok(!out.includes("<skills>"));
-  assert.ok(out.includes("<project_context>\nrules\n</project_context>\n\n<cwd>"));
+test("common single words from a trigger list do not count", () => {
+  const phrases = skillPhrases("desk", "Desktop. Triggers: Hyprland, fonts, language, browser, default apps (browser, terminal, editor), and lock screen.");
+  assert.ok(phrases.includes("hyprland") && phrases.includes("lock screen"));
+  assert.ok(!phrases.includes("fonts") && !phrases.includes("language"));
 });
 
-test("a matching prompt lists that skill only, and it stays listed for the session", async () => {
-  let out = await run("Make a theme with a warm palette");
-  assert.ok(out.includes("<name>desk-make-theme</name>"));
-  assert.ok(!out.includes("desk-diagnose-crash") && !out.includes("<name>dictation</name>"));
-  out = await run("Thanks. Now what is 2 + 2?");
-  assert.ok(out.includes("<name>desk-make-theme</name>"));
+test("the skills section never reaches the system prompt, so the prompt is the same in every request", async () => {
+  const quiet = await run("What is Ohm's law?");
+  const asked = await run("Why did my app crash with a segfault?");
+  assert.ok(!quiet.prompt.includes("<skills>") && quiet.note === undefined);
+  assert.equal(asked.prompt, quiet.prompt);
+  assert.ok(quiet.prompt.includes("<project_context>\nrules\n</project_context>\n\n<cwd>"));
+});
+
+test("a matching prompt gets that skill as a hidden note, once per session", async () => {
+  const first = await run("Make a theme with a warm palette");
+  assert.ok(first.hidden && first.note?.includes("<name>desk-make-theme</name>"));
+  assert.ok(first.note?.includes("/skills/desk-make-theme/SKILL.md"));
+  assert.ok(!first.note?.includes("<name>dictation</name>"));
+  assert.equal((await run("Make a theme again, cooler this time")).note, undefined);
+  assert.ok((await run("Set up push to talk")).note?.includes("<name>dictation</name>"));
 });
 
 test("keepSkills leaves the prompt untouched when every skill is wanted", () => {

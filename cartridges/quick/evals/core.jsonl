@@ -1,0 +1,12 @@
+{"id": "q-00", "quick": true, "prompt": "Which metal is liquid at room temperature?", "check": {"type": "regex", "in": "reply", "links": true, "patterns": ["mercury"]}}
+{"id": "q-04", "quick": true, "prompt": "When did the Chernobyl disaster happen?", "check": {"type": "regex", "in": "reply", "links": true, "patterns": ["1986"]}}
+{"id": "q-07", "quick": true, "prompt": "Exact value of the speed of light in vacuum?", "check": {"type": "regex", "in": "reply", "links": true, "patterns": ["299,?792,?458"]}}
+{"id": "q-10", "quick": true, "prompt": "Who composed the opera The Magic Flute?", "check": {"type": "regex", "in": "reply", "links": true, "patterns": ["mozart"]}}
+{"id": "q-11", "quick": true, "prompt": "Smallest country in the world by area?", "check": {"type": "regex", "in": "reply", "links": true, "patterns": ["vatican"]}}
+{"id": "q-15", "quick": true, "prompt": "Capital city of Burkina Faso?", "check": {"type": "regex", "in": "reply", "links": true, "patterns": ["ouagadougou"]}}
+{"id": "q-16", "quick": true, "prompt": "What is the boiling point of nitrogen?", "check": {"type": "regex", "in": "reply", "links": true, "patterns": ["195\\.8|196|77\\.3|77 ?k"]}}
+{"id": "q-17", "quick": true, "prompt": "Who was the first woman to win a Nobel Prize?", "check": {"type": "regex", "in": "reply", "links": true, "patterns": ["curie"]}}
+{"id": "q-20", "quick": true, "prompt": "Disease caused by lack of vitamin C?", "check": {"type": "regex", "in": "reply", "links": true, "patterns": ["scurvy"]}}
+{"id": "q-23", "quick": true, "prompt": "How deep is the Mariana Trench?", "check": {"type": "regex", "in": "reply", "links": true, "patterns": ["10[,.]?9\\d\\d|11[,.]?0\\d\\d|10\\.9|11 ?km|36,?0\\d\\d"]}}
+{"id": "q-25", "quick": true, "prompt": "What causes the blue glow in reactor pools?", "check": {"type": "regex", "in": "reply", "links": true, "patterns": ["cherenkov|\u010derenkov"]}}
+{"id": "q-27", "quick": true, "prompt": "Phenomenon where hot water freezes faster than cold water?", "check": {"type": "regex", "in": "reply", "links": true, "patterns": ["mpemba"]}}

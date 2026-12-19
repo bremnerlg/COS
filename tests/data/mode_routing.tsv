@@ -1,0 +1,160 @@
+# prompt	mode	packs ("-" for none, else comma-separated in any order); each prompt is routed on its own
+Who was Ada Lovelace?	quick	-
+When was the Eiffel Tower built?	quick	-
+Where is Lake Titicaca?	quick	-
+How tall is Mount Everest?	quick	-
+How many moons does Jupiter have?	quick	-
+What is the capital of Mongolia?	quick	-
+What is the population of Canada?	quick	-
+Who wrote Moby Dick?	quick	-
+Who invented the telephone?	quick	-
+When did World War II end?	quick	-
+How old is the universe?	quick	-
+How far is the Moon from Earth?	quick	-
+Which planet has the most moons?	quick	-
+In which year did the Berlin Wall fall?	quick	-
+What was the name of Napoleon's horse?	quick	-
+What is the meaning of the word serendipity?	quick	-
+Where was Mozart born?	quick	-
+Who discovered penicillin?	quick	-
+How deep is the Mariana Trench?	quick	-
+Quickly, what's the boiling point of ethanol?	quick	-
+Briefly, who is the CEO of Nvidia?	quick	-
+Look up the opening hours of the Louvre	quick	-
+tl;dr of the French Revolution	quick	-
+Hi, how are you today?	quick	-
+Thanks!	quick	-
+Tell me a fun fact	quick	-
+What time zone is Tokyo in?	quick	-
+¿Quién escribió Don Quijote?	quick	-
+Wann wurde Goethe geboren?	quick	-
+Open Firefox	quick	desktop
+open the terminal please	quick	desktop
+Turn the volume up a bit	quick	desktop
+mute the sound	quick	desktop
+set the brightness to 40 percent	quick	desktop
+Play the next song	quick	desktop
+remind me in 10 minutes to check the oven	quick	desktop
+search youtube for lofi music	quick	desktop
+pause	quick	desktop
+Who was the first person to google something?	quick	-
+Write a Python function that reverses a linked list	coding	-
+Implement a binary search in Rust	coding	-
+Fix the bug in my JavaScript loop	coding	-
+Refactor this function to be shorter	coding	-
+Why does my program segfault?	coding	-
+I get a traceback when I run my script	coding	-
+Write a bash script that renames all .jpg files	coding	-
+How do I write a regex for email addresses?	coding	-
+Write a C function that counts the bits set in a uint32_t	coding	c99
+Write a C program that reads a file line by line	coding	c99
+Is signed overflow undefined behaviour in C99?	coding	c99
+Write C for the ESP32 that blinks an LED on GPIO 2	coding	c99
+Configure the UART on the ESP32 with ESP-IDF	coding	c99
+Write an ISR for a GPIO interrupt with FreeRTOS	coding	c99
+How do I use malloc and free safely in C?	coding	c99
+Write a struct for a ring buffer in C99	coding	c99
+Set up I2C on the ESP32 with the new i2c_master driver	coding	c99
+Write x86-64 assembly that adds three integers	coding	asm-x86
+In NASM, how do I call the write syscall?	coding	asm-x86
+Explain what lea rax, [rdi+rsi] does	coding	asm-x86
+Write an x86 function in Intel syntax that returns the max of two ints	coding	asm-x86
+Write RISC-V assembly that sums an array	coding	asm-riscv
+On RV32, how does jal work?	coding	asm-riscv
+Write a function in RISC-V for the ESP32-C3 that adds two numbers	coding	asm-riscv,c99
+Write Xtensa assembly for the ESP32 that adds three integers	coding	asm-xtensa,c99
+What does the entry instruction do in Xtensa?	coding	asm-xtensa
+Write a windowed ABI function for the LX6	coding	asm-xtensa
+Implement quicksort in C	coding	c99
+Write a Python script to parse a CSV file	coding	-
+Port this Python function to TypeScript	coding	-
+Write unit tests for my parser	coding	-
+What does `int main()` return when it ends without a return?	coding	c99
+Write a linked list in C++	coding	-
+Write a SQL query to find duplicate emails	coding	-
+Debug this Go code: it deadlocks	coding	-
+Write a Lua function to shuffle a table	coding	-
+Explain recursion with a code example	coding	-
+Solve x^2 - 5x + 6 = 0	math	-
+Evaluate the integral of x^2 sin x	math	-
+Find the derivative of ln(x)/x	math	-
+Compute the determinant of [[1,2],[3,4]]	math	-
+What is the limit of sin(x)/x as x goes to 0?	math	-
+Prove that the square root of 2 is irrational	math	-
+How many ways can 5 books be arranged on a shelf?	math	-
+What is the probability of rolling two sixes?	math	-
+Find the eigenvalues of [[2,1],[1,2]]	math	-
+Is 1009 prime?	math	-
+What is 7^100 mod 13?	math	-
+Find the gcd of 462 and 1071	math	-
+Sum the series 1/n^2	math	-
+Solve the recurrence a_n = 2a_{n-1} + 1	math	-
+Compute the Laplace transform of t e^{-t}	math	-
+Factor the polynomial x^3 - 6x^2 + 11x - 6	math	-
+Calculate the variance of 2, 4, 4, 4, 5, 5, 7, 9	math	-
+How many permutations of the letters in BANANA are there?	math	-
+Differentiate x^x	math	-
+What resistor do I need for an LED at 5V and 20mA?	math	electronics
+Calculate the cutoff frequency of an RC low-pass filter with 10k and 100nF	math	electronics
+What is the voltage divider output for 10k and 4.7k from 12V?	math	electronics
+How much current flows through a 220 ohm resistor at 3.3V?	math	electronics
+What power rating does a 100 ohm resistor need at 12V?	math	electronics
+Find the resonant frequency of 10uH and 100nF	math	electronics
+Choose a MOSFET gate resistor for 1A switching	math	electronics
+Research the history of the transistor in depth	research	-
+Investigate the causes of the 2008 financial crisis	research	-
+Write a report on renewable energy adoption in Europe	research	-
+Compare PostgreSQL and MySQL for a small web app	research	-
+Give me a thorough overview of CRISPR with sources	research	-
+What does the literature say about intermittent fasting?	research	-
+Compare the ESP32 and the RP2040 for a battery sensor	research	c99
+I need a detailed comparison of Linux distributions for laptops	research	-
+Research the pros and cons of nuclear power	research	-
+Write a summary of the evidence on screen time and sleep	research	-
+Investigate why Qwen models use hybrid attention	research	-
+Do an in-depth review of electric car battery chemistries	research	-
+What's the state of the art in speech recognition?	research	-
+Compare Rust and Go for command-line tools, with sources	research	-
+Research how the ESP-IDF FreeRTOS scheduler works, thoroughly	research	c99
+Find studies on the effect of caffeine on memory	research	-
+Write a comprehensive report on the history of Unix	research	-
+Compare op-amp topologies for a microphone preamp in depth	research	electronics
+Investigate the trade-offs between SQLite and LevelDB	research	-
+Research the latest developments in solid-state batteries	research	-
+Brainstorm names for my coffee shop	design	-
+Design a logo concept for a hiking club	design	-
+Come up with ideas for a birthday party	design	-
+Write a short story about a lighthouse keeper	design	-
+Write a poem about autumn	design	-
+Design a weather station circuit with an ESP32	design	c99
+Sketch the architecture for a home automation system	design	-
+Imagine a city on Mars and describe it	design	-
+Give me some ideas for a science fair project	design	-
+Design the layout of a small kitchen	design	-
+Invent a board game for two players	design	-
+What if dinosaurs had never gone extinct? Write a tale	design	-
+Design a 5V power supply circuit from a 12V battery	design	electronics
+Plan out the architecture of a note-taking app	design	-
+Write song lyrics about the sea	design	-
+Design a mockup for a recipe website	design	-
+Come up with a tagline for a bike shop	design	-
+Design a database schema for a library	design	-
+Write a haiku about rain	design	-
+Brainstorm creative uses for an old laptop	design	-
+What is the speed of light?	quick	-
+Who is the current president of France?	quick	-
+How long is the Nile?	quick	-
+Who composed the Four Seasons?	quick	-
+Get the current time in Python	coding	-
+Write a TypeScript class for a stack	coding	-
+How do I read a file in Java?	coding	-
+Write a Kotlin function to parse JSON	coding	-
+Integrate 1/(1+x^2) from 0 to 1	math	-
+Prove the sum of the first n odd numbers is n^2	math	-
+Design a battery-powered LED night light circuit	design	electronics
+Compose a song about friendship	design	-
+Play some music	quick	desktop
+How many different 5-card hands can be dealt from a standard 52-card deck?	math	-
+The sequence a_n satisfies a_n = 3 a_{n-1} - 2 a_{n-2}; what is a_10?	math	-
+Design a log format for 20 temperature sensors written to an SD card	design	-
+What does sd a0, 8(sp) store in RISC-V?	coding	asm-riscv

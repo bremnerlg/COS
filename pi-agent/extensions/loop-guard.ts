@@ -5,7 +5,9 @@
  *    nothing has changed the workspace since (no write/edit, no mutating bash). The 3rd identical
  *    repeat is blocked with an explanation. After MAX_BLOCKS blocks in a row or MAX_RUN_BLOCKS blocks in
  *    one prompt (the model was seen interleaving repeats with new calls) every tool is disabled until the
- *    next user prompt, so the model must answer. The run is never terminated: that left no answer at all.
+ *    next user prompt, so the model must answer. A disabled tool stays declared to the model and its calls are
+ *    blocked: changing the tool list would rewrite the head of the prompt and make the server read the whole
+ *    conversation again. Only a model that calls disabled tools more than MAX_DISABLED_CALLS times is stopped.
  * 2. Context floods: `read` of a large file without a small `limit` is blocked with instructions
  *    to grep first (a single read of a 7,000-line header used 13K of the 24K context).
  * 3. Search guard (lookup / kb_search / lookup_open / kb_page): the 4B model repeated the same search 5-7
@@ -13,19 +15,21 @@
  *    - every lookup/kb_search query is remembered (normalized token set); a near-duplicate (see isNearDup)
  *      is rewritten before it runs: first by asking the local model for 3 other queries (max 2 per prompt),
  *      falling back to the keywords of the original; the result gets a note saying what was really searched.
- *    - when nothing new can be found (or after MAX_SEARCHES searches in one prompt) the call is blocked
- *      WITHOUT terminate, the reason lists the earlier searches, and lookup/kb_search are removed from the
- *      active tools for the rest of the prompt, so the model has to answer. They are restored at the next prompt.
+ *    - when nothing new can be found (or after the mode's search cap, MAX_SEARCHES by default) the call is
+ *      blocked WITHOUT terminate, the reason lists the earlier searches, and lookup/kb_search are disabled for
+ *      the rest of the prompt, so the model has to answer. They come back at the next prompt.
  *    - an exact repeat of lookup_open/kb_page is blocked with the cached text as the reason (tool_call cannot
  *      return a result, so the "block" text is the page itself).
  *    These blocks do not count towards the block limits of rule 1. Too many opens / repeated opens disable
  *    every tool, like rule 1.
  *    The pure helpers (normalize, isNearDup, pickCandidate, ...) are named exports so tests can import them.
+ * 4. Large results: web_search asks for at most WEB_RESULTS results, web output is cut to WEB_MAX characters and
+ *    any other result to MAX_RESULT (head and tail kept).
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
 // ===== search guard: pure helpers (exported for tests; no TS-only syntax so Node can strip types) =====
 const STOP = new Set(
@@ -135,6 +139,12 @@ export async function proposeQueries(prompt, tool, earlier, signal) {
 }
 
 const MAX_SEARCHES = 10; // executed lookup + kb_search calls per prompt; the 11th triggers "answer now"
+const MODE_EVENT = "cos:mode"; // the cartridges extension's mode for each prompt: { mode, searchCap }
+// web tools (Omarchy's web_search and web_fetch): their raw output averaged 6,000 characters, each read again on every
+// later request; fewer results and a tighter cap, tighter still on CPU and integrated-GPU installs (COS_TIER)
+const WEB_TOOLS = ["web_search", "web_fetch"];
+const WEB_RESULTS = 4;
+const WEB_MAX = /^(cpu|igpu)$/.test(process.env.COS_TIER ?? "") ? 2000 : 3000;
 const MAX_REPHRASES = 2; // auto-rephrases per prompt
 const SEARCH_TOOLS = ["lookup", "kb_search"];
 const OPEN_TOOLS = ["lookup_open", "kb_page"];
@@ -145,6 +155,7 @@ const QUERY_FIELD = { lookup: "question", kb_search: "query" };
 const textOf = (content) => (content ?? []).map((c) => (c.type === "text" ? c.text ?? "" : "")).join("\n");
 
 const REPEAT_LIMIT = 2; // allow the same call twice, block the third
+const MAX_DISABLED_CALLS = 3; // calls to a disabled tool in one prompt before the run is stopped
 const MAX_BLOCKS = 6; // consecutive blocks before giving up on the run
 const MAX_RUN_BLOCKS = 5; // total blocks in one prompt before giving up
 const READ_MAX_LINES = 250; // larger files must be read with offset/limit
@@ -171,20 +182,26 @@ export default function (pi: ExtensionAPI) {
   const pending = new Map<string, { entry?: Entry; openKey?: string }>(); // toolCallId -> where to store the result
   let userPrompt = "";
   let searchesThisPrompt = 0;
+  let maxSearches = MAX_SEARCHES; // the current mode's cap (quick searches little, research a lot)
+  pi.events?.on(MODE_EVENT, (data: unknown) => {
+    const cap = (data as { searchCap?: unknown } | undefined)?.searchCap;
+    maxSearches = typeof cap === "number" && cap > 0 ? cap : MAX_SEARCHES;
+  });
   let rephrasesThisPrompt = 0;
-  let removedTools: string[] = [];
+  // tools turned off for the rest of this prompt. They stay declared to the model: a change of the tool list
+  // rewrites the head of the prompt and makes the server read the whole conversation again. Calls are blocked instead.
+  const disabled = new Set<string>();
+  let allDisabled = false;
+  let disabledCalls = 0;
   let opensThisPrompt = 0;
   let openRepeatsThisPrompt = 0;
   let opensAfterAnswerNow = -1; // -1: "answer now" not reached in this prompt
 
-  // give back the tools "answer now" / block() took away (no-op when nothing was removed)
+  // turn back on the tools "answer now" / block() turned off
   const restoreTools = () => {
-    if (!removedTools.length) return;
-    const active = pi.getActiveTools();
-    const all = new Set(pi.getAllTools().map((t) => t.name));
-    const back = removedTools.filter((n) => all.has(n) && !active.includes(n));
-    if (back.length) pi.setActiveTools([...active, ...back]);
-    removedTools = [];
+    disabled.clear();
+    allDisabled = false;
+    disabledCalls = 0;
   };
   const reset = () => {
     restoreTools();
@@ -217,21 +234,15 @@ export default function (pi: ExtensionAPI) {
     return undefined;
   });
 
-  // "answer now": block without terminate and take the search tools away for the rest of this prompt
-  // all=true also removes lookup_open/kb_page (the model was seen re-opening the same missing page 100+ times)
+  // "answer now": block without terminate and turn the search tools off for the rest of this prompt
+  // all=true turns every tool off (the model was seen re-opening the same missing page 100+ times)
   const answerNow = (why: string, all = false) => {
-    const active0 = pi.getActiveTools();
-    const gone = all ? active0 : SEARCH_TOOLS; // all: no tools left at all, so the next message must be the answer
+    if (all) allDisabled = true;
+    else for (const t of SEARCH_TOOLS) disabled.add(t);
     if (opensAfterAnswerNow < 0) opensAfterAnswerNow = 0;
     const lines: string[] = [];
     for (const t of SEARCH_TOOLS)
       for (const e of mem[t]) lines.push(`- ${t} "${e.raw}"${e.titles.length ? ": " + e.titles.join(" | ") : ""}`);
-    const active = active0;
-    const drop = gone.filter((n) => active.includes(n));
-    if (drop.length) {
-      pi.setActiveTools(active.filter((n) => !gone.includes(n)));
-      removedTools = [...new Set([...removedTools, ...drop])];
-    }
     return {
       block: true,
       terminate: false,
@@ -241,17 +252,13 @@ export default function (pi: ExtensionAPI) {
     };
   };
 
-  // too many blocks: instead of terminating (a silent stop with no answer), take every tool away so the model
+  // too many blocks: instead of terminating (a silent stop with no answer), turn every tool off so the model
   // has to write its answer; tools come back at the next user prompt
   const block = (reason: string) => {
     blocksInARow += 1;
     blocksThisRun += 1;
     if (blocksInARow < MAX_BLOCKS && blocksThisRun < MAX_RUN_BLOCKS) return { block: true, terminate: false, reason };
-    const active = pi.getActiveTools();
-    if (active.length) {
-      pi.setActiveTools([]);
-      removedTools = [...new Set([...removedTools, ...active])];
-    }
+    allDisabled = true;
     return {
       block: true,
       terminate: false,
@@ -264,6 +271,21 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("tool_call", async (event, ctx) => {
     const input = (event.input ?? {}) as Record<string, unknown>;
+    if (event.toolName === "web_search" && !(Number(input.num_results) <= WEB_RESULTS)) input.num_results = WEB_RESULTS;
+
+    // --- tools turned off for this prompt: block; a model that keeps calling them is stopped -------------
+    if (allDisabled || disabled.has(event.toolName)) {
+      disabledCalls += 1;
+      return {
+        block: true,
+        terminate: disabledCalls > MAX_DISABLED_CALLS,
+        reason: allDisabled
+          ? "All tools are disabled for this question. Write your final answer now from what you already have, " +
+            "and say clearly what you could not find or verify."
+          : `search-guard: ${event.toolName} is disabled for this question. Answer now from the searches so far; ` +
+            "say what could not be found.",
+      };
+    }
 
     // --- wrap-up nudge: a passing verify followed by 6 more calls without any file change -------
     if (callsSinceVerifyOk >= 0 && event.toolName !== "write" && event.toolName !== "edit") {
@@ -353,7 +375,7 @@ export default function (pi: ExtensionAPI) {
       const field = QUERY_FIELD[tool as "lookup" | "kb_search"];
       const raw = String(input[field] ?? "");
       const book = tool === "kb_search" ? input.book : undefined;
-      if (searchesThisPrompt >= MAX_SEARCHES) return answerNow(`${MAX_SEARCHES} searches were already made for this question.`);
+      if (searchesThisPrompt >= maxSearches) return answerNow(`${maxSearches} searches were already made for this question.`);
       const dupOf = (q: string, b: unknown) => {
         const n = normalize(q);
         return mem[tool].some((e) => e.book === b && isNearDup(n, e.tokens, q, e.raw));
@@ -420,6 +442,17 @@ export default function (pi: ExtensionAPI) {
     return undefined;
   });
 
+  // web output cut to WEB_MAX characters, with where to read the rest: web_fetch's own "Full text saved to" path when
+  // it gave one (it comes last, so the cut would drop it), else a file written here
+  const webCut = (all: string, callId: string) => {
+    let saved = all.match(/Full text saved to: (\S+?)\]?\s*$/)?.[1];
+    if (!saved) {
+      try { saved = join(tmpdir(), `cos-web-${callId.replace(/[^\w-]/g, "")}.md`); writeFileSync(saved, all); } catch { saved = undefined; }
+    }
+    return all.slice(0, WEB_MAX) + `\n...[loop-guard: ${all.length - WEB_MAX} more characters cut to protect your context` +
+      (saved ? `; the full text is in ${saved} (read it with offset and limit)` : "") + "]";
+  };
+
   // --- cap any single tool result so one command cannot flood the 24K context ------------------
   const MAX_RESULT = 8000;
   pi.on("tool_result", async (event) => {
@@ -454,6 +487,10 @@ export default function (pi: ExtensionAPI) {
     let parts = (event.content ?? []) as Array<{ type: string; text?: string }>;
     if (note) parts = [{ type: "text", text: note }, ...parts]; // note first, then the cap below keeps the total bounded
     const total = parts.reduce((n, c) => n + (c.type === "text" ? (c.text ?? "").length : 0), 0);
+    if (WEB_TOOLS.includes(event.toolName) && total > WEB_MAX) {
+      const all = parts.filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n");
+      return { content: [{ type: "text", text: webCut(all, event.toolCallId) }] };
+    }
     if (total <= MAX_RESULT) return note ? { content: parts as never } : undefined;
     const all = parts.filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n");
     const cut =

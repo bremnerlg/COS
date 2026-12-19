@@ -1,0 +1,117 @@
+# CI and releases.
+# Every push to main and every pull request runs the test suite on each distro family the installer supports
+# (tests/containers.sh, one job per image) and the extension and Python tests on the host. A pushed tag v* also
+# builds the release: cos-<version>.tar.gz (the tagged tree from git archive) and SHA256SUMS, checks that the
+# unpacked tarball installs without git, and publishes both on a GitHub Release. Tags with a "-" (v1.2.0-rc1) are
+# marked as pre-releases. docs/INSTALL.md ("Releases") describes the process.
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  distros:
+    name: tests on ${{ matrix.image }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - docker.io/library/debian:13
+          - docker.io/library/ubuntu:24.04
+          - registry.fedoraproject.org/fedora:43
+          - docker.io/rockylinux/rockylinux:9
+          - docker.io/library/archlinux:latest
+          - registry.opensuse.org/opensuse/tumbleweed
+          - docker.io/library/alpine:3.22
+    steps:
+      - uses: actions/checkout@v7
+      # the suite, install.sh check and install.sh --yes --dry-run in a fresh container of this image
+      - run: bash tests/containers.sh "${{ matrix.image }}"
+
+  extensions:
+    name: extension and Python tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - id: pins
+        run: grep -E '^NODE_VERSION=' manifests/versions.env >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ steps.pins.outputs.NODE_VERSION }}
+      # COS's Pi, installed as install.sh installs it (pi_install in lib/steps.sh), so the tests that load Pi's
+      # packages run instead of being skipped
+      - name: Install COS's Pi from the lock
+        run: |
+          dir=$HOME/.local/share/cos/pi
+          mkdir -p "$dir"
+          cp manifests/pi/package.json manifests/pi/package-lock.json "$dir/"
+          npm ci --prefix "$dir" --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Extension tests
+        run: |
+          failed=0
+          for t in tests/*.test.ts; do
+            echo "::group::$t"
+            node --test "$t" || failed=$((failed + 1))
+            echo "::endgroup::"
+          done
+          echo "extension test files failed: $failed"
+          exit "$failed"
+      - name: Lookup tests
+        working-directory: cartridges/lookup
+        run: python3 -m unittest discover -s tests -t .
+      - name: Desktop tests
+        working-directory: cartridges/desktop
+        run: python3 -m unittest discover -s tests -t .
+
+  release:
+    name: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [distros, extensions]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the tarball
+        id: build
+        run: |
+          tag=${GITHUB_REF_NAME}
+          version=${tag#v}
+          name=cos-$version
+          mkdir dist
+          # git archive packs only tracked files (minus the export-ignore paths in .gitattributes) and stamps every
+          # file with the tag's commit time; gzip -n leaves out the name and time, so a tag always gives the same bytes
+          git archive --format=tar --prefix="$name/" "$tag" | gzip -n -9 > "dist/$name.tar.gz"
+          (cd dist && sha256sum "$name.tar.gz" > SHA256SUMS)
+          cat dist/SHA256SUMS
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Check the unpacked tarball installs without git
+        run: |
+          mkdir check
+          tar -xzf "dist/${{ steps.build.outputs.name }}.tar.gz" -C check
+          cd "check/${{ steps.build.outputs.name }}"
+          test ! -e .git && test ! -e .github
+          ./install.sh check
+          ENCY_CONFIG=$RUNNER_TEMP/answers.env ./install.sh --yes --dry-run > "$RUNNER_TEMP/dry-run.log" 2>&1 \
+            || { tail -n 40 "$RUNNER_TEMP/dry-run.log"; exit 1; }
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --title "COS ${GITHUB_REF_NAME#v}" $pre

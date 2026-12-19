@@ -1,5 +1,57 @@
-{"id": "math", "title": "Mathematics (basic to post-calculus)", "kbModule": "math",
- "triggers": ["\\bsolve\\b", "integral", "integrate", "derivative", "differentiat", "\\blimit\\b", "\\bseries\\b", "\\bsum\\b", "matrix", "determinant", "eigen", "probability", "how many", "\\bprove\\b", "theorem", "\\bmod\\b", "modulo", "\\bgcd\\b", "prime", "polynomial", "equation", "\\blaplace\\b", "recurrence", "permutation", "combination", "factorial", "\\bgraph\\b", "\\bgroup\\b", "\\b\\d+\\s*\\^\\s*\\d+", "\\\\frac", "\\\\int"],
- "sampling": {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "presence_penalty": 0},
- "thinkingBudget": 6144,
- "tools": ["pyrun", "math_check", "kb_search", "kb_page"]}
+{
+  "id": "math",
+  "kind": "mode",
+  "title": "Mathematics: exact, computed and checked",
+  "sticky": true,
+  "triggers": [
+    "\\bsolve\\b",
+    "integral",
+    "integrate",
+    "derivative",
+    "differentiat",
+    "\\blimit\\b",
+    "\\bseries\\b",
+    "\\bsum\\b",
+    "matrix",
+    "determinant",
+    "eigen",
+    "probability",
+    "\\bprove\\b",
+    "theorem",
+    "\\bmod\\b",
+    "modulo",
+    "\\bgcd\\b",
+    "prime",
+    "polynomial",
+    "equation",
+    "\\blaplace\\b",
+    "recurrence",
+    "permutation",
+    "combination",
+    "factorial",
+    "\\bgraph\\b",
+    "\\bgroup\\b",
+    "\\b\\d+\\s*\\^\\s*\\d+",
+    "\\\\frac",
+    "\\\\int",
+    "\\bhow many (different |distinct |possible )?([a-z0-9-]+ )?(ways|arrangements|combinations|subsets|outcomes|solutions|hands|paths|sequences|strings|numbers|integers)\\b",
+    "\\b[a-z]_\\{?n\\b|\\bsequence\\b.*\\b(satisf|defined)",
+    "\\bcalculate\\b|\\bcompute\\b"
+  ],
+  "sampling": {
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20,
+    "presence_penalty": 0
+  },
+  "thinking": {
+    "first": 3072,
+    "afterTool": 512,
+    "afterError": 1024
+  },
+  "searchCap": 10,
+  "searchOrder": [
+    "local",
+    "web"
+  ]
+}

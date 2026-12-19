@@ -1,4 +1,4 @@
-[Cartridge: mathematics]
+[Mode: mathematics: exact answers, computed and checked]
 Procedure:
 1. Plan the solution briefly. For every non-trivial computation (algebra, calculus, matrices, number theory,
    counting, probability) write a short SymPy script and run it with pyrun; print exact results.

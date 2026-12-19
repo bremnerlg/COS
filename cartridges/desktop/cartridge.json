@@ -1,0 +1,17 @@
+{
+  "id": "desktop",
+  "kind": "pack",
+  "title": "Desktop control on Omarchy",
+  "mode": "quick",
+  "strict": true,
+  "triggers": [
+    "^(?:(?:hey|ok|okay) )?(?:[\\w-]+, ?)?(?:please |can you |could you |would you |will you )*(?:open|launch|start|pull up|bring up|fire up|switch to|focus)\\b",
+    "\\b(?:volume|louder|quieter|mute|unmute|brightness|brighter|dim the screen)\\b",
+    "\\bturn (?:it|this|the volume|the sound) (?:up|down)\\b|\\bturn (?:up|down) the (?:volume|sound)\\b",
+    "\\b(?:play|pause|resume|stop|skip|next|previous)\\b.*\\b(?:music|song|track|video|playback)\\b",
+    "^(?:[\\w-]+, ?)?(?:please )?(?:play|pause|play ?/ ?pause|toggle playback|darker|dimmer)(?:,? please)?[.!?]*$",
+    "\\b(?:remind me in|remind me to|set an? (?:timer|reminder)|timer for)\\b",
+    "\\b(?:minutes?|mins?|hours?)[\\s-]+timer\\b|\\btimer (?:half an|\\S+) (?:minutes?|mins?|hours?)\\b",
+    "\\b(?:on youtube|search youtube|youtube for|search the web|web search|google)\\b|^(?:[\\w-]+, ?)?youtube\\b"
+  ]
+}

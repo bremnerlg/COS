@@ -31,6 +31,9 @@ start. After loading, the server allocates ~230 MiB more while working (about 14
 # Persona rules (eval_persona.py, uabl, 18 questions and 2 conversations)
 Last line "Sir." as the user's rules ask: 7/26 with the rules inside AGENTS.md; 24/26 with them placed last in the
 system prompt, reworded, and a Reminder: line on every message.
+Compact AGENTS.md (quick set, 6 questions and 1 conversation, uabl): the personal file went from 1,935 to 919 tokens and
+the generic one from 1,740 to 772. Last line "Sir.": 5/10 with the long file, 4/10 compact (a one-reply difference, within
+noise), 8/10 compact with the Reminder: line restored (it had been dropped from the rules).
 
 # Workload: conversation, lookups, next turn (bench_workload.py, uabl 48K q4_0, reranker on the GPU)
 A 30K-token conversation turn, 4 lookups (2 from wiki30, 2 traps), then the next conversation turn. Re-read = share of
@@ -50,3 +53,20 @@ conversation (`/slots/0?action=save|restore`, folder `--slot-save-path`) gets th
 Disabling n-gram drafts on lookup calls made no measurable difference. Reranker, next to the 48K model on CUDA: 2 slots
 x 512 tokens 696 ms per 100 documents (229 MiB); 8 x 1024 593 ms (247 MiB); 8 x 2048 586 ms (285 MiB); 16 x 4096 ran
 out of memory.
+
+# Prompt cache in daily use (cache_report.py over the server log; uabl 48K, CUDA 13)
+Each request reads only the tokens after the longest prefix the server still holds. Qwen3.5 is a hybrid model: the
+server resumes only from a context checkpoint at or before the first changed token, otherwise it reads from token 0.
+CPU column: the same token counts priced at this laptop's CPU speeds (i5-10300H, 4 threads: 48.5 prompt tok/s, 9.2
+generated tok/s); llama-bench on the UHD 630 iGPU (Vulkan) measured 25.6 / 3.3, slower than the CPU.
+
+| configuration | requests | prompt read | re-reads of 2K+ tokens | generated | CPU: read / generate |
+|---|---|---|---|---|---|
+| model's own template, 8 checkpoints every 512 tokens, tools changed per guard | 423 | 499,789 tok, 363 s (78% reused) | 34: 304,136 tok, 204 s | 43,980 tok, 993 s | 172 min (105 in re-reads) / 80 min |
+
+The causes found in the code: the model's own template drops the reasoning of every assistant message before the last
+user message (and Pi sends hidden notes as user messages); loop-guard, skills-on-demand and memory changed the tools
+or system prompt between requests; folds moved 8 tool results at a time past every checkpoint. The COS template
+(templates/chat/qwen3.5.jinja) keeps all reasoning: tests/chat_template_live.py measured a follow-up after a thinking
+turn with a tool call reading 28 tokens (27 appended, 1 re-read); with the model's own template the rendered
+follow-up no longer starts with the previous request's prompt.

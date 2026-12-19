@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# cos-desktop: verified desktop actions on Omarchy (see cos-desktop --help)
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+cd "$ROOT" && exec python3 -B -m dk.cli "$@"

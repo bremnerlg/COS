@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "cos.assistant",
+  "name": "COS",
+  "version": "1.0.0",
+  "author": "COS",
+  "license": "GPL-3.0",
+  "description": "Ask COS or give it a desktop command without a terminal (SUPER + ALT + A)",
+  "kinds": ["overlay"],
+  "entryPoints": { "overlay": "Panel.qml" }
+}

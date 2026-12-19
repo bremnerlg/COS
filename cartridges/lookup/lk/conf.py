@@ -32,7 +32,18 @@ def llama_dir():
 
 
 BOOKS = setting("LOOKUP_BOOKS", f"{HOME}/Documents/notes/Books")
-ZIMS, INDEX = f"{BOOKS}/kiwix", f"{BOOKS}/index"
+
+
+def data_folder(key, sub):
+    """The Kiwix archive folder (LOOKUP_ZIMS) or the index folder (LOOKUP_INDEX). The environment first; a
+    LOOKUP_BOOKS given in the environment without it means BOOKS/SUB, so the installed folders never leak into a
+    caller's own books folder (tests); then the installer's env file; then BOOKS/SUB."""
+    if os.environ.get(key): return os.environ[key]
+    if os.environ.get("LOOKUP_BOOKS"): return f"{BOOKS}/{sub}"
+    return _ENV.get(key) or f"{BOOKS}/{sub}"
+
+
+ZIMS, INDEX = data_folder("LOOKUP_ZIMS", "kiwix"), data_folder("LOOKUP_INDEX", "index")
 MODELS = setting("LOOKUP_MODELS", f"{HOME}/.local/share/llm-models/lookup")
 STATE = f"{HOME}/.local/state/lookup"
 RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
@@ -68,4 +79,4 @@ with open(f"{ROOT}/sources.tsv") as _f:
     for _l in _f:
         if not _l.startswith("#") and _l.strip():
             _k, _kind, _pre, _lang, _label = _l.rstrip("\n").split("\t")
-            SOURCES[_k] = {"kind": _kind, "lang": _lang, "label": _label}
+            SOURCES[_k] = {"kind": _kind, "lang": _lang, "label": _label, "prefix": _pre}

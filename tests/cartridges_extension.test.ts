@@ -1,24 +1,32 @@
-// Integration tests for pi-agent/extensions/cartridges.ts: the real extension and a fake Pi (events and context).
+// Integration tests for pi-agent/extensions/cartridges.ts: the real extension with the repository's real mode and pack
+// definitions (cartridges/), and a fake Pi (events, commands, context).
 // Run: node --test tests/cartridges_extension.test.ts
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const home = mkdtempSync(join(tmpdir(), "cart-ext-"));
-const root = join(home, "carts");
+const requestLog = join(home, "requests.jsonl");
 
 type Handler = (event: any, ctx: any) => any;
 const handlers = new Map<string, Handler[]>();
+const commands = new Map<string, any>();
+const emitted: Array<{ name: string; data: any }> = [];
+const sentPrompts: string[] = [];
 const pi = {
   on: (e: string, h: Handler) => handlers.set(e, [...(handlers.get(e) ?? []), h]),
-  registerCommand: () => {},
+  registerCommand: (n: string, c: any) => commands.set(n, c),
   exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+  sendUserMessage: (text: string) => sentPrompts.push(text),
+  events: { emit: (name: string, data: any) => emitted.push({ name, data }), on: () => {} },
 };
 let systemPrompt = "";
+const status = new Map<string, string | undefined>();
 const ctx = (model: Record<string, unknown> | undefined) => ({
-  model, cwd: home, ui: { notify: () => {}, setStatus: () => {} }, getSystemPrompt: () => systemPrompt,
+  model, cwd: home, ui: { notify: () => {}, setStatus: (k: string, v: string | undefined) => status.set(k, v) },
+  getSystemPrompt: () => systemPrompt, sessionManager: { getSessionId: () => "session-1" },
 });
 const local = { id: "qwen3.5-4b-uabl", contextWindow: 10_000, maxTokens: 8192 };
 const emit = async (e: string, event: any = {}, model: Record<string, unknown> | undefined = local) => {
@@ -26,21 +34,19 @@ const emit = async (e: string, event: any = {}, model: Record<string, unknown> |
   for (const h of handlers.get(e) ?? []) r = await h({ type: e, ...event }, ctx(model));
   return r;
 };
+const ask = (prompt: string) => emit("before_agent_start", { messageType: "user", prompt });
 const tools = [{ type: "function", function: { name: "read" } }];
+const kwargs = { enable_thinking: true, preserve_thinking: true };
+const userTurn = [{ role: "system", content: "sys" }, { role: "user", content: "hi" }];
+const afterTool = [...userTurn, { role: "assistant", content: "" }, { role: "tool", content: "out" }];
+const request = (messages = userTurn, extra: Record<string, unknown> = {}) =>
+  emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 25, tools, messages, chat_template_kwargs: kwargs, ...extra } });
 
 before(async () => {
-  mkdirSync(join(root, "math"), { recursive: true });
-  writeFileSync(join(root, "math", "cartridge.json"), JSON.stringify({
-    id: "math", triggers: ["\\bintegral\\b"], sampling: { temperature: 0.3 }, thinkingBudget: 512, vote: { auto: true },
-  }));
-  mkdirSync(join(root, "lookup"), { recursive: true });
-  writeFileSync(join(root, "lookup", "cartridge.json"), JSON.stringify({
-    id: "lookup", triggers: ["\\bwho (was|is)\\b"], sampling: { temperature: 0.6 }, thinkingBudget: 768, vote: { auto: false },
-  }));
-  writeFileSync(join(root, "lookup", "PROMPT.md"), "[Cartridge: library lookup]");
   process.env.HOME = home;
-  process.env.CART_ROOT = root;
+  process.env.CART_ROOT = join(import.meta.dirname, "..", "cartridges");
   process.env.CART_NO_CASEBOOK = "1";
+  process.env.COS_REQUEST_LOG = requestLog;
   const mod = await import("../pi-agent/extensions/cartridges.ts");
   (mod.default as unknown as (api: typeof pi) => void)(pi);
   await emit("session_start", {}, undefined);
@@ -49,65 +55,203 @@ before(async () => {
 after(() => rmSync(home, { recursive: true, force: true }));
 
 test("an agent turn to the local model asks for the model's full output limit", async () => {
-  const r = await emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 25, tools } });
-  assert.equal(r.max_tokens, 8192);
+  await emit("session_start", {}, undefined);
+  assert.equal((await request()).max_tokens, 8192);
 });
 
-test("requests without tools (summaries) and other providers keep Pi's limit", async () => {
-  assert.equal(await emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 25 } }), undefined);
+test("other providers are left alone, and a summary request runs with thinking off", async () => {
   assert.equal(await emit("before_provider_request", { payload: { model: "gpt-x", max_tokens: 25, tools } }), undefined);
-  assert.equal(await emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 8192, tools } }), undefined);
+  const summary = await emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 25, chat_template_kwargs: kwargs } });
+  assert.equal(summary.chat_template_kwargs.enable_thinking, false);
+  assert.equal(summary.chat_template_kwargs.preserve_thinking, true);
+  assert.equal(summary.max_tokens, 25);
 });
 
-test("an active cartridge adds its sampling and thinking budget next to the output limit", async () => {
-  await emit("before_agent_start", { messageType: "user", prompt: "Evaluate the integral of x^2" });
-  const r = await emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 100, tools } });
-  assert.equal(r.max_tokens, 8192);
-  assert.equal(r.temperature, 0.3);
-  assert.equal(r.thinking_budget_tokens, 512);
+test("quick mode: no thinking on any step, focused sampling, short replies", async () => {
+  await emit("session_start", {}, undefined);
+  await ask("Who was Ada Lovelace?");
+  for (const messages of [userTurn, afterTool]) {
+    const r = await request(messages);
+    assert.equal(r.chat_template_kwargs.enable_thinking, false);
+    assert.equal(r.thinking_budget_tokens, undefined);
+    assert.equal(r.temperature, 0.3);
+    assert.equal(r.max_tokens, 1024);
+  }
 });
 
-test("a maths answer settles without a vote, even if its cartridge still carries the old auto-vote flag", async () => {
-  await emit("before_agent_start", { messageType: "user", prompt: "Evaluate the integral of x^2" });
+test("math mode: a long first think, a short one after a tool, a longer one after a failed tool", async () => {
+  await ask("Evaluate the integral of x^2 from 0 to 1");
+  assert.equal((await request()).thinking_budget_tokens, 3072);
+  await emit("tool_call", {});
+  await emit("tool_result", { toolName: "pyrun", content: [{ type: "text", text: "1/3" }], input: {} });
+  assert.equal((await request(afterTool)).thinking_budget_tokens, 512);
+  await emit("tool_call", {});
+  await emit("tool_result", { toolName: "pyrun", isError: true, content: [{ type: "text", text: "Traceback" }], input: {} });
+  assert.equal((await request(afterTool)).thinking_budget_tokens, 1024);
+  assert.equal((await request(afterTool)).chat_template_kwargs.enable_thinking, true);
+});
+
+test("coding mode thinks first and decides the next step after a tool result without thinking", async () => {
+  await ask("Write a Python function that reverses a linked list");
+  assert.equal((await request()).thinking_budget_tokens, 2048);
+  await emit("tool_call", {});
+  await emit("tool_result", { toolName: "bash", content: [{ type: "text", text: "ok" }], input: {} });
+  const r = await request(afterTool);
+  assert.equal(r.chat_template_kwargs.enable_thinking, false);
+  assert.equal(r.thinking_budget_tokens, undefined);
+});
+
+test("design mode samples at a higher temperature; Pi's thinking level off always wins", async () => {
+  await ask("Brainstorm some ideas for a name for my bakery");
+  const r = await request();
+  assert.equal(r.temperature, 1.0);
+  assert.equal(r.presence_penalty, 1.0);
+  const off = await request(userTurn, { chat_template_kwargs: { enable_thinking: false, preserve_thinking: true } });
+  assert.equal(off.chat_template_kwargs.enable_thinking, false);
+  assert.equal(off.thinking_budget_tokens, undefined);
+});
+
+test("a mode's notes are sent once per session as a hidden note; a later change back gets a one-line reminder", async () => {
+  await emit("session_start", {}, undefined);
+  const first = await ask("Evaluate the integral of x^2");
+  assert.equal(first.message.customType, "cartridge-doctrine");
+  assert.equal(first.message.display, false);
+  assert.match(first.message.content, /^\[Mode: mathematics/);
+  assert.equal(await ask("and from 0 to 1?"), undefined);                        // same mode: nothing new
+  assert.match((await ask("Brainstorm a story about a robot")).message.content, /^\[Mode: design/);
+  assert.equal((await ask("Now solve the integral of sin x")).message.content, "[Mode: math again: follow its instructions above.]");
+  await emit("session_compact", {});
+  assert.match((await ask("Now solve the integral of cos x")).message.content, /^\[Mode: mathematics/);
+});
+
+test("a language pack's notes come with the mode's, and the status line names both", async () => {
+  await emit("session_start", {}, undefined);
+  const r = await ask("Write a C function for the ESP32 that toggles a GPIO pin");
+  assert.match(r.message.content, /^\[Mode: coding/);
+  assert.match(r.message.content, /\[Notes for C99 \+ embedded/);
+  assert.equal(status.get("cos-mode"), "mode: coding · c99");
+});
+
+test("a sticky mode carries over to a follow-up that matches nothing; quick does not stay", async () => {
+  await emit("session_start", {}, undefined);
+  await ask("Evaluate the integral of x^2");
+  await ask("and what about from 0 to 2?");
+  assert.equal(status.get("cos-mode"), "mode: math");
+  await ask("briefly, who was Euler?");                                           // explicit quick words leave it
+  assert.equal(status.get("cos-mode"), "mode: quick");
+  await ask("thanks, any tips for a manicure?");
+  assert.equal(status.get("cos-mode"), "mode: quick");
+});
+
+test("a desktop command loads the desktop notes in quick mode; one shared word in a question does not", async () => {
+  await emit("session_start", {}, undefined);
+  const d = await ask("turn the volume up a bit");
+  assert.match(d.message.content, /\[Notes for desktop\]/);
+  assert.equal(status.get("cos-mode"), "mode: quick · desktop");
+  await emit("session_start", {}, undefined);
+  const q = await ask("Who was the first person to google something?");
+  assert.doesNotMatch(q.message.content, /Notes for desktop/);
+});
+
+test("/mode pins a mode for every prompt until /mode auto; /code applies to one prompt", async () => {
+  await emit("session_start", {}, undefined);
+  const c = { ui: { notify: () => {}, setStatus: (k: string, v: string | undefined) => status.set(k, v) } };
+  await commands.get("mode").handler("research", c);
+  await ask("Who was Ada Lovelace?");
+  assert.equal(status.get("cos-mode"), "mode: research (pinned)");
+  assert.equal((await request()).thinking_budget_tokens, 4096);
+  await commands.get("mode").handler("auto", c);
+  await commands.get("code").handler("Who was Ada Lovelace?", c);
+  assert.equal(sentPrompts.at(-1), "Who was Ada Lovelace?");
+  await ask(sentPrompts.at(-1)!);
+  assert.equal(status.get("cos-mode"), "mode: coding");
+  await ask("Who was Alan Turing?");
+  assert.equal(status.get("cos-mode"), "mode: quick");
+});
+
+test("each prompt tells loop-guard the mode's search cap", async () => {
+  await emit("session_start", {}, undefined);
+  await ask("Who was Ada Lovelace?");
+  assert.deepEqual(emitted.at(-1), { name: "cos:mode", data: { mode: "quick", searchCap: 2 } });
+  await ask("Research the history of the transistor in depth, with sources");
+  assert.deepEqual(emitted.at(-1), { name: "cos:mode", data: { mode: "research", searchCap: 30 } });
+});
+
+test("every request is logged with its purpose, mode and a hash of tools and system message", async () => {
+  await ask("Evaluate the integral of x^2");
+  await request();
+  await request(afterTool);
+  await emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 25, messages: userTurn } });
+  const lines = readFileSync(requestLog, "utf8").trim().split("\n").slice(-3).map((l) => JSON.parse(l));
+  assert.deepEqual(lines.map((l) => l.purpose), ["turn", "tool", "summary"]);
+  assert.equal(lines[0].mode, "math");
+  assert.equal(lines[0].session, "session-1");
+  assert.equal(lines[0].head, lines[1].head);                       // same tools and system message: same head
+  assert.notEqual(lines[0].head, lines[2].head);                    // the summary carries no tools
+});
+
+test("thinking budgets are halved on CPU and integrated-GPU tiers", async () => {
+  const { thinkingFor } = await import("../pi-agent/extensions/cartridges.ts");
+  const t = { first: 3072, afterTool: 512, afterError: 1024 };
+  assert.equal(thinkingFor(t, "first", 1), 3072);
+  assert.equal(thinkingFor(t, "afterTool", 0.5), 256);
+});
+
+test("hardware addresses in an answer must come from a tool result when a C or assembly pack is loaded", async () => {
+  await ask("Write C for the ESP32 that sets the GPIO register");
+  await emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: "Write 0x3FF44004 to enable it." }] } });
+  const r = await emit("agent_before_settle", { outcome: "completed", entries: [] });
+  assert.match(r.entries[0].content, /0x3ff44004/);
+  await ask("Evaluate the integral of x^2");
   await emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: "ANSWER: 1/3" }] } });
   assert.equal(await emit("agent_before_settle", { outcome: "completed", entries: [] }), undefined);
-});
-
-test("a turn after a tool result thinks for at most 512 tokens unless a cartridge allows more; other turns are unchanged", async () => {
-  await emit("before_agent_start", { messageType: "user", prompt: "Any tips for a manicure?" });
-  const afterTool = [{ role: "user", content: "hi" }, { role: "assistant", content: "" }, { role: "tool", content: "out" }];
-  assert.equal((await emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 9000, tools, messages: afterTool } })).thinking_budget_tokens, 512);
-  const plain = await emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 9000, tools } });
-  const userTurn = await emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 9000, tools, messages: afterTool.slice(0, 1) } });
-  assert.equal(userTurn?.thinking_budget_tokens, plain?.thinking_budget_tokens);
-  await emit("before_agent_start", { messageType: "user", prompt: "Who was Ada Lovelace?" });     // the lookup cartridge: 768
-  assert.equal((await emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 9000, tools, messages: afterTool } })).thinking_budget_tokens, 768);
 });
 
 const toolMsgs = (n: number, chars: number) =>
   Array.from({ length: n }, (_, i) => ({ role: "toolResult", toolName: "read", content: [{ type: "text", text: `${i} ` + "x".repeat(chars) }] }));
 
-test("old tool output is folded only once the prompt and messages pass 60% of the window", async () => {
+test("old tool output is folded only once the prompt and messages pass 60% of the window, 16 results at a time", async () => {
   systemPrompt = "s".repeat(7_000);                                  // 2,000 tokens of a 10,000-token window
-  assert.equal(await emit("context", { messages: toolMsgs(16, 700) }), undefined);   // ~5,200 tokens in all
-  const r = await emit("context", { messages: toolMsgs(16, 1_000) });                // ~6,600 tokens
+  assert.equal(await emit("context", { messages: toolMsgs(24, 400) }), undefined);   // ~4,800 tokens in all
+  const r = await emit("context", { messages: toolMsgs(24, 600) });                  // ~6,200 tokens
   const folded = r.messages.filter((m: any) => m.content[0].text.startsWith("[old read output folded"));
-  assert.equal(folded.length, 8);                                     // fold point moves in chunks of 8
+  assert.equal(folded.length, 16);
 });
 
 test("the fold decision does not depend on earlier folds (the cached prefix stays the same)", async () => {
   systemPrompt = "s".repeat(7_000);
-  const a = await emit("context", { messages: toolMsgs(16, 1_000) });
-  const b = await emit("context", { messages: toolMsgs(16, 1_000) });
+  const a = await emit("context", { messages: toolMsgs(24, 600) });
+  const b = await emit("context", { messages: toolMsgs(24, 600) });
   assert.deepEqual(a.messages, b.messages);
 });
 
-test("a domain cartridge carries over to a follow-up; the general-knowledge lookup cartridge does not", async () => {
-  await emit("before_agent_start", { messageType: "user", prompt: "Evaluate the integral of x^2" });
-  await emit("before_agent_start", { messageType: "user", prompt: "and from 0 to 1?" });
-  assert.equal((await emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 9000, tools } })).temperature, 0.3);
-  const doctrine = await emit("before_agent_start", { messageType: "user", prompt: "Who was Ada Lovelace?" });
-  assert.equal(doctrine.message.content, "[Cartridge: library lookup]");
-  await emit("before_agent_start", { messageType: "user", prompt: "Any tips for a manicure?" });
-  assert.equal(await emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 9000, tools } }), undefined);
+test("/temperature sets one temperature for every answer, kept across sessions, and default undoes it", async () => {
+  const file = join(home, "sampling.json");
+  process.env.COS_SAMPLING_FILE = file;
+  const mod = await import("../pi-agent/extensions/cartridges.ts?temperature");
+  const cmds = new Map<string, any>();
+  const notes: string[] = [];
+  const handlers2 = new Map<string, Handler[]>();
+  (mod.default as any)({ ...pi, on: (e: string, h: Handler) => handlers2.set(e, [...(handlers2.get(e) ?? []), h]),
+    registerCommand: (n: string, c: any) => cmds.set(n, c) });
+  const t = cmds.get("temperature");
+  const temperature = async () => {
+    let r: any;
+    for (const h of handlers2.get("before_provider_request") ?? [])
+      r = await h({ payload: { model: "qwen3.5-4b-uabl", messages: userTurn, max_tokens: 100, tools } }, ctx(local));
+    return r?.temperature;
+  };
+  const c = { ui: { notify: (m: string) => notes.push(m) } };
+  assert.equal(await temperature(), undefined);                      // nothing chosen and no mode yet
+  await t.handler("0.3", c);
+  assert.equal(await temperature(), 0.3);
+  assert.equal(mod.chosenTemperature(file), 0.3);
+  await t.handler("9", c);
+  assert.match(notes.at(-1)!, /from 0 to 2/);
+  assert.equal(mod.chosenTemperature(file), 0.3);                    // a bad value changes nothing
+  await t.handler("default", c);
+  assert.equal(mod.chosenTemperature(file), undefined);
+  assert.equal(await temperature(), undefined);
+  assert.deepEqual(t.getArgumentCompletions("0.").map((x: any) => x.value), ["0.2", "0.6"]);
+  delete process.env.COS_SAMPLING_FILE;
 });

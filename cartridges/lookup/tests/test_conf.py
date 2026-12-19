@@ -24,5 +24,21 @@ class EnvFile(unittest.TestCase):
                 self.assertEqual(conf.setting("MISSING", "/default"), "/default")
 
 
+class DataFolders(unittest.TestCase):
+    def test_archive_and_index_folders(self):
+        with mock.patch.dict(conf._ENV, {"LOOKUP_ZIMS": "/file/zims", "LOOKUP_INDEX": "/file/index"}, clear=True):
+            with mock.patch.dict(os.environ, {}, clear=True):          # the installer's folders
+                self.assertEqual(conf.data_folder("LOOKUP_ZIMS", "kiwix"), "/file/zims")
+                self.assertEqual(conf.data_folder("LOOKUP_INDEX", "index"), "/file/index")
+            with mock.patch.dict(os.environ, {"LOOKUP_ZIMS": "/env/zims"}, clear=True):
+                self.assertEqual(conf.data_folder("LOOKUP_ZIMS", "kiwix"), "/env/zims")
+            # a caller's own books folder never gets the installed archives
+            with mock.patch.dict(os.environ, {"LOOKUP_BOOKS": "/my/books"}, clear=True), mock.patch.object(conf, "BOOKS", "/my/books"):
+                self.assertEqual(conf.data_folder("LOOKUP_ZIMS", "kiwix"), "/my/books/kiwix")
+        with mock.patch.dict(conf._ENV, {}, clear=True), mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(conf, "BOOKS", "/data"):
+            self.assertEqual(conf.data_folder("LOOKUP_INDEX", "index"), "/data/index")
+
+
 if __name__ == "__main__":
     unittest.main()

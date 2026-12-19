@@ -175,12 +175,15 @@ ask_voice() {
   kv_set "$ENCY_CONFIG" VOICE_STT "$stt"
 }
 
-# ask_options: building the search indexes now
+# ask_options: building the search indexes now, and desktop control (ticked by default on an Omarchy desktop)
 ask_options() {
   local o
   o=$(ui_checklist "Options" \
-    index "Build the search indexes now (Wikipedia can take hours; can run later)" off) || return 1
+    index "Build the search indexes now (Wikipedia can take hours; can run later)" off \
+    desktop "Desktop control on Omarchy: open apps, media, volume, brightness, reminders, video and web searches" \
+    "$(on_omarchy && echo on || echo off)") || return 1
   kv_set "$ENCY_CONFIG" LOOKUP_BUILD "$(ticked "$o" index && echo yes || echo no)"
+  kv_set "$ENCY_CONFIG" DESKTOP "$(ticked "$o" desktop && echo yes || echo no)"
 }
 
 # answers_summary: what will be installed, for the last screen
@@ -191,9 +194,9 @@ answers_summary() {
   v=no; [ "$(cfg VOICE)" = yes ] && v="dictation $(voice_feature dictation), spoken replies $(voice_feature speak), default voice $(voice_default_preset)"
   # shellcheck disable=SC2046
   pk=$(pkg_missing "$(os_family)" $(system_packages) | paste -sd' ' -)
-  printf 'Model runs on: %s (%s, %s for the model)\nAssistants:%s\nData folder: %s\nKiwix folder: %s\nDownloads: %s\nBooks: %s\nVoice: %s\nSystem packages to install with sudo: %s\nSearch indexes now: %s' \
+  printf 'Model runs on: %s (%s, %s for the model)\nAssistants:%s\nData folder: %s\nKiwix folder: %s\nDownloads: %s\nBooks: %s\nVoice: %s\nDesktop control: %s\nSystem packages to install with sudo: %s\nSearch indexes now: %s' \
     "$(cfg GPU_NAME)" "$(backend_label "$(cfg BACKEND)")" "$(human "$(cfg VRAM_MIB)")" "$a" "$(cfg DATA_DIR)" "$(cfg KIWIX_DIR)" \
-    "$(cfg KIWIX)" "$(cfg BOOKS_DIR)" "$v" "${pk:-none}" "$(cfg LOOKUP_BUILD)"
+    "$(cfg KIWIX)" "$(cfg BOOKS_DIR)" "$v" "$(desktop_wanted)" "${pk:-none}" "$(cfg LOOKUP_BUILD)"
 }
 
 # voice_default_model: tiny on small machines (under 4 cores or 4 GB RAM), else base
@@ -333,13 +336,15 @@ pick_books() {
 }
 
 # stage_library: adopt an existing Kiwix folder and the chosen books in place, using symlinks. Idempotent.
+# The Kiwix folder (KIWIX_DIR) is linked as the archive folder, zim_dir: $DATA_DIR/kiwix unless ZIM_DIR is set.
 # LOOKUP_BOOKS is $DATA_DIR, so links under $DATA_DIR/{Pdfs,Epubs,*.md} are what the lookup indexer reads;
 # nothing is copied and the originals stay untouched.
 stage_library() {
-  local data kiwix books sidecar line key dest sub link target d zpath old zims nested explicit=0
+  local data kiwix books sidecar line key dest sub link target d zpath old zims nested zdir explicit=0
   local -A chosen=() linked=()
   data=$(cfg DATA_DIR); kiwix=$(cfg KIWIX_DIR); books=$(cfg BOOKS_DIR); sidecar="$ENCY_CONFIG.books"
   [ -n "$data" ] || { warn "no DATA_DIR in $ENCY_CONFIG"; return 0; }
+  zdir=$(zim_dir)
   if [ -n "$kiwix" ]; then kiwix=$(abspath "$kiwix"); if [ -d "$kiwix" ]; then kiwix=$(readlink -f -- "$kiwix"); fi; fi
   if [ -n "$books" ]; then books=$(abspath "$books"); fi
   run mkdir -p "$data/Pdfs" "$data/Epubs"
@@ -347,8 +352,8 @@ stage_library() {
   if [ -n "$kiwix" ]; then
     if [ ! -d "$kiwix" ]; then
       warn "Kiwix folder no longer exists: $kiwix"
-    elif [ -e "$data/kiwix" ] && [ "$(readlink -f -- "$data/kiwix")" = "$kiwix" ]; then
-      log "ok: $data/kiwix is the Kiwix folder $kiwix"     # already in place (a link to it, or the folder itself)
+    elif [ -e "$zdir" ] && [ "$(readlink -f -- "$zdir")" = "$kiwix" ]; then
+      log "ok: $zdir is the Kiwix folder $kiwix"     # already in place (a link to it, or the folder itself)
     else
       zims=$(zim_found "$kiwix"); nested=0
       while IFS=$'\t' read -r _ zpath; do
@@ -356,25 +361,25 @@ stage_library() {
         case "${zpath#"$kiwix"/}" in */*) nested=1 ;; esac
       done <<<"$zims"
       if [ "$nested" = 1 ]; then
-        warn "$kiwix keeps its archives in subfolders; linking them into $data/kiwix"
-        if [ -e "$data/kiwix" ] && [ ! -d "$data/kiwix" ] && [ ! -L "$data/kiwix" ]; then
-          warn "not a folder, so not using the Kiwix folder: $data/kiwix"
+        warn "$kiwix keeps its archives in subfolders; linking them into $zdir"
+        if [ -e "$zdir" ] && [ ! -d "$zdir" ] && [ ! -L "$zdir" ]; then
+          warn "not a folder, so not using the Kiwix folder: $zdir"
         else
-          if [ -L "$data/kiwix" ]; then run rm -f "$data/kiwix"; fi
-          run mkdir -p "$data/kiwix"
-          link_zims "$kiwix" "$data/kiwix"
+          if [ -L "$zdir" ]; then run rm -f "$zdir"; fi
+          run mkdir -p "$zdir"
+          link_zims "$kiwix" "$zdir"
         fi
-      elif [ ! -e "$data/kiwix" ] || [ -L "$data/kiwix" ]; then
-        run ln -sfn "$kiwix" "$data/kiwix"          # downloads land in the existing folder too
-      elif [ -d "$data/kiwix" ]; then
-        warn "$data/kiwix already exists; linking the archives from $kiwix into it instead"
-        link_zims "$kiwix" "$data/kiwix"
+      elif [ ! -e "$zdir" ] || [ -L "$zdir" ]; then
+        run ln -sfn "$kiwix" "$zdir"          # downloads land in the existing folder too
+      elif [ -d "$zdir" ]; then
+        warn "$zdir already exists; linking the archives from $kiwix into it instead"
+        link_zims "$kiwix" "$zdir"
       else
-        warn "not a folder, so not using the Kiwix folder: $data/kiwix"
+        warn "not a folder, so not using the Kiwix folder: $zdir"
       fi
     fi
-  elif [ -L "$data/kiwix" ]; then
-    warn "no KIWIX_DIR set, but $data/kiwix still links to $(readlink -- "$data/kiwix"); downloads go there (remove the link to use a local folder)"
+  elif [ -L "$zdir" ]; then
+    warn "no KIWIX_DIR set, but $zdir still links to $(readlink -- "$zdir"); downloads go there (remove the link to use a local folder)"
   fi
 
   [ -n "$books" ] || return 0
@@ -428,7 +433,7 @@ stage_library() {
   for sub in Pdfs Epubs .; do
     d="$data/$sub"; [ "$sub" = . ] && d=$data
     for link in "$d"/*; do
-      [ -L "$link" ] && [ "$link" != "$data/kiwix" ] || continue
+      [ -L "$link" ] && [ "$link" != "$zdir" ] || continue
       target=$(readlink -m -- "$link" 2>/dev/null) || continue
       case "$target" in "$books"/*) ;; *) continue ;; esac
       if [ -z "${chosen["$target"]:-}" ]; then
@@ -460,10 +465,10 @@ main() {
     *) if [ -z "$given" ]; then ensure_tui; wizard; else [ -f "$ENCY_CONFIG" ] || die "no config $ENCY_CONFIG"; fi
        stage_library
        install_all
-       idx="$(cfg DATA_DIR)/index/bk/manifest.json"; sidecar="$ENCY_CONFIG.books"
+       idx="$(index_dir)/bk/manifest.json"; sidecar="$ENCY_CONFIG.books"
        if [ -f "$idx" ] && [ -f "$sidecar" ] && [ "$sidecar" -nt "$idx" ]; then
          log "book selection changed since the index was built; refresh it with:
-  LOOKUP_BOOKS=$(cfg DATA_DIR) $ENCY_HOME/.local/share/cartridges/lookup/bin/lookup-build pass bk
+  $ENCY_HOME/.local/share/cartridges/lookup/bin/lookup-build pass bk
   then repeat: publish bk, embed bk, publish bk"
        fi ;;
   esac

@@ -73,12 +73,12 @@ t_write_env_voice_settings() { setup_voice_cfg; write_env; . "$ENCY_ENV"; eq "$V
   kv_set "$ENCY_CONFIG" VOICE no; write_env
   case "$(cat "$ENCY_ENV")" in *VOICE*) echo "voice settings without VOICE"; return 1 ;; esac; }
 
-t_step_stamp_reruns_voice_when_answers_change() { setup_voice_cfg; has "$(step_stamp voice)" "done:yes::::::base:auto:"; eq "$(step_stamp verify)" done; has "$(step_stamp files)" "done:yes:qwen35-4b:skip:skip:skip:"
+t_step_stamp_reruns_voice_when_answers_change() { setup_voice_cfg; has "$(step_stamp voice)" "done:yes::::::base:auto:"; eq "$(step_stamp verify)" done; has "$(step_stamp files)" "done:yes:$(desktop_wanted):qwen35-4b:skip:skip:skip:"
   mark_done voice; kv_set "$ENCY_CONFIG" VOICE_PRESETS "robot hal"; fails step_done voice
   mark_done voice; kv_set "$ENCY_CONFIG" VOICE_DOMAINS "maths"; fails step_done voice
   mark_done voice; step_done voice; kv_set "$ENCY_CONFIG" VOICE_MODEL small; fails step_done voice
   # a changed voice file in the repo (e.g. after git pull) also redoes the step
-  mark_done voice; step_done voice; cp -a "$ENCY_REPO" "$TMP/repo"; local real=$ENCY_REPO; ENCY_REPO="$TMP/repo"
+  mark_done voice; step_done voice; mkdir -p "$TMP/repo"; cp -a "$ENCY_REPO/manifests" "$TMP/repo/"; local real=$ENCY_REPO; ENCY_REPO="$TMP/repo"
   mark_done voice; echo "# changed" >>"$ENCY_REPO/manifests/voices.tsv"; fails step_done voice; ENCY_REPO=$real
   mark_done voice; kv_set "$ENCY_CONFIG" VOICE no; fails step_done voice
   kv_set "$ENCY_STATE" step_voice done; fails step_done voice; mark_done files; step_done files; }
@@ -115,21 +115,28 @@ t_step_verify_runs_voice_selftest() { setup_voice_cfg; ENCY_DRY_RUN=1; has "$(st
   has "$(step_verify 2>&1)" "voice selftest failed"; }
 
 t_ency_voice_usage_presets_status() { has "$(ev 2>&1 || true)" "cos-voice listen"; fails ev
-  out=$(ev presets); has "$out" "robot	classic"; has "$out" dalek; eq "$(ev presets | wc -l)" 7
+  out=$(ev presets); has "$out" "robot	classic"; has "$out" dalek; has "$out" mainframe; eq "$(ev presets | wc -l)" 15
   out=$(VOICE_STT=whisper ev status); has "$out" "stt=none"; fake_whisper hi; has "$(ev status)" "stt=whisper"
   unset VOICE_WHISPER_DIR VOICE_MODEL; stub superwhisper 'echo "  from superwhisper  "'
   has "$(ev status)" "stt=superwhisper"; eq "$(ev transcribe "$(WAV)")" "from superwhisper"; }
+
+t_ency_voice_presets_hear() { unstub sox
+  stub espeak-ng 'for a; do [ "${p:-}" = -w ] && printf RIFF >"$a"; p=$a; done'
+  fake_whisper "The quick brown fox jumps over the lazy dog."; local out
+  out=$(ev presets --hear); has "$out" "ok    robot      9/9 words"; eq "$(printf '%s\n' "$out" | grep -c '^ok ')" 15
+  fake_whisper "nothing"; fails ev presets --hear; has "$(ev presets --hear || true)" "FAIL  robot      0/9 words: nothing"; }
 
 t_ency_voice_transcribe_cleans_output() { fake_whisper " [BLANK_AUDIO]  Hello (wind) world. *cough* "; eq "$(ev transcribe "$(WAV)")" "Hello world."
   fake_whisper " . "; eq "$(ev transcribe "$(WAV)")" ""; fails ev transcribe "$TMP/missing.wav"; fails ev transcribe
   unset VOICE_WHISPER_DIR VOICE_MODEL; unstub superwhisper; out=$(ev transcribe "$(WAV)" 2>&1 || true); has "$out" "no speech recognizer"; }
 
 t_ency_voice_say_presets_and_effects() { stub espeak-ng 'echo "espeak $*" >>"$TMP/said"; case " $* " in *" --stdout "*) printf RIFF;; esac'
-  unstub sox; ev say hello there; has "$(cat "$TMP/said")" "-v en+robosoft8 -s 165 -p 40 -- hello there"
-  : >"$TMP/said"; echo "from stdin" | VOICE_SPEED=200 ev say --preset klatt; has "$(cat "$TMP/said")" "-v en+klatt4 -s 200 -p 45 -- from stdin"
+  unstub sox; ev say hello there; has "$(cat "$TMP/said")" "-v en+robosoft8 -s 165 -p 40 -a 60 -- hello there"
+  : >"$TMP/said"; echo "from stdin" | VOICE_SPEED=200 ev say --preset klatt; has "$(cat "$TMP/said")" "-v en+klatt4 -s 200 -p 45 -a 60 -- from stdin"
   stub sox 'exit 0'; stub play 'echo "play $*" >>"$TMP/said"; cat >/dev/null'
 
-  : >"$TMP/said"; ev say --preset dalek exterminate; has "$(cat "$TMP/said")" "--stdout -- exterminate"; has "$(cat "$TMP/said")" "play -V1 -q -t wav - vol 0.6 overdrive 6 synth sine amod 30 50"
+  : >"$TMP/said"; ev say --preset dalek exterminate; has "$(cat "$TMP/said")" "--stdout -- exterminate"
+  has "$(cat "$TMP/said")" "play -V1 -q -t wav - vol 0.6 overdrive 6 synth sine amod 30 50 gain -n -3"
   has "$(ev log)" "from stdin"; eq "$(ev log 1 | cut -f2)" exterminate
   fails ev say --preset nope hi; : >"$TMP/said"; ev say "   "; eq "$(cat "$TMP/said")" ""; unstub espeak-ng; fails ev say hi; }
 

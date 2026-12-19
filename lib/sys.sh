@@ -87,6 +87,13 @@ ram_mib()  { awk '/^MemTotal:/ { print int($2 / 1024) }' "$ENCY_ROOT/proc/meminf
 cpu_flag() { grep -qw "$1" "$ENCY_ROOT/proc/cpuinfo" 2>/dev/null; }
 arch()     { uname -m; }
 cpu_cores() { local n; n=$(grep -c '^processor' "$ENCY_ROOT/proc/cpuinfo" 2>/dev/null) || n=""; echo "${n:-$(nproc 2>/dev/null || echo 1)}"; }
+# physical_cores: CPU cores without their hyperthreads (unique physical id + core id pairs in cpuinfo; all logical
+# processors when cpuinfo lists no core ids). llama.cpp reads prompts fastest with one thread per physical core.
+physical_cores() {
+  local n; n=$(awk -F': *' '/^physical id/ { p = $2 } /^core id/ { seen[p "/" $2] = 1 } END { n = 0; for (k in seen) n++; print n }' \
+    "$ENCY_ROOT/proc/cpuinfo" 2>/dev/null)
+  [ "${n:-0}" -gt 0 ] && echo "$n" || cpu_cores
+}
 
 # disk_free_mib DIR: free space where DIR is (or would be) created
 disk_free_mib() {

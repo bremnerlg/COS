@@ -88,12 +88,10 @@ export default function (pi: ExtensionAPI) {
       "Answer a factual or technical question from the offline library: English Wikipedia (Aug 2026), Stack Overflow, Electronics / " +
       "German / Spanish Stack Exchange, the user's books and the ESP-IDF v6.1 docs. Every answer is checked against the sources and " +
       "comes with verbatim quotes and numbered sources; if the sources do not state it, the result is NOT FOUND. Ask one " +
-      "self-contained question per call (no pronouns that refer to the conversation). Takes 15-60 s.",
+      "self-contained question per call (no pronouns that refer to the conversation). Takes 15-60 s." +
+      " Use lookup for factual questions (names, dates, numbers, definitions, how something works, how to do something in a language, library or tool) before answering from memory." +
+      " Report lookup's answer with its [n] sources and their links. If lookup says NOT FOUND or THE SOURCES DISAGREE, say so plainly; never fill the gap from memory.",
     promptSnippet: "Checked answers with quotes from Wikipedia, Stack Overflow/Exchange and the user's books",
-    promptGuidelines: [
-      "Use lookup for factual questions (names, dates, numbers, definitions, how something works, how to do something in a language, library or tool) before answering from memory.",
-      "Report lookup's answer with its [n] sources. If lookup says NOT FOUND or THE SOURCES DISAGREE, say so plainly; never fill the gap from memory.",
-    ],
     parameters: Type.Object({
       question: Type.String({ description: "one self-contained question" }),
       scope: Type.Optional(StringEnum(SCOPES, { description: INSTALLED.map(([k, l]) => `${k} = ${l}`).join(", ") })),
@@ -136,28 +134,17 @@ export default function (pi: ExtensionAPI) {
     pi.sendMessage({ customType: "lookup-card", content, display: true, details }, { triggerTurn: false });
 
   pi.registerCommand("ask", {
-    description: `Answer from the library with checked quotes, without the model rewriting it: /ask [scope:${INSTALLED.map(([k]) => k).join("|") || "KEY"}] QUESTION`,
+    description: `Answer from the library with checked quotes, without the model rewriting it: /ask [steps:] [scope:${INSTALLED.map(([k]) => k).join("|") || "KEY"}] QUESTION (steps: combines several checked lookups, arithmetic done by code)`,
     handler: async (args, ctx) => {
       let q = (args ?? "").trim();
       let scope: string[] = [];
+      const steps = /^steps:\s*/.test(q);
+      if (steps) q = q.replace(/^steps:\s*/, "");
       const m = q.match(/^scope:([a-z,]+)\s+/);
       if (m) { scope = ["--scope", m[1]]; q = q.slice(m[0].length); }
-      if (!q) { ctx.ui.notify("usage: /ask QUESTION", "warning"); return; }
-      ctx.ui.setStatus("lookup", "lookup: starting");
-      const r = await run(["ask", "--json", "--progress", ...scope, q], undefined, (s) => ctx.ui.setStatus("lookup", `lookup: ${s}`));
-      ctx.ui.setStatus("lookup", undefined);
-      const c = card(r);
-      show(`Q: ${q}\n${c.text}`, { tier: c.tier });
-    },
-  });
-
-  pi.registerCommand("research", {
-    description: "Multi-step question: each step is a checked lookup, arithmetic is done by code: /research QUESTION",
-    handler: async (args, ctx) => {
-      const q = (args ?? "").trim();
-      if (!q) { ctx.ui.notify("usage: /research QUESTION", "warning"); return; }
-      ctx.ui.setStatus("lookup", "lookup: planning steps");
-      const r = await run(["research", "--json", "--progress", q], undefined, (s) => ctx.ui.setStatus("lookup", `lookup: ${s}`));
+      if (!q) { ctx.ui.notify("usage: /ask [steps:] QUESTION", "warning"); return; }
+      ctx.ui.setStatus("lookup", steps ? "lookup: planning steps" : "lookup: starting");
+      const r = await run([steps ? "research" : "ask", "--json", "--progress", ...scope, q], undefined, (s) => ctx.ui.setStatus("lookup", `lookup: ${s}`));
       ctx.ui.setStatus("lookup", undefined);
       const c = card(r);
       show(`Q: ${q}\n${c.text}`, { tier: c.tier });

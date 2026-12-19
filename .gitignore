@@ -1,6 +1,7 @@
 # large or personal data: never commit
 *.gguf
 *.zim
+*.zim.part
 *.xapian
 **/venv/
 **/kb/

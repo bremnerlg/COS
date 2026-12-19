@@ -1,11 +1,15 @@
 /**
- * cartridges: hot-swappable domain modules for the local 4B agent.
- *  - Loads ~/.local/share/cartridges/<id>/{cartridge.json, PROMPT.md} (c99, asm-x86, asm-riscv, asm-xtensa,
- *    electronics, math).
- *  - Classifies each user prompt with trigger regexes (domain cartridges are sticky across follow-ups), invisibly: the topic only picks
- *    the per-request sampling and thinking budget, the gates and the casebook. Every tool is always available.
- *    The topic's PROMPT.md is also injected once as a hidden message (re-injected after compaction);
- *    CART_DOCTRINE=0 turns that off, leaving only AGENTS.md (playbook, domain rules, library map).
+ * cartridges: the five modes (quick, research, design, math, coding) and the packs of language and domain notes.
+ *  - Loads ~/.local/share/cartridges/<mode>/{cartridge.json, PROMPT.md} (kind "mode") and
+ *    ~/.local/share/cartridges/{packs/<pack>,desktop}/{cartridge.json, PROMPT.md} (kind "pack").
+ *  - Each user prompt gets a mode: a pinned one (/mode), a one-shot command (/quick, /research, /design, /math,
+ *    /code), or the mode whose trigger regexes match best (a matching pack counts half towards its own mode). Every
+ *    mode but quick stays for follow-ups that match nothing else. Packs load in any mode: each whose triggers match
+ *    twice, or once when the prompt is in the pack's own mode, at most two.
+ *  - The mode sets each request's sampling, output limit and thinking budget (first step, after a tool result, after
+ *    a failed tool), and the search cap that loop-guard reads. Every tool is always available, and the system prompt
+ *    never changes: a mode's or pack's PROMPT.md is sent once per session as a hidden note (again after
+ *    compaction), and a mode change after that as a one-line note. CART_DOCTRINE=0 sends no notes.
  *  - Model picker: /model lists qwen3.5-4b (core), -fast, -abl, -uabl; picking one switches qwen-server.
  *  - Gates before a run settles (max 2 forced continuations): unverified files, hardware addresses in the
  *    answer that no tool returned.
@@ -13,20 +17,46 @@
  *  - Agent turns to the local server ask for the model's full output limit: Pi's own limit subtracts an estimate
  *    of the prompt that runs high and cut replies to a few tokens near a full window; llama-server stops at its
  *    real context size instead, and Pi's length recovery handles a window that is really full.
- *  - Saves verified solutions to a per-cartridge casebook indexed by kb (off when CART_NO_CASEBOOK=1).
+ *  - Saves verified solutions to the pack's (or mode's) casebook indexed by kb (off when CART_NO_CASEBOOK=1).
+ *  - Logs one line per model request to ~/.local/state/cos/requests.jsonl (mode, purpose, a hash of the tools and
+ *    system message) for cartridges/bench/cache_report.py; COS_REQUEST_LOG=0 turns it off.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 
 const DATA = join(homedir(), ".local/share/cartridges");            // casebooks are always written here
 const ROOT = process.env.CART_ROOT || DATA;                         // cartridge definitions (snapshot in evals)
 const VERIFIABLE = new Set([".c", ".s", ".asm", ".py", ".cir", ".sp", ".net"]);
 const MAX_GATES = 2;
-const STICKLESS = new Set(["lookup"]);                             // cartridges that do not carry over to follow-ups
-const THINKING_AFTER_TOOL = 512;                                      // thinking tokens for a turn that follows a tool result
+// /temperature: one sampling temperature for every topic, kept in ~/.config/cos/sampling.json ("default" removes it)
+const SAMPLING_FILE = process.env.COS_SAMPLING_FILE || join(homedir(), ".config", "cos", "sampling.json");
+const TEMPERATURE_RANGE: [number, number] = [0, 2];
+const TEMPERATURE_PRESETS: [string, string][] = [
+  ["0.2", "focused: steady, repeatable answers"], ["0.6", "balanced"],
+  ["1.0", "creative: more varied wording"], ["default", "back to each mode's own setting"],
+];
+
+/** the temperature the person chose, or undefined for each mode's own */
+export function chosenTemperature(file = SAMPLING_FILE): number | undefined {
+  try {
+    const t = JSON.parse(readFileSync(file, "utf8")).temperature;
+    return typeof t === "number" && t >= TEMPERATURE_RANGE[0] && t <= TEMPERATURE_RANGE[1] ? t : undefined;
+  } catch { return undefined; }
+}
+
 const FOLD_AT = 0.6;                                               // share of the context window
+const FOLD_STEP = 16;                                              // tool results folded at a time
+// CPU and integrated-GPU installs (COS_TIER in the env file) generate ~5x slower: every thinking budget is halved
+const TIER_SCALE = /^(cpu|igpu)$/.test(process.env.COS_TIER ?? "") ? 0.5 : 1;
+const REQUEST_LOG = process.env.COS_REQUEST_LOG === "0" ? ""
+  : process.env.COS_REQUEST_LOG || join(homedir(), ".local/state/cos/requests.jsonl");
+const REQUEST_LOG_MAX = 4_000_000;                                  // bytes; the log is then moved to requests.jsonl.1
+export const MODE_EVENT = "cos:mode";                               // pi.events: { mode, searchCap } for loop-guard
+export const MODES = ["quick", "research", "design", "math", "coding"] as const;
+const MODE_NAMES: Record<string, string> = { code: "coding", maths: "math", mathematics: "math" };
 const DOCTRINE = process.env.CART_DOCTRINE !== "0";   // V1 (AGENTS.md only) lost 14/22 vs 17/22: keep it on
 // Pi model id -> qwen-server profile (models.json lists the ids; every profile serves the alias qwen3.5-4b,
 // and llama-server answers any model id, so requests need no rewriting)
@@ -34,12 +64,18 @@ const PROFILE_OF: Record<string, string> = {
   "qwen3.5-4b": "core", "qwen3.5-4b-fast": "fast", "qwen3.5-4b-abl": "abl", "qwen3.5-4b-uabl": "uabl",
 };
 const PROFILE_FILE = join(homedir(), ".local/state/qwen-server/profile");
-const ORDER = ["asm-xtensa", "asm-riscv", "asm-x86", "electronics", "math", "c99", "lookup"]; // tie-break: specific first, general knowledge last
+// tie-break: the stated intent (research, design) before the domain, quick last
+const ORDER = ["research", "design", "math", "coding", "quick"];
+const MAX_PACKS = 2;
 
-type Cart = {
-  id: string; triggers: RegExp[]; sampling: Record<string, number>; thinkingBudget: number;
-  doctrine: string;
+type Thinking = { first: number; afterTool: number; afterError: number };
+export type Mode = {
+  id: string; triggers: RegExp[]; explicit: RegExp[]; sticky: boolean; sampling: Record<string, number>;
+  thinking: Thinking; maxTokens?: number; searchCap?: number; doctrine: string;
 };
+// strict: one matching trigger loads the pack only when no mode trigger matched (desktop words occur in questions)
+export type Pack = { id: string; triggers: RegExp[]; mode?: string; strict: boolean; dir: string; doctrine: string };
+export type Route = { mode: string; packs: string[] };
 type Run = {
   prompt: string; written: Set<string>; lastWrite: Map<string, number>; verifiedOk: Map<string, number>;
   seq: number; verifyPassed: boolean; strongVote: boolean; toolText: string; finalText: string;
@@ -51,33 +87,70 @@ const freshRun = (prompt = ""): Run => ({
   verifyPassed: false, strongVote: false, toolText: "", finalText: "", gates: 0,
 });
 
-function loadCarts(): Cart[] {
-  const out: Cart[] = [];
-  if (!existsSync(ROOT)) return out;
-  for (const d of readdirSync(ROOT, { withFileTypes: true })) {
-    if (!d.isDirectory()) continue;
-    const f = join(ROOT, d.name, "cartridge.json");
+const regexes = (list: unknown) => (Array.isArray(list) ? list : []).map((t: string) => new RegExp(t, "i"));
+
+/** the modes and packs defined under ROOT (a broken definition is skipped, never breaks Pi) */
+export function loadDefinitions(root = ROOT): { modes: Mode[]; packs: Pack[] } {
+  const modes: Mode[] = [];
+  const packs: Pack[] = [];
+  const dirs = (d: string) => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => join(d, e.name)) : []);
+  for (const dir of [...dirs(root), ...dirs(join(root, "packs"))]) {
+    const f = join(dir, "cartridge.json");
     if (!existsSync(f)) continue;
     try {
       const j = JSON.parse(readFileSync(f, "utf8"));
-      const p = join(ROOT, d.name, "PROMPT.md");
-      out.push({
-        id: j.id, triggers: (j.triggers ?? []).map((t: string) => new RegExp(t, "i")),
-        sampling: j.sampling ?? {}, thinkingBudget: j.thinkingBudget ?? 0,
-        doctrine: existsSync(p) ? readFileSync(p, "utf8").trim() : "",
-      });
+      const p = join(dir, "PROMPT.md");
+      const doctrine = existsSync(p) ? readFileSync(p, "utf8").trim() : "";
+      if (j.kind === "mode")
+        modes.push({
+          id: j.id, triggers: regexes(j.triggers), explicit: regexes(j.explicit), sticky: j.sticky !== false,
+          sampling: j.sampling ?? {}, thinking: { first: 0, afterTool: 0, afterError: 0, ...(j.thinking ?? {}) },
+          maxTokens: j.maxTokens, searchCap: j.searchCap, doctrine,
+        });
+      else if (j.kind === "pack")
+        packs.push({ id: j.id, triggers: regexes(j.triggers), mode: j.mode, strict: j.strict === true, dir, doctrine });
     } catch {
-      // a broken cartridge must not break Pi
+      // a broken definition must not break Pi
     }
   }
-  return out;
+  return { modes, packs };
 }
 
-function rank(carts: Cart[], text: string) {
-  return carts
-    .map((c) => ({ id: c.id, score: c.triggers.reduce((n, r) => n + (r.test(text) ? 1 : 0), 0) }))
-    .filter((s) => s.score > 0)
-    .sort((a, b) => b.score - a.score || ORDER.indexOf(a.id) - ORDER.indexOf(b.id));
+const hits = (triggers: RegExp[], text: string) => triggers.reduce((n, r) => n + (r.test(text) ? 1 : 0), 0);
+
+/**
+ * the mode and packs for a prompt. forced: a pinned or one-shot mode; previous: the last prompt's route, kept for a
+ * follow-up that matches nothing else when its mode is sticky
+ */
+export function route(modes: Mode[], packs: Pack[], text: string, previous: Route | undefined, forced?: string): Route {
+  const byMode = new Map(modes.map((m) => [m.id, hits(m.triggers, text)]));
+  const modeMatched = [...byMode.values()].some((n) => n > 0);
+  const packHits = packs.map((p) => ({ p, n: hits(p.triggers, text) })).filter((x) => x.n > 0);
+  for (const { p, n } of packHits) if (p.mode && byMode.has(p.mode)) byMode.set(p.mode, byMode.get(p.mode)! + n / 2);
+  // "quickly", "briefly", "look up": a point for quick, and a reason to leave a sticky mode
+  const quick = modes.find((m) => m.id === "quick");
+  const explicitQuick = !!quick && hits(quick.explicit, text) > 0;
+  if (explicitQuick) byMode.set("quick", byMode.get("quick")! + 1);
+  const ranked = [...byMode].filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1] || ORDER.indexOf(a[0]) - ORDER.indexOf(b[0]));
+  const prev = previous && modes.find((m) => m.id === previous.mode);
+  const leaveSticky = explicitQuick || packHits.some((x) => x.p.mode === "quick" && (x.n >= 2 || !x.p.strict));
+  let mode: string;
+  if (forced && byMode.has(forced)) mode = forced;
+  else if (!ranked.length) mode = prev?.sticky ? prev.id : quick ? "quick" : modes[0]?.id ?? "";
+  else if (ranked[0][0] === "quick" && prev?.sticky && !leaveSticky) mode = prev.id;
+  else mode = ranked[0][0];
+  // a pack loads on two matches, or on one in any mode but quick (whose short answers need no domain notes) and in its
+  // own mode; a strict pack's single match counts only when no mode trigger matched. With none, a follow-up in the
+  // same mode keeps the packs it had
+  const oneEnough = (p: Pack) => (mode !== "quick" || p.mode === mode) && !(p.strict && modeMatched);
+  const chosen = packHits.filter((x) => x.n >= 2 || oneEnough(x.p)).sort((a, b) => b.n - a.n).slice(0, MAX_PACKS).map((x) => x.p.id);
+  const keep = !chosen.length && previous && previous.mode === mode ? previous.packs : chosen;
+  return { mode, packs: keep };
+}
+
+/** the thinking budget for a request: 0 turns thinking off */
+export function thinkingFor(t: Thinking, step: "first" | "afterTool" | "afterError", scale = TIER_SCALE): number {
+  return Math.round(t[step] * scale);
 }
 
 const textOf = (content: unknown): string =>
@@ -86,13 +159,23 @@ const textOf = (content: unknown): string =>
     : typeof content === "string" ? content : "";
 
 export default function (pi: ExtensionAPI) {
-  let carts: Cart[] = [];
-  let active: string[] = [];
-  let injectedKey = "";
+  let defs = { modes: [] as Mode[], packs: [] as Pack[] };
+  let current: Route | undefined;
+  let pinned = "";                                                   // /mode X for the session
+  let oneShot = "";                                                  // /quick, /research, ... for one prompt
+  let afterOneShot = false;                                          // the last prompt was a one-shot: route afresh
+  let sent = new Set<string>();                                      // notes already in the conversation
+  let lastNoted = "";                                                // the mode the last note was about
+  let lastToolFailed = false;
   let run = freshRun();
   let cwd = process.cwd();
 
-  const byId = (id: string) => carts.find((c) => c.id === id);
+  const modeOf = (id: string | undefined) => defs.modes.find((m) => m.id === id);
+  const packOf = (id: string) => defs.packs.find((p) => p.id === id);
+  const showMode = (ctx: any) => {
+    const label = current ? `mode: ${current.mode}${pinned ? " (pinned)" : ""}${current.packs.length ? " · " + current.packs.join(", ") : ""}` : undefined;
+    try { ctx.ui.setStatus("cos-mode", label); } catch { /* UI API mismatch: ignore */ }
+  };
   const absPath = (p: string) => (p.startsWith("~/") ? resolve(homedir(), p.slice(2)) : resolve(cwd, p));
 
   const showProfile = (profile: string, ctx: any) => {
@@ -128,9 +211,13 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", async (_e, ctx) => {
     showProfile(currentProfile(), ctx);
-    carts = loadCarts();
-    active = [];
-    injectedKey = "";
+    defs = loadDefinitions();
+    current = undefined;
+    pinned = "";
+    oneShot = "";
+    afterOneShot = false;
+    sent = new Set();
+    lastNoted = "";
     run = freshRun();
     cwd = ctx.cwd;
     await ensureProfile(ctx.model?.id, ctx);
@@ -139,52 +226,148 @@ export default function (pi: ExtensionAPI) {
     await ensureProfile(event.model?.id, ctx);
   });
   pi.on("session_compact", async () => {
-    injectedKey = ""; // the summary may have dropped the doctrine: inject again on the next prompt
+    sent = new Set(); // the summary may have dropped the notes: send them again with the next prompt
+    lastNoted = "";
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
     if (event.messageType !== "user") return undefined;
     cwd = ctx.cwd;
     run = freshRun(event.prompt ?? "");
-    if (!carts.length) carts = loadCarts();
-    const r = rank(carts, run.prompt);
-    if (r.length) {
-      active = [r[0].id];
-      if (r[1] && r[1].score >= 2) active.push(r[1].id);
-    } else {
-      // a domain cartridge stays for follow-ups (they rarely repeat the domain words); general-knowledge lookup does
-      // not, or every later question (advice, small talk) would be pushed through the library first
-      active = active.filter((id) => !STICKLESS.has(id));
-    }
-    const key = active.join("+");
-    if (!DOCTRINE || !key || key === injectedKey) return undefined;
-    injectedKey = key;
-    const docs = active.map((id) => byId(id)?.doctrine ?? "").filter(Boolean).join("\n\n");
-    return { message: { customType: "cartridge-doctrine", content: docs, display: false } };
+    if (!defs.modes.length) defs = loadDefinitions();
+    current = route(defs.modes, defs.packs, run.prompt, afterOneShot ? undefined : current, oneShot || pinned || undefined);
+    afterOneShot = !!oneShot;
+    oneShot = "";
+    lastToolFailed = false;
+    showMode(ctx);
+    const mode = modeOf(current.mode);
+    pi.events?.emit(MODE_EVENT, { mode: current.mode, searchCap: mode?.searchCap });
+    if (!DOCTRINE || !mode) return undefined;
+    // notes not yet in the conversation; a mode whose note was sent before gets a one-line reminder on a change
+    const notes: string[] = [];
+    for (const [key, text] of [[`mode:${mode.id}`, mode.doctrine], ...current.packs.map((p) => [`pack:${p}`, packOf(p)?.doctrine ?? ""])])
+      if (text && !sent.has(key)) { sent.add(key); notes.push(text); }
+    if (!notes.length && lastNoted && lastNoted !== mode.id) notes.push(`[Mode: ${mode.id} again: follow its instructions above.]`);
+    lastNoted = mode.id;
+    if (!notes.length) return undefined;
+    return { message: { customType: "cartridge-doctrine", content: notes.join("\n\n"), display: false } };
   });
+
+  pi.registerCommand("mode", {
+    description: "Pin a mode for this session, or let each prompt choose: /mode quick|research|design|math|code|auto",
+    getArgumentCompletions: (prefix: string) =>
+      [...MODES, "auto"].filter((m) => m.startsWith(prefix.trim())).map((m) => ({ value: m === "coding" ? "code" : m, label: m })),
+    handler: async (args: string, ctx: any) => {
+      const a = args.trim().toLowerCase();
+      const m = MODE_NAMES[a] ?? a;
+      if (a === "auto") pinned = "";
+      else if (a && !(MODES as readonly string[]).includes(m)) {
+        ctx.ui.notify("mode: quick, research, design, math, code or auto", "warning"); return;
+      } else if (a) pinned = m;
+      if (pinned && current) current = { mode: pinned, packs: current.mode === pinned ? current.packs : [] };
+      showMode(ctx);
+      ctx.ui.notify(pinned ? `mode: ${pinned} for every prompt (/mode auto to undo)`
+        : `mode: chosen for each prompt${current ? ` (last: ${current.mode})` : ""}`, "info");
+    },
+  });
+  for (const [cmd, mode, what] of [["quick", "quick", "a fast answer, looked up, with links"],
+    ["research", "research", "a slow, thorough and cited answer"], ["design", "design", "creative options and a recommendation"],
+    ["math", "math", "exact maths, computed and checked"], ["code", "coding", "code, verified by running it"]] as const)
+    pi.registerCommand(cmd, {
+      description: `Answer this one prompt in ${mode} mode, ${what}: /${cmd} PROMPT`,
+      handler: async (args: string, ctx: any) => {
+        const text = args.trim();
+        if (!text) { ctx.ui.notify(`usage: /${cmd} PROMPT`, "warning"); return; }
+        oneShot = mode;
+        pi.sendUserMessage(text);
+      },
+    });
+
+  pi.registerCommand("temperature", {
+    description: "Show or set how varied the model's answers are: /temperature 0.2 (focused) to 1.0 (creative), or default",
+    getArgumentCompletions: (prefix: string) =>
+      TEMPERATURE_PRESETS.filter(([v]) => v.startsWith(prefix.trim())).map(([v, d]) => ({ value: v, label: v, description: d })),
+    handler: async (args: string, ctx: any) => {
+      const a = args.trim().toLowerCase();
+      if (a === "default") {
+        mkdirSync(dirname(SAMPLING_FILE), { recursive: true });
+        writeFileSync(SAMPLING_FILE, "{}\n");
+        ctx.ui.notify("temperature: each mode's own", "info"); return;
+      }
+      if (a) {
+        const t = Number(a);
+        if (!Number.isFinite(t) || t < TEMPERATURE_RANGE[0] || t > TEMPERATURE_RANGE[1]) {
+          ctx.ui.notify(`temperature: a number from ${TEMPERATURE_RANGE[0]} to ${TEMPERATURE_RANGE[1]}, or default`, "warning"); return;
+        }
+        mkdirSync(dirname(SAMPLING_FILE), { recursive: true });
+        writeFileSync(SAMPLING_FILE, JSON.stringify({ temperature: t }) + "\n");
+      }
+      const t = chosenTemperature();
+      ctx.ui.notify(t === undefined ? "temperature: each mode's own; /temperature 0.2 to 1.0 changes it"
+        : `temperature: ${t} for every answer (/temperature default to undo)`, "info");
+    },
+  });
+
+  // one line per model request, so cache_report.py can name the cause of each prompt re-read
+  const logRequest = (p: Record<string, unknown>, purpose: string, ctx: any) => {
+    if (!REQUEST_LOG) return;
+    try {
+      const msgs = Array.isArray(p.messages) ? (p.messages as Array<{ role?: string; content?: unknown }>) : [];
+      const system = msgs.find((m) => m.role === "system")?.content ?? "";
+      const head = createHash("sha1").update(JSON.stringify(p.tools ?? []) + "\u0000" + JSON.stringify(system)).digest("hex").slice(0, 12);
+      let session = "";
+      try { session = ctx?.sessionManager?.getSessionId?.() ?? ""; } catch { /* no session */ }
+      mkdirSync(dirname(REQUEST_LOG), { recursive: true });
+      if (existsSync(REQUEST_LOG) && statSync(REQUEST_LOG).size > REQUEST_LOG_MAX) renameSync(REQUEST_LOG, REQUEST_LOG + ".1");
+      appendFileSync(REQUEST_LOG, JSON.stringify({ t: new Date().toISOString(), session, mode: current?.mode ?? "",
+        packs: current?.packs ?? [], purpose, messages: msgs.length, head }) + "\n");
+    } catch { /* the log is best-effort */ }
+  };
 
   // per-request output limit, sampling and thinking budget for the local llama.cpp model
   pi.on("before_provider_request", (event, ctx) => {
     const p = event.payload as Record<string, unknown> | undefined;
     if (!p || typeof p.model !== "string" || !/qwen/i.test(p.model)) return undefined;
     const out: Record<string, unknown> = { ...p };
-    const limit = ctx?.model?.maxTokens;
-    // agent turns only (they carry tools); summaries and other one-off requests keep Pi's limit
-    if (Array.isArray(p.tools) && p.tools.length && typeof limit === "number" && typeof p.max_tokens === "number" && p.max_tokens < limit)
-      out.max_tokens = limit;
-    const prim = active.length ? byId(active[0]) : undefined;
-    const budget = Math.max(0, ...active.map((id) => byId(id)?.thinkingBudget ?? 0));
-    if (prim) Object.assign(out, prim.sampling, budget > 0 ? { thinking_budget_tokens: budget } : {});
-    // after a tool result the model mostly decides the next step; long thinking there was rare and mostly runaway
     const msgs = Array.isArray(p.messages) ? (p.messages as { role?: string }[]) : [];
+    const agentTurn = Array.isArray(p.tools) && p.tools.length > 0;  // summaries and other one-off requests carry no tools
     const afterTool = msgs.length > 0 && msgs[msgs.length - 1].role === "tool";
-    if (afterTool) out.thinking_budget_tokens = Math.max(THINKING_AFTER_TOOL, budget);
-    return out.max_tokens === p.max_tokens && !prim && !afterTool ? undefined : out;
+    logRequest(p, !agentTurn ? "summary" : afterTool ? "tool" : "turn", ctx);
+    const kwargs = (p.chat_template_kwargs ?? {}) as Record<string, unknown>;
+    const thinkingAllowed = kwargs.enable_thinking !== false;       // Pi's thinking level "off" always wins
+    if (!agentTurn) {
+      // a summary needs no reasoning, and reading the whole conversation is slow enough already
+      if (thinkingAllowed && "enable_thinking" in kwargs) out.chat_template_kwargs = { ...kwargs, enable_thinking: false };
+      return out.chat_template_kwargs ? out : undefined;
+    }
+    const limit = ctx?.model?.maxTokens;
+    if (typeof limit === "number" && typeof p.max_tokens === "number" && p.max_tokens < limit) out.max_tokens = limit;
+    const mode = modeOf(current?.mode);
+    if (mode) {
+      Object.assign(out, mode.sampling);
+      if (mode.maxTokens && typeof out.max_tokens === "number") out.max_tokens = Math.min(out.max_tokens, mode.maxTokens);
+      if (thinkingAllowed) {
+        // after a tool result the model mostly decides the next step: long thinking there was rare and mostly runaway;
+        // after a failed tool it has something to work out
+        const budget = thinkingFor(mode.thinking, !afterTool ? "first" : lastToolFailed ? "afterError" : "afterTool");
+        if (budget > 0) { out.thinking_budget_tokens = budget; out.chat_template_kwargs = { ...kwargs, enable_thinking: true }; }
+        else out.chat_template_kwargs = { ...kwargs, enable_thinking: false };
+      }
+    }
+    const temperature = chosenTemperature();                          // the person's choice wins over the mode's
+    if (temperature !== undefined) out.temperature = temperature;
+    return out;
+  });
+
+  pi.on("tool_call", async () => {
+    lastToolFailed = false;                                         // a new step: only its own results count
+    return undefined;
   });
 
   pi.on("tool_result", async (event) => {
     const input = (event.input ?? {}) as Record<string, unknown>;
     const out = textOf(event.content);
+    if (event.isError || /^(FAIL|ERROR|error:)/m.test(out)) lastToolFailed = true;
     if (run.toolText.length < 400_000) run.toolText += "\n" + out;
     const name = event.toolName;
     if ((name === "write" || name === "edit") && typeof input.path === "string") {
@@ -226,7 +409,7 @@ export default function (pi: ExtensionAPI) {
     if (unverified.length)
       issues.push(`These files were written but have not passed verify since their last change: ${unverified.join(", ")}. Call verify on each and fix them until they pass.`);
     // 2. hardware addresses in the answer must come from a tool result (or the user's prompt)
-    if (active.some((id) => id === "c99" || id.startsWith("asm-"))) {
+    if (current?.packs.some((id) => id === "c99" || id.startsWith("asm-"))) {
       const seen = (run.toolText + "\n" + run.prompt).toLowerCase();
       const hex = [...new Set((run.finalText.match(/0x[0-9a-fA-F]{6,8}\b/g) ?? []).map((h) => h.toLowerCase()))];
       const norm = (h: string) => h.replace(/^0x0*/, "");
@@ -246,20 +429,22 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_settled", async (event) => {
     const r = run;
     if ((event as { aborted?: boolean }).aborted || process.env.CART_NO_CASEBOOK === "1") return;
-    if (!active.length || !r.finalText || !(r.verifyPassed || r.strongVote)) return;
+    if (!current || !r.finalText || !(r.verifyPassed || r.strongVote)) return;
     try {
-      const dir = join(DATA, active[0], "casebook");
+      // the first pack's casebook (data stays under DATA even when definitions come from a snapshot), else the mode's
+      const dir = current.packs.length ? join(DATA, "packs", current.packs[0], "casebook") : join(DATA, current.mode, "casebook");
       mkdirSync(dir, { recursive: true });
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-      const body = `# Solved case (${active.join("+")}, ${new Date().toISOString().slice(0, 10)})\n\n## Question\n${r.prompt.slice(0, 1500)}\n\n## Verified answer\n${r.finalText.slice(0, 3500)}\n`;
+      const body = `# Solved case (${[current.mode, ...current.packs].join("+")}, ${new Date().toISOString().slice(0, 10)})\n\n## Question\n${r.prompt.slice(0, 1500)}\n\n## Verified answer\n${r.finalText.slice(0, 3500)}\n`;
       writeFileSync(join(dir, `${stamp}.md`), body);
     } catch {
       // the casebook is best-effort
     }
   });
 
-  // fold old tool output in chunks of 8 once the context is ~60% full; the fold point only moves every
-  // 8 tool results, so the cached prefix stays valid in between. The estimate is taken over the unfolded
+  // fold old tool output in chunks of FOLD_STEP once the context is ~60% full; the fold point only moves every
+  // FOLD_STEP tool results, so the cached prefix stays valid in between (the server resumes from the nearest
+  // context checkpoint before the fold point). The estimate is taken over the unfolded
   // messages plus the system prompt, so folding never lowers it and a fold is never undone by the next request.
   pi.on("context", async (event, ctx) => {
     const msgs = event.messages as Array<{ role?: string; toolName?: string; content?: unknown }>;
@@ -269,7 +454,7 @@ export default function (pi: ExtensionAPI) {
     const est = (prompt + msgs.reduce((n, m) => n + JSON.stringify(m.content ?? "").length, 0)) / 3.5;
     if (est < FOLD_AT * window) return undefined;
     const idx = msgs.map((m, i) => (m.role === "toolResult" ? i : -1)).filter((i) => i >= 0);
-    const cut = Math.floor((idx.length - 6) / 8) * 8;
+    const cut = Math.floor((idx.length - 6) / FOLD_STEP) * FOLD_STEP;
     if (cut <= 0) return undefined;
     for (const i of idx.slice(0, cut)) {
       const m = msgs[i];

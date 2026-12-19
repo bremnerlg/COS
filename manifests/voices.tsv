@@ -8,3 +8,11 @@ droid	en+robosoft3	175	85	vol 0.7 flanger 0 1 0 50 0.4 sine	high and wobbly droi
 hal	en+m3	135	25	vol 0.7 pitch -150 reverb 30	slow, calm ship computer
 dalek	en+robosoft8	150	30	vol 0.6 overdrive 6 synth sine amod 30 50	ring-modulated, harsh
 c64	en+robosoft3	160	50	vol 0.7 rate 8000	lo-fi 8-bit computer
+announcer	en+robosoft6	150	45	highpass 250 lowpass 3800 reverb 20	public-address announcer in a big hall
+anika	en+anikaRobot	165	55	-	female robot
+mainframe	en+klatt3	145	25	echo 0.8 0.5 40 0.15	slow mainframe with an echo
+overlord	en+m3	140	30	pitch -300 overdrive 3	deep, menacing machine
+terminal	en+klatt6	185	50	highpass 500	thin, quick terminal voice
+radio	en+robosoft4	165	50	bandpass 1800 1200 overdrive 5	robot over a crackling radio link
+glitch	en+Tweaky	165	60	-	jittery, glitchy bot
+sentinel	en+klatt2	150	35	reverb 25 pitch -100	low, steady sentinel

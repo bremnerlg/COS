@@ -1,6 +1,0 @@
-{"id": "asm-xtensa", "title": "Xtensa assembly (ESP32 LX6, windowed ABI)", "kbModule": "asm-xtensa",
- "triggers": ["xtensa", "\\blx6\\b", "\\blx7\\b", "esp32 assembly", "windowed (abi|register)", "\\b(entry|retw(\\.n)?|l32r|l32i|s32i|movi|call8|callx8|loopnez|nsau|extui)\\b", "\\ba1[0-5]?\\b.*\\bentry\\b"],
- "sampling": {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "presence_penalty": 0},
- "thinkingBudget": 3072,
- "tools": ["isa", "asm_explain", "verify", "kb_search", "kb_page"],
- "vote": {"auto": false}}

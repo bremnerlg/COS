@@ -9,7 +9,7 @@ t_default_for_picks_the_tuned_model_when_it_fits() {
   eq "$(cat_rows | awk -F'\t' '$2 == "uabl"' | wc -l)" 5
   cat_rows | awk -F'\t' '{ if (prev[$2] != "" && $4 < prev[$2]) { print "not weakest-first: " $1; exit 1 } prev[$2] = $4 }'; }
 t_wizard_auto_writes_answers() { ENCY_YES=1; ENCY_CONFIG="$TMP/a.env"; laptop
-  wizard 2>/dev/null; for k in DATA_DIR VRAM_MIB BACKEND SLOT_core SLOT_fast SLOT_abl SLOT_uabl KIWIX LOOKUP_BUILD; do [ -n "$(kv_get "$ENCY_CONFIG" $k)" ] || { echo "missing $k"; return 1; }; done
+  wizard 2>/dev/null; for k in DATA_DIR VRAM_MIB BACKEND SLOT_core SLOT_fast SLOT_abl SLOT_uabl KIWIX LOOKUP_BUILD DESKTOP; do [ -n "$(kv_get "$ENCY_CONFIG" $k)" ] || { echo "missing $k"; return 1; }; done
   grep -q '^KIWIX_DIR=$' "$ENCY_CONFIG" || { echo "missing KIWIX_DIR"; return 1; }
   grep -q '^BOOKS_DIR=$' "$ENCY_CONFIG" || { echo "missing BOOKS_DIR"; return 1; }
   eq "$(kv_get "$ENCY_CONFIG" SLOT_core)" qwen35-4b; eq "$(kv_get "$ENCY_CONFIG" KIWIX)" "wpn ee"; eq "$(kv_get "$ENCY_CONFIG" LOOKUP_BUILD)" no
@@ -216,3 +216,11 @@ t_paths_answers_round_trip() {
   stage_library 2>/dev/null
   eq "$(readlink "$data/kiwix")" "$HOME/kiwix home"
 }
+t_stage_library_links_the_kiwix_folder_as_zim_dir() {
+  local data="$TMP/data" lib="$TMP/lib" zims="$TMP/elsewhere/zims"; ENCY_CONFIG="$TMP/a.env"
+  mkdir -p "$lib" "$TMP/elsewhere"; : >"$lib/wikipedia_en_all_nopic_2026-01.zim"
+  kv_set "$ENCY_CONFIG" DATA_DIR "$data"; kv_set "$ENCY_CONFIG" KIWIX_DIR "$lib"; kv_set "$ENCY_CONFIG" ZIM_DIR "$zims"
+  stage_library 2>/dev/null
+  eq "$(readlink -f "$zims")" "$(readlink -f "$lib")"; [ ! -e "$data/kiwix" ]   # nothing in the data folder
+  # ZIM_DIR as the Kiwix folder itself: already in place, nothing linked
+  kv_set "$ENCY_CONFIG" ZIM_DIR "$lib"; has "$(stage_library 2>&1)" "ok: $lib is the Kiwix folder"; [ ! -L "$lib" ]; }

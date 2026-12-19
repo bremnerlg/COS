@@ -66,6 +66,14 @@ git clone https://github.com/bremnerlg/COS.git
 cd COS
 ./install.sh
 ```
+Without git, download a release instead: on the repository's Releases page, take `cos-<version>.tar.gz` and
+`SHA256SUMS` from the newest release, then
+```bash
+sha256sum -c SHA256SUMS            # must print: cos-<version>.tar.gz: OK
+tar -xzf cos-<version>.tar.gz
+cd cos-<version>
+./install.sh
+```
 The installer opens a series of screens. Move with the **arrow keys**, tick or untick an item with the **space
 bar**, and press **Enter** to accept. **Tab** moves to the OK and Cancel buttons. If you are unsure, keep the
 suggested answer and press Enter: the defaults are chosen for your computer.
@@ -106,6 +114,8 @@ Type a question and press Enter. COS answers from its offline library when the q
 | Search the library and quote it directly | `/ask your question` |
 | List the pages that match a search | `/find your search` |
 | Rename the assistant | `/name NewName` |
+| Make answers more focused or more varied | `/temperature 0.2` (focused) to `/temperature 1.0` (creative); `/temperature default` undoes it |
+| Open the COS panel without a terminal (Omarchy) | **Super+Alt+A** |
 | Make it remember something | `/remember the fact` |
 | Quit | **Ctrl+D**, or **Ctrl+C** twice |
 | Carry on the last conversation later | `cos -c` |
@@ -123,6 +133,7 @@ cd COS
 git pull
 ./install.sh --config ~/.config/cos/answers.env
 ```
+From a release, unpack the newer tarball and run the same `./install.sh --config` line from its folder.
 This keeps all your answers and asks no questions; it redoes only what changed. Run `./install.sh` without
 `--config` to change your answers.
 
@@ -141,6 +152,8 @@ COS installs a Pi of its own, so a Pi you already use keeps its settings and con
 - [docs/INSTALL.md](docs/INSTALL.md): every installer option (`--yes`, `--dry-run`, `--seed`), the models,
   context sizes, and how to copy a setup to another computer.
 - [docs/VOICE.md](docs/VOICE.md): dictation, the wake word, voices and voice commands.
+- [docs/DESKTOP.md](docs/DESKTOP.md): desktop control on Omarchy (apps, media, volume, brightness, reminders, video and
+  web searches), checked after every action.
 - [docs/PORTING.md](docs/PORTING.md): other systems and hardware.
 - Developers: `tests/run.sh` runs the test suite.
 

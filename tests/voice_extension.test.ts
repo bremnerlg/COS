@@ -31,12 +31,15 @@ const ctx = {
   model: { id: "qwen3.5-4b-uabl" },
 };
 let idleNow = true;
+const bus = new Map<string, ((d: unknown) => void)[]>();
 const pi = {
   on: (e: string, h: Handler) => handlers.set(e, [...(handlers.get(e) ?? []), h]),
   registerShortcut: (k: string, o: { handler: (ctx: any) => any }) => shortcuts.set(k, o.handler),
   registerCommand: (n: string, o: any) => commands.set(n, o),
   registerFlag: () => {}, getFlag: () => false,
   sendUserMessage: (text: string, opts?: unknown) => sent.push({ text, opts }),
+  events: { on: (e: string, h: (d: unknown) => void) => bus.set(e, [...(bus.get(e) ?? []), h]),
+            emit: (e: string, d: unknown) => (bus.get(e) ?? []).forEach((h) => h(d)) },
 };
 const emit = async (e: string, event: any = {}) => {
   let r: any;
@@ -164,7 +167,7 @@ test("spoken-answer rules reach the model as one hidden message when they change
   assert.equal(r.systemPrompt, undefined);
   assert.equal(r.message.display, false);
   assert.match(r.message.content, /^# Spoken replies/);
-  assert.match(r.message.content, /at least one concrete example/);
+  assert.match(r.message.content, /a concrete example when one helps/);
   assert.match(r.message.content, /"see the following references" alone is not an answer/);
   assert.match(r.message.content, /say in one short sentence that you are looking it up before you\s+call the tool/);
   assert.ok(!/first paragraph is spoken/.test(r.message.content));    // the brief line belongs to brief mode only
@@ -246,6 +249,18 @@ test("conversation mode listens, sends, and ends on 'stop listening'", async () 
   await emit("agent_settled", { aborted: false });
   await until(() => notes.at(-1) === "conversation mode off");
   assert.ok(calls().some((c) => c === "listen --stop pause --wait 20"));
+});
+
+test("conversation mode listens again after a turn another extension answered (no model turn, no agent_settled)", async () => {
+  const n = sent.length;
+  writeFileSync(heard, "louder\n");
+  await commands.get("voice")!.handler("converse", ctx);
+  await until(() => sent.length > n);
+  const listens = calls().filter((c) => c === "listen --stop pause --wait 20").length;
+  writeFileSync(heard, "stop listening\n");
+  pi.events.emit("cos:say", "Volume set.");
+  await until(() => notes.at(-1) === "conversation mode off");
+  assert.ok(calls().filter((c) => c === "listen --stop pause --wait 20").length > listens);
 });
 
 test("what ends dictation (/voice until) is a saved setting passed to the engine", async () => {
@@ -429,4 +444,34 @@ test("dictation is primed with the conversation on screen, without thinking or t
   assert.match(seen, /and what is Km$/);
   assert.doesNotMatch(seen, /private chain|lookup/);
   assert.ok(existsSync(join(home, ".local/state/cos-voice/context.txt")));
+});
+
+test("a line another extension asks to say is spoken while replies are spoken, and only then", async () => {
+  await commands.get("voice")!.handler("on", ctx);
+  const k = said().length;
+  pi.events.emit("cos:say", "Volume set.");
+  await until(() => said().length > k);
+  assert.equal(said().at(-1), "Volume set.");
+  await commands.get("voice")!.handler("off", ctx);
+  const n = said().length;
+  pi.events.emit("cos:say", "Not this.");
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(said().length, n);
+});
+
+test("a run without a UI (cos -p, the COS panel) does not speak its reply, which would be cut off when it exits", async () => {
+  const v = commands.get("voice")!;
+  await v.handler("on", ctx);
+  (ctx as any).hasUI = false;
+  await emit("session_start");
+  const n = said().length;
+  await reply(text("Paris is the capital.\n"));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(said().length, n);
+  (ctx as any).hasUI = true;
+  await emit("session_start");
+  await reply(text("Spoken again.\n"));
+  await until(() => said().length > n);
+  assert.equal(said().at(-1), "Spoken again.");
+  await v.handler("off", ctx);
 });

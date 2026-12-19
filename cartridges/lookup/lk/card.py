@@ -1,7 +1,46 @@
 """Answer cards: plain text for the terminal and the model, plus the same data as a dict."""
-import textwrap
+import os, textwrap, urllib.parse
 
 from . import conf
+
+# archives of these Wikimedia projects have the same pages online, at https://<lang>.<project>.org/wiki/<path>
+WIKIMEDIA = {"wikipedia", "wiktionary", "wikibooks", "wikiversity", "wikisource", "wikiquote", "wikivoyage"}
+URL_SAFE = "/_()',:-"                                        # characters page paths keep unescaped in a link
+_BOOKS = {}                                                  # book id -> (path under LOOKUP_BOOKS, format)
+
+
+def book_file(book_id, index=None):
+    """Path (under the books folder) and format of a book in the books index, or None."""
+    if not _BOOKS:
+        try:
+            with open(f"{index or conf.INDEX}/bk/docs.tsv", encoding="utf8") as f:
+                for line in f:
+                    x = line.rstrip("\n").split("\t")
+                    if len(x) >= 4: _BOOKS[x[0]] = (x[2], x[3])
+        except OSError:
+            pass
+    return _BOOKS.get(str(book_id))
+
+
+def link(p):
+    """An address the person can open for a cited page: the online page of a Wikimedia or Stack Exchange archive, the
+    book file (at its page for a PDF), or "" when there is none."""
+    s = conf.SOURCES[p["src"]]
+    if s["kind"] == "wp":
+        project, _, rest = s["prefix"].partition("_")
+        lang = rest.split("_")[0]
+        if project not in WIKIMEDIA or not lang: return ""
+        return f"https://{lang}.{project}.org/wiki/{urllib.parse.quote(p['p'], safe=URL_SAFE)}"
+    if s["kind"] == "se":
+        host = s["prefix"].rstrip("_")
+        return f"https://{host}/{p['p']}" if "." in host else ""
+    if s["kind"] == "bk":
+        book_id, _, page = str(p["p"]).partition("/")
+        f = book_file(book_id)
+        if not f: return ""
+        url = "file://" + urllib.parse.quote(os.path.join(conf.BOOKS, f[0]))
+        return url + (f"#page={page}" if f[1] == "pdf" and page.isdigit() else "")
+    return ""
 
 MAX = 4400                                                   # Pi's tools cut at 5,000 characters
 
@@ -53,6 +92,7 @@ def text(r):
         for n, (s, p) in enumerate(r["quotes"], 1):
             q = " ".join(s.split()) if p["k"] != "code" else s.strip().split("\n")[0]
             L.append(wrap(f"[{n}] {cite(p)}  <{ref(p)}>"))
+            if link(p): L.append(f"    {link(p)}")
             L.append(wrap(f"\"{q[:330]}{'...' if len(q) > 330 else ''}\"", ind="    "))
     for n in r.get("notes", []): L.append(wrap("NOTE  " + n))
     out = "\n".join(L)

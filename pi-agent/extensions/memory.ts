@@ -1,11 +1,12 @@
 /**
  * memory: persistent memory file for Pi.
  *
- * Reads memory.md in Pi's folder (PI_CODING_AGENT_DIR, which cos sets) and injects it into the system prompt at the
- * start of every agent run, so facts persist across sessions.
+ * Reads memory.md in Pi's folder (PI_CODING_AGENT_DIR, which cos sets) once per session and adds it to the system
+ * prompt after the project context, so facts persist across sessions. The prompt stays the same for the whole
+ * session: a changed prompt makes the model server read the whole conversation again.
  *
  * Commands:
- *   /remember <fact>   Append a fact to the memory file
+ *   /remember <fact>   Append a fact to the memory file; the running session gets it as a hidden note
  *   /recall            Show the current memory file contents
  *
  * Installed by COS install.sh (step_files copies pi-agent/ to COS's Pi folder).
@@ -45,13 +46,24 @@ function appendMemory(fact: string): void {
   appendFileSync(MEMORY_PATH, `- ${fact}\n`);
 }
 
+/** the system prompt with the memory after the project context (at the end when there is none) */
+export function withMemory(prompt: string, memory: string): string {
+  const section = `<memory>\n${memory.trim()}\n</memory>`;
+  const end = prompt.indexOf("</project_context>");
+  if (end < 0) return `${prompt}\n\n${section}`;
+  const at = end + "</project_context>".length;
+  return `${prompt.slice(0, at)}\n\n${section}${prompt.slice(at)}`;
+}
+
 export default function memoryExtension(pi: ExtensionAPI) {
-  // Inject the memory file into the system prompt at the start of each run.
-  pi.on("before_agent_start", async (event, ctx) => {
-    const memory = readMemory();
-    return {
-      systemPrompt: `# Persistent Memory\n\n${memory}\n\n---\n\n${event.systemPrompt}`,
-    };
+  let memory = "";
+  pi.on("session_start", async () => {
+    memory = readMemory();
+  });
+
+  pi.on("before_agent_start", async (event) => {
+    if (!memory) memory = readMemory();
+    return { systemPrompt: withMemory(event.systemPrompt, memory) };
   });
 
   // /remember <fact> — append a fact to persistent memory
@@ -64,6 +76,8 @@ export default function memoryExtension(pi: ExtensionAPI) {
         return;
       }
       appendMemory(fact);
+      pi.sendMessage({ customType: "memory-note", content: `Remembered (persistent memory): ${fact}`, display: false },
+        { deliverAs: "nextTurn" });
       ctx.ui.notify(`Remembered: ${fact}`, "info");
     },
   });
@@ -72,8 +86,7 @@ export default function memoryExtension(pi: ExtensionAPI) {
   pi.registerCommand("recall", {
     description: "Show the current persistent memory file",
     handler: async (_args, ctx) => {
-      const memory = readMemory();
-      ctx.ui.notify(memory, "info");
+      ctx.ui.notify(readMemory(), "info");
     },
   });
 }

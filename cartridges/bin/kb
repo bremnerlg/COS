@@ -66,10 +66,11 @@ def sources():
         rel = os.path.relpath(f, IDFDOCS)
         if rel.split(os.sep)[0] in ("api-reference", "api-guides", "hw-reference", "get-started", "security"):
             out.append(("ESP-IDF v6.1 docs: " + rel[:-4], "idf", f))
-    for f in sorted(glob.glob(os.path.join(CARDS, "*", "cards", "*.md"))):
+    # cards and casebooks of the modes (cartridges/<mode>/) and the packs (cartridges/packs/<pack>/)
+    for f in sorted(glob.glob(os.path.join(CARDS, "*", "cards", "*.md")) + glob.glob(os.path.join(CARDS, "packs", "*", "cards", "*.md"))):
         mod = f.split(os.sep)[-3]
         out.append((f"card:{mod}/{os.path.basename(f)[:-3]}", "card", f))
-    for f in sorted(glob.glob(os.path.join(CARDS, "*", "casebook", "*.md"))):    # verified past solutions
+    for f in sorted(glob.glob(os.path.join(CARDS, "*", "casebook", "*.md")) + glob.glob(os.path.join(CARDS, "packs", "*", "casebook", "*.md"))):    # verified past solutions
         mod = f.split(os.sep)[-3]
         out.append((f"case:{mod}/{os.path.basename(f)[:-3]}", "case", f))
     return out

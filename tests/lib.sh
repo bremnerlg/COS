@@ -32,3 +32,5 @@ setup_cfg() { ENCY_CONFIG="$TMP/answers.env"; export ENCY_HOME="$HOME" ENCY_STAT
     kv_set "$ENCY_CONFIG" "${kv%%=*}" "${kv#*=}"; done; }
 # pi_json FILE EXPR: a value from a JSON file (python3 expression over d)
 pi_json() { python3 -c 'import json,sys; d = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$1" "$2"; }
+# no test reaches the live desktop: the running Omarchy shell (and so any restart of it) is out of reach
+stub omarchy-shell 'exit 1'

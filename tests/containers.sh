@@ -10,20 +10,22 @@ ce=$(command -v podman || command -v docker) || { echo "needs podman or docker";
 [ $# -gt 0 ] || set -- docker.io/library/debian:13 docker.io/library/ubuntu:24.04 registry.fedoraproject.org/fedora:43 \
   docker.io/rockylinux/rockylinux:9 docker.io/library/archlinux:latest registry.opensuse.org/opensuse/tumbleweed docker.io/library/alpine:3.22
 
-# prep IMAGE: what a fresh image lacks to run the tests (the installer's own packages come from manifests/packages.tsv)
+# prep IMAGE: what a fresh image lacks to run the tests (the installer's own packages come from manifests/packages.tsv):
+# a C++ compiler for the lookup cache tests, and git for the test that reads pi-agent/AGENTS.md's history from the
+# mounted repo (owned by another user inside the container, hence safe.directory)
 prep() {
   case "${1##*/}" in
-    debian*|ubuntu*) echo "apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 procps curl ca-certificates xz-utils make >/dev/null" ;;
-    fedora*|rocky*) echo "dnf install -y -q python3 procps-ng util-linux tar xz findutils diffutils make gawk >/dev/null" ;;
-    arch*) echo "pacman -Sy --noconfirm --needed python procps-ng curl diffutils make >/dev/null" ;;
-    opensuse*|tumbleweed*|leap*) echo "zypper -n -q install python3 procps curl tar xz gzip util-linux findutils diffutils make gawk >/dev/null" ;;
-    alpine*) echo "apk add -q bash python3 procps util-linux curl tar xz findutils coreutils grep sed diffutils make" ;;
+    debian*|ubuntu*) echo "apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 procps curl ca-certificates xz-utils make g++ git >/dev/null" ;;
+    fedora*|rocky*) echo "dnf install -y -q python3 procps-ng util-linux tar xz findutils diffutils make gawk gcc-c++ git >/dev/null" ;;
+    arch*) echo "pacman -Sy --noconfirm --needed python procps-ng curl diffutils make gcc git >/dev/null" ;;
+    opensuse*|tumbleweed*|leap*) echo "zypper -n -q install python3 procps curl tar xz gzip util-linux findutils diffutils make gawk gcc-c++ git >/dev/null" ;;
+    alpine*) echo "apk add -q bash python3 procps util-linux curl tar xz findutils coreutils grep sed diffutils make g++ git" ;;
   esac
 }
 
 failed=0
 for img in "$@"; do
-  out=$("$ce" run --rm -e TERM=dumb -e DEBIAN_FRONTEND=noninteractive -v "$R:/repo:ro" "$img" sh -c "$(prep "$img") && cd /repo && bash tests/run.sh; t=\$?;
+  out=$("$ce" run --rm -e TERM=dumb -e DEBIAN_FRONTEND=noninteractive -v "$R:/repo:ro" "$img" sh -c "$(prep "$img") && git config --global --add safe.directory /repo && cd /repo && bash tests/run.sh; t=\$?;
     ./install.sh check && ENCY_CONFIG=/tmp/a.env ./install.sh --yes --dry-run >/tmp/i.log 2>&1; i=\$?
     grep -E '^== |^\[dry-run\] sudo|llama.cpp|ERROR' /tmp/i.log | sed 's/^/  /'; p=0
     if [ '${PACKAGES:-0}' = 1 ]; then ENCY_REPO=/repo bash -c '. lib/core.sh; . lib/sys.sh; . lib/steps.sh; f=\$(os_family)

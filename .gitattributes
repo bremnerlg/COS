@@ -1,0 +1,4 @@
+# Left out of release tarballs (git archive): CI configuration only. Tests and docs ship, since the docs
+# point users to tests/run.sh.
+.github export-ignore
+.gitattributes export-ignore

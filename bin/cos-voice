@@ -9,7 +9,8 @@
 #        cos-voice transcribe FILE.wav                 print the transcript of a recording
 #        cos-voice say [--preset NAME] [TEXT...]       speak TEXT (or stdin); one speaker at a time
 #        cos-voice stop                                stop speaking and cancel any recording
-#        cos-voice presets [--check]                   list voices: name<TAB>description (--check: render each)
+#        cos-voice presets [--check|--hear]            list voices: name<TAB>description (--check: render each;
+#                                                      --hear: render each and check the recognizer understands it)
 #        cos-voice beep start|stop|error               short earcon
 #        cos-voice log [N]                             the last N things said (default 20)
 #        cos-voice status | selftest
@@ -158,6 +159,9 @@ clean_transcript() {
 FULL_AUDIO_FRAMES=1500
 MIN_AUDIO_FRAMES=768
 WAV_BYTES_PER_SECOND=32000   # 16 kHz, 16-bit, mono
+ESPEAK_AMPLITUDE=60          # espeak-ng renders at 100 by default, where its Klatt voices clip (flat-topped word ends)
+PEAK_DB=-3                   # with sox, every sentence is brought to this peak after its effects: no clipping, even loudness
+HEAR_PERCENT=50              # presets --hear: words the recognizer must get back (stylised presets: the gist gets through)
 audio_ctx() {
   local frames
   [ "${VOICE_AUDIO_CTX:-auto}" = auto ] || { echo "$VOICE_AUDIO_CTX"; return 0; }
@@ -354,12 +358,12 @@ stop() {
 speak_to() {
   local out=$1 voice=$2 speed=$3 pitch=$4 fx=$5 text=$6 e
   [ "$fx" = - ] && fx=""
-  e=(espeak-ng -v "$voice" -s "$speed" -p "$pitch")
-  # shellcheck disable=SC2086  # fx is a list of sox effect words
+  e=(espeak-ng -v "$voice" -s "$speed" -p "$pitch" -a "$ESPEAK_AMPLITUDE")
+  # shellcheck disable=SC2086  # fx is a list of sox effect words; gain -n normalizes the finished sentence
   if ! have sox; then
     if [ "$out" = - ]; then "${e[@]}" -- "$text"; else "${e[@]}" -w "$out" -- "$text"; fi
-  elif [ "$out" = - ]; then "${e[@]}" --stdout -- "$text" | play -V1 -q -t wav - $fx
-  else "${e[@]}" --stdout -- "$text" | sox -V1 -q -t wav - "$out" $fx; fi
+  elif [ "$out" = - ]; then "${e[@]}" --stdout -- "$text" | play -V1 -q -t wav - $fx gain -n "$PEAK_DB"
+  else "${e[@]}" --stdout -- "$text" | sox -V1 -q -t wav - "$out" $fx gain -n "$PEAK_DB"; fi
 }
 
 say() {
@@ -392,9 +396,17 @@ say() {
 }
 
 presets() {
-  local check=${1:-} n v s p fx d out rc=0
+  local check=${1:-} n v s p fx d out rc=0 heard w hit total
   while IFS=$'\t' read -r n v s p fx d; do
-    if [ "$check" = --check ]; then
+    if [ "$check" = --hear ]; then             # rendered, then recognized: would a listener understand it?
+      out="$STATE/hear-$n.wav"; hit=0; total=0
+      speak_to "$out" "$v" "$s" "$p" "$fx" "$SELFTEST_TEXT" 2>/dev/null
+      heard=$(transcribe "$out" 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z' ' ')
+      for w in $SELFTEST_TEXT; do total=$((total + 1)); case " $heard " in *" $w "*) hit=$((hit + 1)) ;; esac; done
+      if [ $((hit * 100)) -ge $((total * HEAR_PERCENT)) ]; then printf 'ok    %-10s %s/%s words\n' "$n" "$hit" "$total"
+      else printf 'FAIL  %-10s %s/%s words: %s\n' "$n" "$hit" "$total" "$heard"; rc=1; fi
+      rm -f "$out"
+    elif [ "$check" = --check ]; then
       out="$STATE/check-$n.wav"
       if speak_to "$out" "$v" "$s" "$p" "$fx" "testing" 2>/dev/null && [ -s "$out" ]; then printf 'ok    %s\n' "$n"
       else printf 'FAIL  %s (%s %s)\n' "$n" "$v" "$fx"; rc=1; fi

@@ -160,7 +160,7 @@ t_install_pi_agent_keeps_user_settings_and_rules() { setup_cfg; local a="$HOME/.
   eq "$(sed -n '/<!-- cos:end -->/,$p' "$a/AGENTS.md" | grep -c 'Address the user as Sir')" 1
   eq "$(sed -n '/cos:begin/,/cos:end/p' "$a/AGENTS.md" | grep -c 'Sir')" 0
   # a second install keeps the user's text exactly, and this machine's library map
-  sed -i 's/^- lookup (checked answer.*/- lookup MAP OF THIS MACHINE/' "$a/AGENTS.md"; printf 'One more rule.\n' >>"$a/AGENTS.md"
+  sed -i 's/^- lookup sources:.*/- lookup MAP OF THIS MACHINE/' "$a/AGENTS.md"; printf 'One more rule.\n' >>"$a/AGENTS.md"
   install_pi_agent 2>/dev/null
   has "$(cat "$a/AGENTS.md")" "MAP OF THIS MACHINE"; eq "$(tail -1 "$a/AGENTS.md")" "One more rule."
   eq "$(grep -c 'Address the user as Sir' "$a/AGENTS.md")" 1; eq "$(ls "$a"/AGENTS.md.bak-* | wc -l)" 1
@@ -176,7 +176,7 @@ PY
   install_pi_agent 2>/dev/null
   has "$(cat "$a/AGENTS.md")" "You are AM. Address me as Sir."
   eq "$(grep -c 'You are an assistant in COS (Central Operating System)' "$a/AGENTS.md")" 0; eq "$(grep -c '<!-- persona:' "$a/AGENTS.md")" 1
-  has "$(cat "$a/AGENTS.md")" "Wikipedia first"; }
+  has "$(cat "$a/AGENTS.md")" "Build and calculate with tools"; }
 t_install_pi_agent_ignores_lines_of_older_repo_versions() { setup_cfg; local a="$HOME/.local/share/cos/agent" first; mkdir -p "$a"
   first=$(git -C "$ENCY_REPO" log --reverse --format=%H -- pi-agent/AGENTS.md); first=${first%%$'\n'*}   # no pipe: head would SIGPIPE git
   { git -C "$ENCY_REPO" show "$first:pi-agent/AGENTS.md"; printf '\nMy own rule.\n'; } >"$a/AGENTS.md"
@@ -216,3 +216,74 @@ t_path_setup_puts_local_bin_on_the_path_once() { setup_cfg; local out
   # unattended (--config, no terminal) or a dry run: only how to do it, no file is changed
   ENCY_YES=0; out=$(PATH=/usr/bin:/bin SHELL=/bin/sh path_setup 2>&1 </dev/null); has "$out" "~/.local/bin/cos"; [ ! -e "$HOME/.profile" ]
   ENCY_YES=1 ENCY_DRY_RUN=1; out=$(PATH=/usr/bin:/bin SHELL=/bin/sh path_setup 2>&1); [ ! -e "$HOME/.profile" ]; ENCY_YES=0 ENCY_DRY_RUN=0; }
+t_desktop_wanted_on_omarchy_and_remove_desktop_files() { setup_cfg
+  local ext="$HOME/.local/share/cos/agent/extensions/desktop" cart="$HOME/.local/share/cartridges/desktop" bin="$HOME/.local/bin/cos-desktop"
+  stub omarchy 'exit 0'; stub hyprctl 'exit 0'
+  on_omarchy; eq "$(desktop_wanted)" yes                                   # no answer: on an Omarchy desktop
+  step_files 2>/dev/null; [ -f "$ext/index.ts" ]; [ -d "$cart" ]; [ -x "$bin" ]
+  kv_set "$ENCY_CONFIG" DESKTOP no; eq "$(desktop_wanted)" no
+  step_files 2>/dev/null; [ ! -e "$ext" ]; [ ! -e "$cart" ]; [ ! -e "$bin" ]; [ -x "$HOME/.local/bin/qwen-server" ]
+  kv_set "$ENCY_CONFIG" DESKTOP auto; hide omarchy; fails on_omarchy; eq "$(desktop_wanted)" no   # elsewhere: off
+  kv_set "$ENCY_CONFIG" DESKTOP yes; eq "$(desktop_wanted)" yes
+  mkdir -p "$ext"; ENCY_DRY_RUN=1; has "$(remove_desktop_files 2>&1)" "rm -rf"; [ -d "$ext" ]; }
+t_desktop_panel_install_key_and_removal() { setup_cfg
+  local dir b; dir=$(panel_dir); b=$(hypr_bindings)
+  eq "$dir" "$HOME/.config/omarchy/plugins/cos.assistant"; eq "$b" "$HOME/.config/hypr/bindings.lua"
+  mkdir -p "$(dirname "$b")"; printf -- '-- my own bindings\no.bind("SUPER + X", "Mine", "true")\n' >"$b"
+  stub omarchy 'echo "omarchy $*" >>"$TMP/omarchy.log"'; stub hyprctl 'echo "hyprctl $*" >>"$TMP/hyprctl.log"'
+  has "$(install_desktop_panel 2>&1)" "omarchy plugin enable cos.assistant"   # no live shell: says how to enable it
+  [ -f "$dir/manifest.json" ]; [ -f "$dir/Panel.qml" ]; has "$(cat "$dir/manifest.json")" '"id": "cos.assistant"'
+  eq "$(grep -c 'SUPER + ALT + A' "$b")" 1; has "$(cat "$b")" 'o.bind("SUPER + X", "Mine", "true")'
+  has "$(cat "$TMP/hyprctl.log")" "hyprctl reload"; rm "$TMP/hyprctl.log"; reload_hypr; eq "$(cat "$TMP/hyprctl.log")" "hyprctl reload"
+  [ ! -e "$TMP/omarchy.log" ]                                  # no live shell (stubbed): nothing enabled or restarted
+  install_desktop_panel 2>/dev/null; bind_panel_key; eq "$(grep -c 'SUPER + ALT + A' "$b")" 1   # the key is added once
+  unbind_panel_key; eq "$(grep -c 'SUPER + ALT + A' "$b")" 0; bind_panel_key; eq "$(grep -c 'SUPER + ALT + A' "$b")" 1
+  stub omarchy-shell 'exit 0'
+  rm -f "$TMP/omarchy.log"; echo "// edit" >>"$dir/Panel.qml"; install_desktop_panel 2>/dev/null   # changed: restart
+  has "$(cat "$TMP/omarchy.log")" "omarchy plugin enable cos.assistant"; has "$(cat "$TMP/omarchy.log")" "omarchy restart shell"
+  rm -f "$TMP/omarchy.log"; install_desktop_panel 2>/dev/null; fails grep -q "restart shell" "$TMP/omarchy.log"   # unchanged
+  remove_desktop_files 2>/dev/null; [ ! -e "$dir" ]; eq "$(grep -c 'cos:' "$b")" 0; has "$(cat "$b")" 'o.bind("SUPER + X", "Mine", "true")'
+  hide omarchy; rm -rf "$dir"; install_desktop_panel 2>/dev/null; [ ! -e "$dir" ]; }              # not Omarchy: no panel
+t_books_step_reruns_when_the_library_map_changes() { setup_cfg; local real=$ENCY_REPO
+  mkdir -p "$TMP/repo/cartridges/bin"; cp "$real/cartridges/bin/library-map" "$TMP/repo/cartridges/bin/"; ENCY_REPO="$TMP/repo"
+  mark_done books; step_done books; echo "# changed" >>"$ENCY_REPO/cartridges/bin/library-map"; fails step_done books; ENCY_REPO=$real; }
+t_unbind_panel_key_keeps_a_linked_file_and_lines_after_a_broken_block() { setup_cfg
+  local b real="$HOME/dotfiles/bindings.lua"; b=$(hypr_bindings)
+  stub hyprctl 'exit 0'; mkdir -p "$(dirname "$b")" "$(dirname "$real")"
+  printf -- '-- mine\n' >"$real"; ln -s "$real" "$b"
+  bind_panel_key; unbind_panel_key; [ -L "$b" ]; eq "$(grep -c 'SUPER + ALT + A' "$real")" 0   # a link stays a link
+  printf -- '%s\no.bind("SUPER + ALT + A", "COS assistant", "x")\no.bind("SUPER + Y", "Later", "true")\n' "$PANEL_BEGIN" >>"$real"
+  unbind_panel_key 2>/dev/null; has "$(cat "$real")" 'o.bind("SUPER + Y", "Later", "true")'     # no end line: kept
+  printf -- '%s  \n' "$PANEL_END" >>"$real"; unbind_panel_key                                   # trailing blanks: still the end
+  eq "$(grep -c 'cos:' "$real")" 0; fails grep -q 'SUPER + Y' "$real"; has "$(cat "$real")" "-- mine"; }
+t_retire_old_cartridges_keeps_casebooks() { setup_cfg; local c="$HOME/.local/share/cartridges"
+  mkdir -p "$c/c99/casebook" "$c/c99/cards" "$c/asm-x86" "$c/lookup" "$c/packs/c99"; echo '{}' >"$c/c99/cartridge.json"; echo '{}' >"$c/asm-x86/cartridge.json"
+  echo solved >"$c/c99/casebook/one.md"; echo '{}' >"$c/lookup/cartridge.json"; echo keep >"$c/lookup/sources.tsv"
+  retire_old_cartridges
+  [ ! -e "$c/c99" ]; [ ! -e "$c/asm-x86" ]; eq "$(cat "$c/packs/c99/casebook/one.md")" solved
+  [ ! -e "$c/lookup/cartridge.json" ]; [ -f "$c/lookup/sources.tsv" ]; }
+t_step_files_installs_the_short_system_prompt() { setup_cfg; local a="$HOME/.local/share/cos/agent"
+  step_files 2>/dev/null; cmp -s "$ENCY_REPO/pi-agent/SYSTEM.md" "$a/SYSTEM.md"
+  [ "$(wc -c <"$a/SYSTEM.md")" -le 1500 ]; }   # it replaces Pi's preamble, tool list, rules and docs (~5.2K chars)
+t_cos_tier_from_the_chosen_device() { setup_cfg
+  kv_set "$ENCY_CONFIG" BACKEND cpu; kv_set "$ENCY_CONFIG" GPU_KIND nvidia; eq "$(cos_tier)" cpu
+  kv_set "$ENCY_CONFIG" BACKEND vulkan; kv_set "$ENCY_CONFIG" GPU_KIND igpu; eq "$(cos_tier)" igpu
+  kv_set "$ENCY_CONFIG" BACKEND cuda13; kv_set "$ENCY_CONFIG" GPU_KIND nvidia; eq "$(cos_tier)" gpu
+  write_env; has "$(cat "$ENCY_ENV")" 'COS_TIER="gpu"'; }
+t_models_step_reruns_when_a_profile_template_changes() { local r="$TMP/repo"
+  mkdir -p "$r/templates/chat" "$r/manifests"; cp "$ENCY_REPO/manifests/models.tsv" "$r/manifests/"; echo one >"$r/templates/chat/qwen3.5.jinja"
+  setup_cfg; ENCY_REPO="$r" mark_done models; ENCY_REPO="$r" step_done models
+  echo two >"$r/templates/chat/qwen3.5.jinja"; ENCY_REPO="$r" fails step_done models; }
+t_zim_dir_and_index_dir_default_to_the_data_folder() { setup_cfg
+  eq "$(zim_dir)" "$TMP/data/kiwix"; eq "$(index_dir)" "$TMP/data/index"
+  kv_set "$ENCY_CONFIG" ZIM_DIR "$TMP/zims"; kv_set "$ENCY_CONFIG" INDEX_DIR "$TMP/idx"
+  eq "$(zim_dir)" "$TMP/zims"; eq "$(index_dir)" "$TMP/idx"
+  # write_env passes both to the lookup, and the files step (which writes the env file) reruns when they change
+  write_env; . "$ENCY_ENV"; eq "$LOOKUP_ZIMS" "$TMP/zims"; eq "$LOOKUP_INDEX" "$TMP/idx"; eq "$LOOKUP_BOOKS" "$TMP/data"
+  has "$(step_stamp files)" ":$TMP/zims:$TMP/idx:"; }
+t_kiwix_downloads_go_to_zim_dir_and_old_stamps_stay_valid() { setup_cfg; ENCY_DRY_RUN=1
+  kiwix_latest() { echo "${2}_2026-10.zim"; }; kiwix_sha() { echo sha; }; fetch() { echo "fetch $2"; }
+  eq "$(step_stamp kiwix)" "done:$TMP/data:ee"                  # unset ZIM_DIR leaves the stamp as it was
+  kv_set "$ENCY_CONFIG" ZIM_DIR "$TMP/zims"
+  has "$(step_kiwix 2>&1)" "fetch $TMP/zims/electronics.stackexchange.com_en_all_2026-10.zim"
+  eq "$(step_stamp kiwix)" "done:$TMP/data:ee:$TMP/zims"; }

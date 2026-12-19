@@ -1,0 +1,12 @@
+{"id": "volume-set", "do": "set the volume to 20 percent", "restore": "volume"}
+{"id": "volume-up", "do": "louder", "restore": "volume"}
+{"id": "mute", "do": "mute the sound", "restore": "volume"}
+{"id": "brightness-set", "do": "set the brightness to 60", "restore": "brightness"}
+{"id": "brightness-down", "do": "dim the screen", "restore": "brightness"}
+{"id": "open-app", "do": "open files", "close_new_windows": true}
+{"id": "focus-app", "do": "switch to files", "needs_window_of": "files"}
+{"id": "youtube-search", "do": "look up Majora's Mask videos on YouTube", "browser": true}
+{"id": "web-search", "do": "search the web for esp32 deep sleep current", "browser": true}
+{"id": "media-no-player", "do": "pause", "when": "no_player", "expect_error": "no media player"}
+{"id": "reminder", "do": "remind me in 30 minutes to cos-desktop eval check", "when": "no_reminders", "restore": "reminders"}
+{"id": "not-a-command", "do": "what is the volume of a sphere", "expect_route": false}

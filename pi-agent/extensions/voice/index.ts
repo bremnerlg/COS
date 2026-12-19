@@ -66,6 +66,7 @@ type Settings = { speak: boolean; preset: string; speed?: number; brief: boolean
 type Out = { code: number; out: string; err: string };
 
 // spoken replies and the wake word start on; /voice off and /voice wake turn them off, and that choice is saved
+export const SAY_EVENT = "cos:say";                 // pi.events: text other extensions want spoken
 export const DEFAULTS: Settings = { speak: true, preset: "robot", brief: false, autosend: false, stop: "pause", wake: true };
 
 function loadSettings(): Settings {
@@ -130,7 +131,9 @@ export default function (pi: ExtensionAPI) {
   // Stopping the voice does not stop the model: hush what is still streaming in.
   let hushRun = false;               // an interrupt (alt+s, a new prompt, starting to dictate): the rest of this
                                      // run stays silent; agent_start of the next run speaks again
-  const speakOn = () => settings.speak || sessionSpeak;
+  // spoken replies need someone at the screen: a print or json run (cos -p, the COS panel) ends when the reply does and
+  // would cut its own voice off mid-sentence, so it speaks only when started with --voice (the panel speaks itself)
+  const speakOn = () => (settings.speak && hasUI) || sessionSpeak;
   const voiceActive = () => (speakOn() || converse) && !hushRun;
   const sayEnv = (): Record<string, string> => (settings.speed ? { VOICE_SPEED: String(settings.speed) } : {});
 
@@ -502,6 +505,15 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("agent_start", async () => { hushRun = false; cancelWake(); });
+  // another extension's short spoken line (the desktop extension after an instant command): spoken like a reply, and
+  // the microphone listens again afterwards; with replies silent, only the listening resumes. No model turn ends here,
+  // so agent_settled never comes: conversation mode listens for the next turn from here (once the line is spoken).
+  pi.events?.on(SAY_EVENT, (text: unknown) => {
+    const speak = typeof text === "string" && text.trim() && voiceActive();
+    if (speak) enqueue([text.trim()]);
+    if (converse) { if (!rec && !transcribing) void converseListen(); }
+    else if (!speak) resumeWake();
+  });
   pi.on("session_compact", async () => { resumeWake(); });         // Pi is not idle while it compacts: listen again after   // the microphone rests while the model works
 
   pi.on("message_start", async (event) => {
@@ -531,7 +543,7 @@ export default function (pi: ExtensionAPI) {
   const spokenRules = (brief: boolean) =>
     `# Spoken replies
 The user hears this reply read aloud and cannot skim it.
-- Answer the question itself in the first paragraph, directly, with at least one concrete example. Sources and
+- Answer the question itself in the first paragraph, directly, with a concrete example when one helps. Sources and
   references come after the answer, never instead of it: "see the following references" alone is not an answer.
 - If the question needs a lookup or a search, say in one short sentence that you are looking it up before you
   call the tool, so the user knows a wait is coming.${brief ? "\n- Only the first paragraph is spoken in full: it must stand alone as the answer." : ""}`;

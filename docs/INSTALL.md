@@ -44,8 +44,9 @@ install it (`whiptail`, `newt` or `libnewt`); answer no to get plain questions i
 3. **Library:**
    1. **Existing Kiwix folder (optional):** a folder that already has ZIM archives (searched two levels deep). Any
       Wikipedia or Stack Exchange archive found there is reused instead of downloaded, and later downloads go into
-      the same folder: `DATA_DIR/kiwix` becomes a symlink to it. If the archives sit in subfolders, they are linked
-      individually into `DATA_DIR/kiwix` instead, because the lookup index only reads the top level.
+      the same folder: the archive folder (`DATA_DIR/kiwix`, or `ZIM_DIR`) becomes a symlink to it. If the archives
+      sit in subfolders, they are linked individually into the archive folder instead, because the lookup index only
+      reads the top level.
    2. **Books (optional):** a folder of PDF, EPUB and Markdown files, then a checklist of the ones to add to the
       `bk` lookup source. The choice is saved next to the answers file as `answers.env.books`, and the files are
       symlinked into `DATA_DIR/{Pdfs,Epubs}` (Markdown at the top level), so the originals stay where they are.
@@ -63,7 +64,11 @@ install it (`whiptail`, `newt` or `libnewt`); answer no to get plain questions i
 4. **Voice:** on or off (off by default; on gives dictation, spoken replies and the wake word, all on from the start),
    then the default voice.
    Superwhisper is offered for dictation when it is installed. See [VOICE.md](VOICE.md).
-5. **Options:** build the search indexes now (Wikipedia takes hours, so this is off by default).
+5. **Options:** build the search indexes now (Wikipedia takes hours, so this is off by default), and desktop control
+   on Omarchy (opening apps, media, volume, brightness, reminders, video and web searches; see
+   [DESKTOP.md](DESKTOP.md)). Desktop control is ticked on an Omarchy desktop and off elsewhere; `DESKTOP=yes|no` in
+   the answers file sets it, and an answers file without it gets the default for the machine. Turning it off removes
+   the desktop extension, cartridge and `cos-desktop`.
 
 The last screen sums up the answers, lists the system packages that are missing, and asks whether to install.
 
@@ -224,9 +229,21 @@ folder are left alone. `lookup-build all` treats an existing `bk` index as curre
 refresh it explicitly:
 
 ```bash
-LOOKUP_BOOKS=~/cos-data ~/.local/share/cartridges/lookup/bin/lookup-build pass bk
+~/.local/share/cartridges/lookup/bin/lookup-build pass bk     # folders from ~/.config/cos/env
 # then, as printed at the end of the install: publish bk, embed bk, publish bk
 ```
+
+### Archives and indexes outside the data folder
+By default the Kiwix archives are in `DATA_DIR/kiwix` and the lookup's indexes in `DATA_DIR/index`. To keep them
+elsewhere, for example out of a synced data folder, move the folders and set absolute paths in the answers file:
+```bash
+ZIM_DIR=/home/me/kiwix
+INDEX_DIR=/home/me/index
+```
+then run `./install.sh --config FILE`. The installer writes them to `~/.config/cos/env` as `LOOKUP_ZIMS` and
+`LOOKUP_INDEX`, which the lookup, `lookup-build`, `cos-index` and the library map read; Kiwix downloads go to
+`ZIM_DIR`. Setting `LOOKUP_BOOKS` alone in a shell (`LOOKUP_BOOKS=DIR lookup-build ...`) means that folder's own
+`kiwix/` and `index/`.
 
 ## Profiles
 - When there is enough memory for them, the four original models get the original hand-tuned 4 GB profiles
@@ -299,8 +316,32 @@ Pi's own limit subtracts an estimate of the prompt that runs high, while llama-s
   are faked: PATH stubs stand in for commands such as `nvidia-smi`, `lspci` and `llama-server`, and a fake sysfs
   holds the graphics devices.
   - It also runs the coverage gate: every function in `lib/` and `install.sh` must be named in a test.
-  - With node installed, it also runs the voice TypeScript tests (`tests/*.test.ts`).
+  - With node installed, it also runs the extensions' TypeScript tests (`tests/*.test.ts`).
 - `tests/containers.sh` runs the suite, `install.sh check` and `install.sh --yes --dry-run` in a fresh container
   for each distro family: Debian, Ubuntu, Fedora, Rocky, Arch, openSUSE and Alpine. It needs podman or docker.
 - `tests/voice_models_live.sh` needs the installed setup and the GPU. It asks every picker model for one sentence and
   checks that exactly that sentence would be spoken.
+
+## CI and releases
+`.github/workflows/ci.yml` runs on GitHub Actions.
+- **Every push to main and every pull request:**
+  - `tests/containers.sh`, one job per distro image (the list in the workflow matches the script's default list);
+  - the extension tests (`tests/*.test.ts`) with the Node version pinned in `manifests/versions.env` and COS's Pi
+    installed from `manifests/pi/package-lock.json`, so the tests that load Pi's packages run;
+  - the lookup and desktop Python unit tests.
+- **A pushed tag `v<version>`** runs the same tests, then builds the release:
+  - `cos-<version>.tar.gz` is `git archive` of the tagged commit under a `cos-<version>/` folder. It holds only
+    tracked files, without the paths marked `export-ignore` in `.gitattributes` (the CI configuration). Every file
+    carries the commit's time and gzip stores no name or time, so the same tag always gives the same bytes.
+  - `SHA256SUMS` holds the tarball's sha256.
+  - The tarball is unpacked and must pass `install.sh check` and `install.sh --yes --dry-run` without git.
+  - Both files are published on a GitHub Release with GitHub's generated notes: the pull requests merged since the
+    previous tag and a link comparing the two tags. A tag with a `-` (`v1.2.0-rc1`) makes a pre-release.
+
+To release, tag a commit on main that passed CI and push the tag:
+```bash
+git tag -a v1.2.0 -m "COS 1.2.0"
+git push origin v1.2.0
+```
+The tarball does not contain models, llama.cpp, Node, Pi or archives: `install.sh` downloads them and checks each
+against the sha256 pinned in `manifests/`, exactly as from a clone.

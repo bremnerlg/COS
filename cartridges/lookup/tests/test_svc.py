@@ -52,6 +52,13 @@ class ConversationParked(unittest.TestCase):
         self.addCleanup(lambda: __import__("shutil").rmtree(d))
         return mock.patch.object(conf, "PARK_LOCK", os.path.join(d, "park.lock"))
 
+    def test_lookup_prompts_are_cached_only_while_the_conversation_is_saved(self):
+        seen = []
+        self.run_parked(1200, lambda: seen.append(svc.PARKED["now"]))
+        self.run_parked(0, lambda: seen.append(svc.PARKED["now"]))
+        self.assertEqual(seen, [True, False])
+        self.assertFalse(svc.PARKED["now"])
+
     def test_lookups_running_together_take_turns(self):
         import threading, time
         calls = []

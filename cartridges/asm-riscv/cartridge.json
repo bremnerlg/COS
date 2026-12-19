@@ -1,6 +1,0 @@
-{"id": "asm-riscv", "title": "RISC-V assembly (RV32 ESP32-C3, RV64)", "kbModule": "asm-riscv",
- "triggers": ["risc-?v", "\\brv32", "\\brv64", "esp32-?c3", "esp32-?c6", "\\b(a[0-7]|t[0-6]|s1[01]|s[0-9]|zero|ra)\\b.*\\b(addi|lw|sw|jal|beq|bne)\\b", "\\b(addi|lui|auipc|jalr|ecall|mulhsu|lw|sw|ld|sd)\\b"],
- "sampling": {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "presence_penalty": 0},
- "thinkingBudget": 3072,
- "tools": ["isa", "asm_explain", "verify", "kb_search", "kb_page"],
- "vote": {"auto": false}}

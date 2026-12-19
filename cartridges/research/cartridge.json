@@ -1,0 +1,32 @@
+{
+  "id": "research",
+  "kind": "mode",
+  "title": "Research: slow, careful, thorough and cited",
+  "sticky": true,
+  "triggers": [
+    "\\bresearch\\b",
+    "\\binvestigat",
+    "\\bin[- ]depth\\b|\\bthorough(ly)?\\b|\\bdetailed\\b|\\bcomprehensive\\b",
+    "\\bcompar(e|ing|ison)\\b|\\bversus\\b|\\bvs\\.?\\s",
+    "\\breport (on|about)\\b|\\bwrite (a|an) (report|summary|overview|review)\\b",
+    "\\b(sources|citations|literature|evidence|studies)\\b",
+    "\\bpros and cons\\b|\\btrade-?offs between\\b",
+    "\\bstate of the art\\b|\\blatest (research|developments)\\b"
+  ],
+  "sampling": {
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20,
+    "presence_penalty": 0
+  },
+  "thinking": {
+    "first": 4096,
+    "afterTool": 1024,
+    "afterError": 1024
+  },
+  "searchCap": 30,
+  "searchOrder": [
+    "local",
+    "web"
+  ]
+}
