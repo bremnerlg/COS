@@ -30,5 +30,6 @@ the GPIO_ENABLE bit, and IO_MUX MCU_SEL (bits 14:12) = 2:
 In real projects prefer gpio_config()/gpio_set_level() or PIN_FUNC_SELECT(PERIPHS_IO_MUX_GPIO5_U, PIN_FUNC_GPIO).
 Electronics around the chip: ESP32 GPIOs are 3.3 V and not 5 V tolerant; check pin current limits in the
 datasheet (kb_search); calculations with ecalc.
-Whole ESP-IDF projects: `. ~/.espressif/tools/activate_idf_v6.1.sh >/dev/null 2>&1 && idf.py build 2>&1 | grep -E 'error|warning' | head -40`
+Whole ESP-IDF projects on a board (esp_board, when listed): esp_board build, fix the first error, esp_board flash
+(the user confirms), esp_board monitor with elf = build/<project>.elf, then fix from the decoded backtrace.
 Answer: short explanation, the code, sources (title, PDF p.N or file:line); end with "ANSWER: ..." when asked.
