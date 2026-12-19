@@ -11,7 +11,7 @@ job_setup() {
   printf 'LOOKUP_BOOKS="%s"\n' "$TMP/books" >"$HOME/.config/cos/env"
   cat >"$TMP/fakecos" <<'SH'
 #!/usr/bin/env bash
-echo "cos $*" >>"$JOB_LOG"
+echo "cos $* (notebook off: ${COS_NO_NOTEBOOK:-no})" >>"$JOB_LOG"
 case "$*" in *fail*) exit 3 ;; esac
 echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Searching first."}]}}'
 echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"BME280 measures temperature, humidity and pressure [1].\n\n[1] Bosch - https://example.org/bme280"}]}}'
@@ -36,8 +36,8 @@ t_cos_job_saves_the_answer_in_the_notebook() {
   job_setup
   id=$(python3 "$CJ" add "What does a BME280 measure?")
   eq "$(job_wait "$id")" done
-  has "$(cat "$JOB_LOG")" "cos --mode json /research What does a BME280 measure?"
-  note=$(ls "$TMP/books/COS notebook/"*/*-what-does-a-bme280-measure.md)
+  has "$(cat "$JOB_LOG")" "cos --mode json /research What does a BME280 measure? (notebook off: 1)"   # one note, not two
+  note=$(ls "$TMP/books/COS notebook/"*/"Notebook "*" what-does-a-bme280-measure.md")
   has "$(cat "$note")" "# What does a BME280 measure?"
   has "$(cat "$note")" "BME280 measures temperature, humidity and pressure [1]."
   case "$(cat "$note")" in *"Searching first."*) echo "an intermediate message was saved"; return 1 ;; esac
@@ -62,5 +62,5 @@ t_cos_job_runs_jobs_one_at_a_time_in_order() {
   job_setup
   a=$(python3 "$CJ" add "first question"); b=$(python3 "$CJ" add "second question")
   eq "$(job_wait "$a")" done; eq "$(job_wait "$b")" done
-  eq "$(grep '^cos ' "$JOB_LOG" | tr '\n' '|')" "cos --mode json /research first question|cos --mode json /research second question|"
+  eq "$(grep '^cos ' "$JOB_LOG" | sed 's/ (notebook off: 1)//' | tr '\n' '|')" "cos --mode json /research first question|cos --mode json /research second question|"
 }

@@ -39,4 +39,9 @@ t_library_map_names_esp_idf_only_when_its_docs_are_indexed() {
   has "$out" "- kb_search: 1 books, reference cards. Exact values: isa (instructions)."
   out=$(KB_IDF=373 python3 "$ENCY_REPO/cartridges/bin/library-map" --print)
   has "$out" "- kb_search: 1 books, the ESP-IDF v6.1 docs (373), reference cards. Exact values: esp_reg (registers), isa (instructions)."
+  printf '#!/usr/bin/env bash\necho "book [c99] The C Programming Language"\necho "book [] Notebook 2026-12-19 what-does-a-bme280-measure"\n' \
+    >"$HOME/.local/share/cartridges/bin/kb"
+  out=$(python3 "$ENCY_REPO/cartridges/bin/library-map" --print)
+  has "$out" "- kb_search: 1 books, reference cards, your notebook (findings from past searches, titled Notebook DATE; check their sources)."
+  case "$out" in *bme280*) echo "a note was listed as a book"; return 1 ;; esac
 }

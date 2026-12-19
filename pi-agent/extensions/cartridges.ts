@@ -18,6 +18,9 @@
  *    of the prompt that runs high and cut replies to a few tokens near a full window; llama-server stops at its
  *    real context size instead, and Pi's length recovery handles a window that is really full.
  *  - Saves verified solutions to the pack's (or mode's) casebook indexed by kb (off when CART_NO_CASEBOOK=1).
+ *  - Keeps findings: an answer that cites a link after a lookup or a web search becomes a note in the books folder's
+ *    "COS notebook" (notebookNote), indexed by books-index, so a later question finds it in kb without searching
+ *    again (off when CART_NO_CASEBOOK=1 or COS_NO_NOTEBOOK=1).
  *  - Logs one line per model request to ~/.local/state/cos/requests.jsonl (mode, purpose, a hash of the tools and
  *    system message) for cartridges/bench/cache_report.py; COS_REQUEST_LOG=0 turns it off.
  */
@@ -78,14 +81,41 @@ export type Pack = { id: string; triggers: RegExp[]; mode?: string; strict: bool
 export type Route = { mode: string; packs: string[] };
 type Run = {
   prompt: string; written: Set<string>; lastWrite: Map<string, number>; verifiedOk: Map<string, number>;
-  seq: number; verifyPassed: boolean; strongVote: boolean; toolText: string; finalText: string;
+  seq: number; verifyPassed: boolean; strongVote: boolean; searched: boolean; toolText: string; finalText: string;
   gates: number;
 };
 
 const freshRun = (prompt = ""): Run => ({
   prompt, written: new Set(), lastWrite: new Map(), verifiedOk: new Map(), seq: 0,
-  verifyPassed: false, strongVote: false, toolText: "", finalText: "", gates: 0,
+  verifyPassed: false, strongVote: false, searched: false, toolText: "", finalText: "", gates: 0,
 });
+
+export const NOTEBOOK = "COS notebook";                              // the notebook's folder in the books folder
+const OUTSIDE_SEARCH = new Set(["lookup", "lookup_open", "web_search", "web_fetch"]);   // kb is already searchable
+
+/** A notebook note for an answer found by searching: { folder: "YYYY-MM", file, body }, or null when the answer cites
+ *  no link (nothing to check it against later). The file name starts "Notebook DATE", which is the title kb shows. */
+export function notebookNote(question: string, answer: string, mode: string, day: string): { folder: string; file: string; body: string } | null {
+  // an attachment from the panel (selected text, text read off the screen) is not part of the question
+  const q = question.replace(/<(\w+) note="data the user selected[^"]*">[\s\S]*?<\/\1>/g, "").trim().replace(/\s+/g, " ");
+  if (!q || /^explain this\.?$/i.test(q) || !/https?:\/\/\S+/.test(answer)) return null;
+  const slug = q.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "question";
+  return {
+    folder: day.slice(0, 7),
+    file: `Notebook ${day} ${slug}.md`,
+    body: `# ${q.slice(0, 300)}\n\n_Found by COS on ${day} (${mode} mode). Check the sources before relying on it._\n\n${answer.trim().slice(0, 6000)}\n`,
+  };
+}
+
+/** The books folder (LOOKUP_BOOKS in COS's env file), or "" when none is set. */
+export function booksFolder(envFile = join(homedir(), ".config/cos/env")): string {
+  try {
+    const m = readFileSync(envFile, "utf8").match(/^\s*(?:export\s+)?LOOKUP_BOOKS=["']?([^"'\n]*)/m);
+    return m ? m[1].replace(/^~(?=\/)/, homedir()).replace(/^\$HOME(?=\/)/, homedir()) : "";
+  } catch {
+    return "";
+  }
+}
 
 const regexes = (list: unknown) => (Array.isArray(list) ? list : []).map((t: string) => new RegExp(t, "i"));
 
@@ -386,6 +416,7 @@ export default function (pi: ExtensionAPI) {
       else run.verifiedOk.delete(p);
     }
     if (name === "vote" && !event.isError && /\(STRONG\)/.test(out)) run.strongVote = true;
+    if (OUTSIDE_SEARCH.has(name) && !event.isError) run.searched = true;
     return undefined;
   });
 
@@ -429,6 +460,21 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_settled", async (event) => {
     const r = run;
     if ((event as { aborted?: boolean }).aborted || process.env.CART_NO_CASEBOOK === "1") return;
+    if (current && r.finalText && r.searched && process.env.COS_NO_NOTEBOOK !== "1") {
+      const books = booksFolder();
+      const note = books && existsSync(books) ? notebookNote(r.prompt, r.finalText, current.mode, new Date().toLocaleDateString("en-CA")) : null;
+      if (note) {
+        try {
+          const dir = join(books, NOTEBOOK, note.folder);
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(join(dir, note.file), note.body);
+          // indexed at once (an unchanged library takes well under a second), without holding up the next prompt
+          pi.exec(join(homedir(), ".local/bin/books-index"), [], { timeout: 120_000 }).catch(() => undefined);
+        } catch {
+          // the notebook is best-effort
+        }
+      }
+    }
     if (!current || !r.finalText || !(r.verifyPassed || r.strongVote)) return;
     try {
       // the first pack's casebook (data stays under DATA even when definitions come from a snapshot), else the mode's

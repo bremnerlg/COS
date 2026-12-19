@@ -7,8 +7,8 @@
   cos-job run            work through the queue (cos-job add starts this when it is not running)
 
 Jobs run one at a time, each for at most 30 minutes. A finished answer is saved as a note in the "COS notebook"
-folder of the books folder (LOOKUP_BOOKS in ~/.config/cos/env), under YYYY-MM/, and books-index adds it to kb, so
-later questions find it. A desktop notification says when each job ends; its "Open note" action opens the note.
+folder of the books folder (LOOKUP_BOOKS in ~/.config/cos/env), as YYYY-MM/Notebook DATE QUESTION.md, and
+books-index adds it to kb, so later questions find it. A desktop notification says when each job ends; its "Open note" action opens the note.
 The model server answers one request at a time, so questions asked in COS while a job runs wait for the job's
 current step. Job files are kept in ~/.local/state/cos/jobs/.
 """
@@ -86,7 +86,7 @@ def save_note(jid, question, answer):
     day = time.strftime("%Y-%m-%d")
     folder = os.path.join(books, NOTEBOOK, day[:7])
     os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, f"{day}-{slug(question)}.md")
+    path = os.path.join(folder, f"Notebook {day} {slug(question)}.md")      # the title kb shows
     write(path, f"# {question}\n\n_Researched by COS on {day} (background job {jid})._\n\n{answer}\n")
     return path
 
@@ -110,8 +110,10 @@ def run_one(jid):
     events = os.path.join(d, "events.jsonl")
     try:
         with open(events, "w") as out:
+            # COS_NO_NOTEBOOK: the answer is saved here, so COS does not save its own note of it
             code = subprocess.run([COS, "--mode", "json", f"/research {question}"], cwd=HOME, stdin=subprocess.DEVNULL,
-                                  stdout=out, stderr=subprocess.DEVNULL, timeout=JOB_TIMEOUT).returncode
+                                  stdout=out, stderr=subprocess.DEVNULL, timeout=JOB_TIMEOUT,
+                                  env={**os.environ, "COS_NO_NOTEBOOK": "1"}).returncode
     except subprocess.TimeoutExpired:
         code = "timeout"
     except OSError as e:

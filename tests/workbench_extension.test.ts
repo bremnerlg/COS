@@ -3,9 +3,11 @@
 // Run: node --test tests/workbench_extension.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const { CART_BIN, LOCAL_BIN, MAX_OUT, background, doctor, espBoard } = await import("../pi-agent/extensions/workbench/logic.ts");
+const { CART_BIN, LOCAL_BIN, MAX_OUT, NOTES_SHOWN, background, doctor, espBoard, notebook } = await import("../pi-agent/extensions/workbench/logic.ts");
 const BOARD = join(CART_BIN, "esp-board");
 const DESCRIBED = "flash hello.bin (1234 bytes, built for esp32c3) from /p to ESP32-C3 (MAC aa:bb:cc:dd:ee:ff) on /dev/ttyUSB0";
 
@@ -83,4 +85,31 @@ test("/bg queues the question with cos-job and needs a question", async () => {
     "Queued as 20261218-230000-what-is-i2c. A notification comes when the answer is saved; cos-job list shows the queue.");
   assert.deepEqual(calls[0].args, ["add", "what is I2C clock stretching"]);
   assert.ok((await background(exec, " ")).startsWith("Usage: /bg QUESTION"));
+});
+
+test("/notebook lists the newest notes and forgets one by its number", async () => {
+  const books = mkdtempSync(join(tmpdir(), "notebook-"));
+  try {
+    const calls: string[][] = [];
+    const exec = async (cmd: string, args: string[]) => { calls.push([cmd, ...args]); return { code: 0, out: "", killed: false }; };
+    assert.match(await notebook(exec, "", books), /^The notebook is empty/);
+    const month = join(books, "COS notebook", "2026-12");
+    mkdirSync(month, { recursive: true });
+    for (let i = 0; i < NOTES_SHOWN + 2; i++) {
+      const f = join(month, `Notebook 2026-12-${String(i + 1).padStart(2, "0")} q${i}.md`);
+      writeFileSync(f, `# Question ${i}?\n\nanswer\n`);
+      utimesSync(f, 1_800_000_000 + i, 1_800_000_000 + i);
+    }
+    const listed = await notebook(exec, "", books);
+    assert.match(listed, /^Your notebook, newest first[^\n]*\n1\. 2026-12-17  Question 16\?\n2\. 2026-12-16  Question 15\?/);
+    assert.match(listed, /\(2 older notes in /);
+    assert.equal(await notebook(exec, "forget 2", books), "Forgotten: 2026-12-16  Question 15?");
+    assert.deepEqual(calls, [[join(LOCAL_BIN, "books-index")]]);
+    assert.match(await notebook(exec, "", books), /\n2\. 2026-12-15  Question 14\?/);
+    assert.match(await notebook(exec, "forget 99", books), /^There is no note 99/);
+    assert.match(await notebook(exec, "everything", books), /^usage:/);
+    assert.match(await notebook(exec, "", ""), /^No books folder/);
+  } finally {
+    rmSync(books, { recursive: true, force: true });
+  }
 });

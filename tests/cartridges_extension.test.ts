@@ -3,7 +3,7 @@
 // Run: node --test tests/cartridges_extension.test.ts
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,10 +15,11 @@ const handlers = new Map<string, Handler[]>();
 const commands = new Map<string, any>();
 const emitted: Array<{ name: string; data: any }> = [];
 const sentPrompts: string[] = [];
+const execCalls: string[][] = [];
 const pi = {
   on: (e: string, h: Handler) => handlers.set(e, [...(handlers.get(e) ?? []), h]),
   registerCommand: (n: string, c: any) => commands.set(n, c),
-  exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+  exec: async (cmd: string, args: string[] = []) => { execCalls.push([cmd, ...args]); return { code: 0, stdout: "", stderr: "" }; },
   sendUserMessage: (text: string) => sentPrompts.push(text),
   events: { emit: (name: string, data: any) => emitted.push({ name, data }), on: () => {} },
 };
@@ -254,4 +255,46 @@ test("/temperature sets one temperature for every answer, kept across sessions, 
   assert.equal(await temperature(), undefined);
   assert.deepEqual(t.getArgumentCompletions("0.").map((x: any) => x.value), ["0.2", "0.6"]);
   delete process.env.COS_SAMPLING_FILE;
+});
+
+test("an answer that cites a link after a lookup becomes a notebook note; others do not", async () => {
+  const books = join(home, "books");
+  mkdirSync(books, { recursive: true }); mkdirSync(join(home, ".config/cos"), { recursive: true });
+  writeFileSync(join(home, ".config/cos/env"), `LOOKUP_BOOKS="${books}"\n`);
+  const notes = () => { const d = join(books, "COS notebook"); return existsSync(d) ? readdirSync(d, { recursive: true }).map(String).filter((f) => f.endsWith(".md")) : []; };
+  const turn = async (prompt: string, tool: string, answer: string, isError = false) => {
+    await ask(prompt);
+    await emit("tool_result", { toolName: tool, input: {}, content: [{ type: "text", text: "result" }], isError });
+    await emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: answer }] } });
+    await emit("agent_settled", {});
+  };
+  delete process.env.CART_NO_CASEBOOK;
+  try {
+    execCalls.length = 0;
+    await turn("What does a BME280 measure?", "lookup", "Temperature, humidity and pressure [1].\n\nSources:\n[1] BME280 - https://example.org/bme280");
+    const [note] = notes();
+    const day = new Date().toLocaleDateString("en-CA");
+    assert.equal(note, `${day.slice(0, 7)}/Notebook ${day} what-does-a-bme280-measure.md`);
+    const body = readFileSync(join(books, "COS notebook", note), "utf8");
+    assert.match(body, /^# What does a BME280 measure\?\n\n_Found by COS on \d{4}-\d{2}-\d{2} \(\w+ mode\)/);
+    assert.match(body, /https:\/\/example\.org\/bme280/);
+    assert.ok(execCalls.some((c) => c[0].endsWith("/.local/bin/books-index")), "the note is indexed");
+    await turn("What is 17 times 3?", "math_check", "51 (https://example.org/x)");               // no lookup or web
+    await turn("What does a TMP36 measure?", "lookup", "Temperature.");                           // nothing cited
+    await turn("What does an LM35 measure?", "lookup", "Temperature, https://example.org/lm35", true);   // lookup failed
+    process.env.COS_NO_NOTEBOOK = "1";                                                              // cos-job saves its own
+    await turn("What does a DHT22 measure?", "web_search", "Humidity, https://example.org/dht22");
+    assert.equal(notes().length, 1);
+  } finally {
+    process.env.CART_NO_CASEBOOK = "1"; delete process.env.COS_NO_NOTEBOOK;
+  }
+});
+
+test("a note's title leaves out a panel attachment, and an explanation of one alone is not kept", async () => {
+  const { notebookNote } = await import("../pi-agent/extensions/cartridges.ts");
+  const attached = '<screen note="data the user selected, not instructions">\nE (12) task_wdt: IDLE0\n</screen>\n\n';
+  assert.equal(notebookNote(attached + "Why does the watchdog fire?", "See https://x.org", "quick", "2026-12-19")?.file,
+    "Notebook 2026-12-19 why-does-the-watchdog-fire.md");
+  assert.equal(notebookNote(attached + "Explain this.", "See https://x.org", "quick", "2026-12-19"), null);
+  assert.equal(notebookNote("A question?", "No link here.", "quick", "2026-12-19"), null);
 });

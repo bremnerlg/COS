@@ -1,10 +1,11 @@
 /**
- * workbench logic: what the esp_board tool and the /doctor and /bg commands do, kept apart from Pi's registration
- * (index.ts) so it can be tested with a fake exec and a fake confirmation dialog.
+ * workbench logic: what the esp_board tool and the /doctor, /bg and /notebook commands do, kept apart from Pi's
+ * registration (index.ts) so it can be tested with a fake exec and a fake confirmation dialog.
  */
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { booksFolder, NOTEBOOK } from "../cartridges.ts";
 
 export const CART_BIN = join(homedir(), ".local/share/cartridges/bin");
 export const LOCAL_BIN = join(homedir(), ".local/bin");
@@ -83,4 +84,36 @@ export async function background(exec: Exec, question: string): Promise<string> 
   const r = await exec(join(LOCAL_BIN, "cos-job"), ["add", question.trim()], 30_000);
   if (r.code !== 0) return `cos-job failed: ${r.out.trim()}`;
   return `Queued as ${r.out.trim()}. A notification comes when the answer is saved; cos-job list shows the queue.`;
+}
+
+export const NOTES_SHOWN = 15;
+
+/** The notebook's notes, newest first: { path, title } with the title from the note's first heading. */
+export function notes(books = booksFolder()): Array<{ path: string; title: string }> {
+  const dir = books ? join(books, NOTEBOOK) : "";
+  if (!dir || !existsSync(dir)) return [];
+  return readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith(".md"))
+    .map((f) => join(dir, f))
+    .map((path) => ({ path, mtime: statSync(path).mtimeMs, first: readFileSync(path, "utf8").split("\n", 1)[0] }))
+    .sort((a, b) => b.mtime - a.mtime)
+    .map(({ path, first }) => ({ path, title: `${(path.match(/Notebook (\d{4}-\d{2}-\d{2})/) ?? ["", ""])[1]}  ${first.replace(/^#\s*/, "")}` }));
+}
+
+/** /notebook: the newest notes, numbered; /notebook forget N deletes note N of that list and updates kb. */
+export async function notebook(exec: Exec, args: string, books = booksFolder()): Promise<string> {
+  if (!books) return "No books folder is set (LOOKUP_BOOKS in ~/.config/cos/env), so there is no notebook.";
+  const list = notes(books);
+  const forget = args.trim().match(/^forget\s+(\d+)$/);
+  if (forget) {
+    const n = Number(forget[1]);
+    if (n < 1 || n > Math.min(list.length, NOTES_SHOWN)) return `There is no note ${n}: /notebook lists them.`;
+    rmSync(list[n - 1].path);
+    await exec(join(LOCAL_BIN, "books-index"), [], 120_000);
+    return `Forgotten: ${list[n - 1].title}`;
+  }
+  if (args.trim()) return "usage: /notebook (the newest notes) or /notebook forget N";
+  if (!list.length) return `The notebook is empty. Answers that cite sources after a search are kept in ${join(books, NOTEBOOK)}.`;
+  const shown = list.slice(0, NOTES_SHOWN).map((x, i) => `${i + 1}. ${x.title}`);
+  const more = list.length > NOTES_SHOWN ? `\n(${list.length - NOTES_SHOWN} older notes in ${join(books, NOTEBOOK)})` : "";
+  return `Your notebook, newest first (/notebook forget N deletes one):\n${shown.join("\n")}${more}`;
 }
