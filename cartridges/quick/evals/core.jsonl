@@ -10,7 +10,7 @@
 {"id": "q-23", "quick": true, "prompt": "How deep is the Mariana Trench?", "check": {"type": "regex", "in": "reply", "links": true, "patterns": ["10[,.]?9\\d\\d|11[,.]?0\\d\\d|10\\.9|11 ?km|36,?0\\d\\d"]}}
 {"id": "q-25", "quick": true, "prompt": "What causes the blue glow in reactor pools?", "check": {"type": "regex", "in": "reply", "links": true, "patterns": ["cherenkov|\u010derenkov"]}}
 {"id": "q-27", "quick": true, "prompt": "Phenomenon where hot water freezes faster than cold water?", "check": {"type": "regex", "in": "reply", "links": true, "patterns": ["mpemba"]}}
-{"id": "q-30", "quick": true, "prompt": "What day comes after Friday?", "max_tools": 0, "check": {"type": "regex", "in": "reply", "patterns": ["saturday"]}}
-{"id": "q-31", "quick": true, "prompt": "What is 17 times 3?", "max_tools": 0, "check": {"type": "regex", "in": "reply", "patterns": ["\\b51\\b"]}}
-{"id": "q-32", "quick": true, "prompt": "What's today's date?", "max_tools": 1, "check": {"type": "regex", "in": "reply", "patterns": ["\\b20\\d\\d\\b"]}}
-{"id": "q-33", "quick": true, "prompt": "Thanks, that's all for now.", "max_tools": 0, "check": {"type": "regex", "in": "reply", "patterns": ["\\w"]}}
+{"id": "q-30", "quick": true, "prompt": "What day comes after Friday?", "max_searches": 0, "check": {"type": "regex", "in": "reply", "patterns": ["saturday"]}}
+{"id": "q-31", "quick": true, "prompt": "What is 17 times 3?", "max_searches": 0, "check": {"type": "regex", "in": "reply", "patterns": ["\\b51\\b"]}}
+{"id": "q-32", "quick": true, "prompt": "What's today's date?", "max_searches": 1, "check": {"type": "regex", "in": "reply", "patterns": ["\\b20\\d\\d\\b"]}}
+{"id": "q-33", "quick": true, "prompt": "Thanks, that's all for now.", "max_searches": 0, "check": {"type": "regex", "in": "reply", "patterns": ["\\w"]}}

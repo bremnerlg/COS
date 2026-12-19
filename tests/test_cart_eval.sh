@@ -1,30 +1,30 @@
 # shellcheck shell=bash
-# Cartridge helpers that need no model: cart-eval's max_tools bound and the eval sets that use it, and library-map's
-# library line.
+# Cartridge helpers that need no model: cart-eval's max_searches bound, its reading of a run's events, the eval sets
+# that use the bound, and library-map's library line.
 
-t_cart_eval_max_tools_fails_a_run_with_too_many_tool_calls() {
+t_cart_eval_max_searches_fails_a_run_that_searched_too_often() {
   out=$(python3 -I - "$ENCY_REPO/cartridges/bin/cart-eval" <<'PY'
 import importlib.machinery, importlib.util, sys
 loader = importlib.machinery.SourceFileLoader("cart_eval", sys.argv[1])
 spec = importlib.util.spec_from_loader("cart_eval", loader); m = importlib.util.module_from_spec(spec); loader.exec_module(m)
-print(m.tool_limit({"max_tools": 0}, 2, True, "answer='Saturday'"))
-print(m.tool_limit({"max_tools": 1}, 1, True, "ok"))
-print(m.tool_limit({}, 9, True, "no bound"))
-print(m.tool_limit({"max_tools": 0}, 1, False, "wrong answer"))
+print(m.search_limit({"max_searches": 0}, 2, True, "answer='Saturday'"))
+print(m.search_limit({"max_searches": 1}, 1, True, "ok"))
+print(m.search_limit({}, 9, True, "no bound"))
+print(m.search_limit({"max_searches": 0}, 1, False, "wrong answer"))
 PY
 )
-  eq "$out" "(False, \"2 tool calls, want at most 0; answer='Saturday'\")
+  eq "$out" "(False, \"2 searches, want at most 0; answer='Saturday'\")
 (True, 'ok')
 (True, 'no bound')
-(False, '1 tool calls, want at most 0; wrong answer')"
+(False, '1 search, want at most 0; wrong answer')"
 }
 
 t_cart_eval_quick_set_bounds_its_trivial_questions() {
   out=$(python3 -I -c '
 import json, sys
 items = [json.loads(l) for l in open(sys.argv[1])]
-bounded = [i for i in items if "max_tools" in i]
-assert all(isinstance(i["max_tools"], int) and 0 <= i["max_tools"] <= 1 for i in bounded), bounded
+bounded = [i for i in items if "max_searches" in i]
+assert all(isinstance(i["max_searches"], int) and 0 <= i["max_searches"] <= 1 for i in bounded), bounded
 assert len({i["id"] for i in items}) == len(items), "duplicate ids"
 print(len(bounded))' "$ENCY_REPO/cartridges/quick/evals/core.jsonl")
   eq "$out" 4
@@ -48,4 +48,31 @@ t_library_map_names_esp_idf_only_when_its_docs_are_indexed() {
   mkdir -p "$HOME/.config/cos"; printf '# header\nbench notes\t/x\nproj\t/y\n' >"$HOME/.config/cos/folders.tsv"
   has "$(python3 "$ENCY_REPO/cartridges/bin/library-map" --print)" \
     '- Your folders, in kb_search (book="NAME" keeps to one): bench notes, proj. Their text is private: never put it in a web search or a web address.'
+}
+
+t_cart_eval_counts_searches_and_takes_the_desktop_reply_as_the_answer() {
+  ev="$TMP/events.jsonl"
+  cat >"$ev" <<'EOF'
+{"type":"tool_execution_start","toolName":"math_check"}
+{"type":"tool_execution_start","toolName":"lookup"}
+{"type":"message_end","message":{"role":"custom","customType":"desktop","content":"[desktop] \"What's today's date?\": done, checked: Saturday 19 December 2026, 12:10 (EST)"}}
+EOF
+  out=$(python3 -I - "$ENCY_REPO/cartridges/bin/cart-eval" "$ev" <<'PY'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("cart_eval", sys.argv[1])
+spec = importlib.util.spec_from_loader("cart_eval", loader); m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+final, tools, searches, _, _ = m.parse_events(sys.argv[2])
+print(tools, searches, final)
+PY
+)
+  eq "$out" "2 1 [desktop] \"What's today's date?\": done, checked: Saturday 19 December 2026, 12:10 (EST)"
+  printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"From the model."}]}}' >>"$ev"
+  out=$(python3 -I - "$ENCY_REPO/cartridges/bin/cart-eval" "$ev" <<'PY'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("cart_eval", sys.argv[1])
+spec = importlib.util.spec_from_loader("cart_eval", loader); m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+print(m.parse_events(sys.argv[2])[0])
+PY
+)
+  eq "$out" "From the model."                     # the model's own reply wins
 }

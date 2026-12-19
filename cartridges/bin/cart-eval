@@ -21,8 +21,9 @@ Item checks ("check" in an eval line):
   math    the ANSWER: value equal to "expected" by mcheck (SymPy)
   c_func, asm_func   "file" written by the model passes the test program "test" (crun, asm-run "arch")
   asm_prog           "file" run by asm-run prints "stdout" (regex) and exits with "exit"
-Any item may also set "max_tools": the run fails when it made more tool calls than that (a question common sense
-answers should not send COS to the library).
+Any item may also set "max_searches": the run fails when it searched more often than that (lookup, kb or the web; a
+question common sense answers should not send COS to the library). A reply from the desktop's instant path (the time,
+the volume) counts as the run's answer.
 """
 import json, os, re, shutil, subprocess, sys, time
 
@@ -50,12 +51,20 @@ def load_items(mods, quick, ids, evset="core"):
             items.append(it)
     return items
 
+SEARCH_TOOLS = {"lookup", "lookup_open", "kb_search", "kb_page", "web_search", "web_fetch"}
+
 def parse_events(path):
-    final, tools, out_tok, last_total = "", 0, 0, 0
+    """(final reply, tool calls, searches, output tokens, context tokens) of one run's Pi events; the desktop's
+    instant reply is the final reply when the model wrote none"""
+    final, tools, searches, out_tok, last_total, instant = "", 0, 0, 0, 0, ""
     for line in open(path, errors="replace"):
         try: e = json.loads(line)
         except Exception: continue
-        if e.get("type") == "tool_execution_start": tools += 1
+        if e.get("type") == "tool_execution_start":
+            tools += 1; searches += e.get("toolName") in SEARCH_TOOLS
+        m = e.get("message") or {}
+        if e.get("type") == "message_end" and m.get("role") == "custom" and m.get("customType") == "desktop":
+            instant = str(m.get("content") or "")
         if e.get("type") == "message_end" and (e.get("message") or {}).get("role") == "assistant":
             m = e["message"]
             t = "\n".join(c.get("text", "") for c in m.get("content", []) if c.get("type") == "text").strip()
@@ -63,7 +72,7 @@ def parse_events(path):
             u = m.get("usage") or {}
             out_tok += u.get("output", 0) or 0
             last_total = u.get("totalTokens", last_total) or last_total
-    return final, tools, out_tok, last_total
+    return final or instant, tools, searches, out_tok, last_total
 
 def answer_of(text):
     hits = re.findall(r"(?im)^\W*ANSWER\W*:\s*(.+?)\s*$", text)
@@ -130,10 +139,10 @@ def check(it, wd, final):
         return ok, f"stdout={prog[:30]!r} exit={m.group(1) if m else '?'}", ""
     return False, f"unknown check type {t}", ""
 
-def tool_limit(it, tools, ok, why):
-    """(ok, why) after the item's "max_tools" bound, if it has one, on the number of tool calls the run made."""
-    if "max_tools" not in it or tools <= it["max_tools"]: return ok, why
-    return False, f"{tools} tool calls, want at most {it['max_tools']}; " + why
+def search_limit(it, searches, ok, why):
+    """(ok, why) after the item's "max_searches" bound, if it has one, on the number of searches the run made."""
+    if "max_searches" not in it or searches <= it["max_searches"]: return ok, why
+    return False, f"{searches} search{'' if searches == 1 else 'es'}, want at most {it['max_searches']}; " + why
 
 def main(a):
     if "-h" in a or "--help" in a: print(__doc__); return
@@ -197,12 +206,12 @@ def main(a):
                     subprocess.run([os.path.join(HOME, ".local/bin/qwen-server"), "restart"], stdout=subprocess.DEVNULL)
             secs = round(time.time() - t0, 1)
         if recheck: secs = prev.get(it["id"], secs)
-        final, tools, out_tok, ctx = parse_events(ev) if os.path.exists(ev) else ("", 0, 0, 0)
+        final, tools, searches, out_tok, ctx = parse_events(ev) if os.path.exists(ev) else ("", 0, 0, 0, 0)
         try:
             ok, why, ans = check(it, wd, final)
         except Exception as e:
             ok, why, ans = False, f"checker error: {e}", ""
-        ok, why = tool_limit(it, tools, ok, why)
+        ok, why = search_limit(it, searches, ok, why)
         r = {"id": it["id"], "module": it["module"], "pass": ok, "why": why, "secs": secs, "tools": tools,
              "out_tokens": out_tok, "ctx_tokens": ctx}
         results.append(r)
