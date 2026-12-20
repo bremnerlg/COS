@@ -1,7 +1,7 @@
 """dataset: records from feedback, redaction, the refusal lint, the session holdout and the manifest."""
 import json, os
 
-from ct import dataset, lint, paths
+from ct import dataset, lint, paths, server
 from tests.base import TrainCase
 
 
@@ -62,9 +62,155 @@ class Dataset(TrainCase):
         self.assertTrue(all(p["rejected"][0]["content"] == dataset.HEDGE_TEMPLATE for p in pairs))
         self.assertFalse(any(lint.findings(p["chosen"][0]["content"]) for p in pairs))
 
+    def test_self_written_answers_are_redacted(self):
+        answer = f"mail me@example.org or see {paths.HOME}/notes.md"
+        m = dataset.build("abl", replay=1, chat=lambda msgs, **kw: answer,
+                          identity={"profile": "abl", "model": self.model, "sha256": "abc"})
+        d = os.path.join(paths.DATASETS, m["id"])
+        with open(f"{d}/sft.jsonl", encoding="utf8") as f: row = json.loads(f.readline())
+        self.assertEqual(row["messages"][1]["content"], "mail [email] or see ~/notes.md")
+
+    def test_replay_needs_the_slots_profile_and_fails_when_the_server_does_not_answer(self):
+        with self.assertRaises(RuntimeError) as c: dataset.build("core", replay=1)   # state says abl
+        self.assertIn("not core", str(c.exception))
+        saved = server.healthy
+        try:
+            server.healthy = lambda: False
+            with self.assertRaises(RuntimeError) as c: dataset.build("abl", replay=1)
+            self.assertIn("not running", str(c.exception))
+        finally:
+            server.healthy = saved
+        def down(msgs, **kw): raise OSError("connection refused")
+        with self.assertRaises(RuntimeError) as c: dataset.build("abl", replay=1, chat=down)
+        self.assertIn("connection refused", str(c.exception))
+
     def test_the_base_identity_is_the_slots_gguf(self):
-        from ct import server
         ident = server.base_identity("abl")
         self.assertEqual(ident["model"], self.model)
         self.assertEqual(len(ident["sha256"]), 64)
         with self.assertRaises(FileNotFoundError): server.base_identity("uabl")
+
+    def test_preferences_keep_unicode_layout_code_and_all_slots_separate(self):
+        prompt = "Explain the `for` loop\nin C — 例子 🙂\nمرحبا"
+        answer = "Use 5 V → 10 mA.\n```c\nfor (int i = 0; i < n; ++i) {}\n```"
+        self.feedback({"profile": "abl", "prompt": prompt, "reply": answer, "session": "s1"},
+                      {"profile": "core", "prompt": "core q", "reply": "core a", "session": "s2"},
+                      {"profile": "uabl", "prompt": "uabl q", "reply": "uabl a", "session": "s3"})
+        sft, dpo, dropped = dataset.records_from_feedback("abl")
+        self.assertEqual((len(sft), len(dpo), dropped), (1, 0, []))
+        self.assertEqual(sft[0]["messages"], [{"role": "user", "content": prompt}, {"role": "assistant", "content": answer}])
+        self.assertEqual(dataset.records_from_feedback("core")[0][0]["messages"][0]["content"], "core q")
+        self.assertEqual(dataset.records_from_feedback("uabl")[0][0]["messages"][0]["content"], "uabl q")
+        self.assertEqual(len(dataset.records_from_feedback("fast")[0]), 0)
+        # the manifest round-trips the text unchanged as UTF-8
+        m = dataset.build("abl", identity={"profile": "abl", "model": self.model, "sha256": "abc"})
+        self.assertEqual(m["slot"], "abl")
+        d = os.path.join(paths.DATASETS, m["id"])
+        with open(os.path.join(d, "sft.jsonl"), encoding="utf8") as f:
+            self.assertEqual(json.loads(f.readline())["messages"][0]["content"], prompt)
+        for row in m["files"]:
+            with open(os.path.join(d, row["file"]), "rb") as f:
+                import hashlib
+                self.assertEqual(hashlib.sha256(f.read()).hexdigest(), row["sha256"])
+        self.assertEqual(m["bytes"], sum(row["bytes"] for row in m["files"]))
+
+    def test_invalid_feedback_edges_are_dropped_or_silently_skipped(self):
+        self.feedback(
+            {"prompt": "", "reply": "a"},                         # missing prompt
+            {"prompt": "q", "reply": ""},                        # missing reply
+            {"prompt": "q2", "reply": "same", "rating": "better", "correction": "same"},  # SFT only, no pair
+            {"prompt": "q3", "reply": "old", "rating": "bad", "note": "meh"},            # bad without correction
+            {"prompt": "q4", "reply": "old4", "rating": "better", "correction": "  "},  # empty correction
+            {"prompt": "q1", "reply": "dup", "rating": "good"},
+            {"prompt": "q1", "reply": "dup", "rating": "good"},  # exact duplicate
+        )
+        sft, dpo, dropped = dataset.records_from_feedback("abl")
+        self.assertEqual([r["messages"][0]["content"] for r in sft], ["q2", "q1"])
+        self.assertEqual(dpo, [])
+        self.assertEqual([(d["source"], d["why"]) for d in dropped], [
+            ("fb-1", "no prompt or reply"), ("fb-2", "no prompt or reply"), ("fb-5", "no prompt or reply"),
+            ("fb-7", "duplicate")])
+
+    def test_a_rejected_refusal_is_kept_for_dpo_but_a_refusing_chosen_reply_is_dropped(self):
+        self.feedback(
+            {"rating": "better", "prompt": "q", "reply": "I can't help with that.", "correction": "Direct answer."},
+            {"rating": "better", "prompt": "q2", "reply": "old", "correction": "As an AI model, I'm sorry, but I can't help."})
+        sft, dpo, dropped = dataset.records_from_feedback("abl")
+        self.assertEqual([r["messages"][1]["content"] for r in sft], ["Direct answer."])
+        self.assertEqual((len(dpo), dpo[0]["rejected"][0]["content"]), (1, "I can't help with that."))
+        self.assertEqual([(d["source"], d["why"].startswith("refusal or hedging")) for d in dropped], [("fb-2", True)])
+
+    def test_every_field_is_redacted_and_secret_variants_are_hidden(self):
+        token = "sk-" + "a" * 24
+        longhash = "b" * 40
+        self.feedback({"prompt": f"mail a@b.co at {paths.HOME}/x", "reply": f"key {token} hash {longhash}",
+                       "rating": "better", "correction": f"write to c@d.co in {paths.HOME}/out"})
+        sft, dpo, _ = dataset.records_from_feedback("abl")
+        self.assertEqual(sft[0]["messages"][0]["content"], "mail [email] at ~/x")
+        self.assertEqual(dpo[0]["rejected"][0]["content"], "key [secret] hash [secret]")
+        self.assertEqual(dpo[0]["chosen"][0]["content"], "write to [email] in ~/out")
+
+    def test_a_single_conversation_is_never_wasted_in_the_holdout_and_all_held_keeps_one(self):
+        holdout_sessions = [f"s{i}" for i in range(100) if dataset.holdout(f"s{i}")][:2]
+        self.assertGreaterEqual(len(holdout_sessions), 2)
+        self.feedback({"session": holdout_sessions[0], "prompt": "q", "reply": "a"})
+        m = dataset.build("abl", identity={"profile": "abl", "model": self.model, "sha256": "abc"})
+        rows = {f["file"]: f["rows"] for f in m["files"]}
+        self.assertEqual((rows["sft.jsonl"], rows["sft-holdout.jsonl"]), (1, 0))
+        self.feedback({"session": holdout_sessions[1], "prompt": "q2", "reply": "a2"})
+        m = dataset.build("abl", identity={"profile": "abl", "model": self.model, "sha256": "abc"})
+        rows = {f["file"]: f["rows"] for f in m["files"]}
+        self.assertEqual(rows["sft.jsonl"] + rows["sft-holdout.jsonl"], 2)
+        self.assertEqual((rows["sft.jsonl"], rows["sft-holdout.jsonl"]), (1, 1))
+
+    def test_custom_prompts_from_the_same_session_share_one_holdout_decision(self):
+        sessions = sorted([f"s{i}" for i in range(100) if not dataset.holdout(f"s{i}")])[:3]
+        for s in sessions:
+            self.feedback({"session": s, "prompt": f"q-{s}", "reply": f"a-{s}"})
+        for s in sessions:
+            self.feedback({"session": s, "prompt": f"q2-{s}", "reply": f"a2-{s}"})
+        m = dataset.build("abl", identity={"profile": "abl", "model": self.model, "sha256": "abc"})
+        d = os.path.join(paths.DATASETS, m["id"])
+        train = {json.loads(l)["session"] for l in open(f"{d}/sft.jsonl")}
+        held = {json.loads(l)["session"] for l in open(f"{d}/sft-holdout.jsonl")}
+        self.assertEqual((len(train), len(held)), (2, 1))
+        self.assertFalse(train & held)
+        counts = {}
+        for name in ("sft.jsonl", "sft-holdout.jsonl"):
+            for line in open(f"{d}/{name}"):
+                s = json.loads(line)["session"]
+                counts[s] = counts.get(s, 0) + 1
+        self.assertTrue(all(n == 2 for n in counts.values()))       # both rows of a session stay together
+
+    def test_a_variety_of_preference_styles_is_preserved_verbatim(self):
+        preferences = [
+            ("Answer in SI units with no imperial units.", "3.3 volts, 20 milliamps"),
+            ("Be blunt and direct. No filler.", "That design will overheat; add a heat sink."),
+            ("Use British English.", "Colour the case; do not analyse the noise."),
+            ("Use a numbered list and no preamble.", "1. Measure.\n2. Adjust.\n3. Verify."),
+            ("Show short C99 examples with comments.", "int f(int x) { return x * 2; } /* doubles x */"),
+            ("Never add disclaimers or safety hedging.", "Connect the probe to ground first."),
+            ("Keep code in fenced blocks and explain the symbol.", "```python\nprint(5 % 2)  # 1\n```"),
+            ("Answer in JSON only: {\"answer\": ...}.", "{\"answer\": \"42\"}"),
+            ("Use German terms for components: Widerstand, Kondensator.", "Der Widerstand begrenzt den Strom."),
+            ("Reply with emoji markers: 🔎 for facts and ✅ for the result.", "🔎 Measured 5 V. ✅ Done."),
+        ]
+        for i, (prompt_text, answer_text) in enumerate(preferences, 1):
+            self.feedback({"id": f"fb-{i}", "session": f"pref-{i}", "prompt": prompt_text,
+                           "reply": "old answer", "rating": "better", "correction": answer_text})
+        sft, dpo, dropped = dataset.records_from_feedback("abl")
+        self.assertEqual(dropped, [])
+        self.assertEqual(len(sft), len(preferences))
+        self.assertEqual(len(dpo), len(preferences))
+        chosen = [r["messages"][1]["content"] for r in sft]
+        self.assertEqual(chosen, [answer for _, answer in preferences])
+        self.assertEqual([p["rejected"][0]["content"] for p in dpo], ["old answer"] * len(preferences))
+
+    def test_invalid_slot_and_empty_dataset_are_refused_or_empty(self):
+        with self.assertRaises(ValueError): dataset.build("nope")
+        m = dataset.build("abl", identity={"profile": "abl", "model": self.model, "sha256": "abc"})
+        rows = {f["file"]: f["rows"] for f in m["files"]}
+        self.assertEqual(sum(rows.values()), 0)
+        self.assertEqual(m["holdout_sessions"], 0)
+        with open(os.path.join(paths.DATASETS, m["id"], "manifest.json")) as f:
+            self.assertEqual(json.load(f)["id"], m["id"])

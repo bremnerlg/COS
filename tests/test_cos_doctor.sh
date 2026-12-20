@@ -56,6 +56,16 @@ doctor_run() {
 # doctor_problem_lines: how many MISSING or BROKEN lines the output has (the exit code must equal it)
 doctor_problem_lines() { printf '%s\n' "$out" | grep -cE '^(MISSING|BROKEN) ' || true; }
 
+t_cos_doctor_follows_a_custom_server_key_path() {
+  doctor_setup
+  rm "$HOME/.config/cos/server.key"
+  export COS_SERVER_KEY="$TMP/custom-server.key"
+  (umask 077; echo testkey >"$COS_SERVER_KEY")
+  doctor_run
+  has "$out" "OK      server key"
+  fails grep -q "server key.*none yet" <<<"$out"
+}
+
 t_cos_doctor_reports_working_parts_as_ok() {
   doctor_setup
   for t in gcc ngspice nasm cppcheck riscv64-linux-gnu-gcc qemu-riscv64; do stub "$t" 'exit 0'; done

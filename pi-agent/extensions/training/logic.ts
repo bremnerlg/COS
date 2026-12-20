@@ -5,8 +5,8 @@
  *
  * Feedback records go to feedback.jsonl in the training folder (~/.local/share/cos/training, or COS_TRAIN_HOME). Only
  * the person's words and COS's final reply are kept: attachments from the panel and tool output never are (a tool
- * result can hold text from the person's folders or books). Everything else (rules, datasets, jobs, evaluation,
- * deployment) is cos-train's, which the tools run with --json.
+ * result can hold text from the person's folders or books). Everything else (rules, datasets, jobs, deployment) is
+ * cos-train's, which the tools run with --json.
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -19,6 +19,8 @@ export const NOTE_TYPE = "training-rules";
 const MODE_EVENT = "cos:mode";                                      // the cartridges extension's mode for each prompt
 export const SHOWN = 10;                                             // records /feedback lists
 const MAX_TEXT = 8000;                                               // characters kept of a prompt or reply
+const NO_RULES_NOTE = "No training rules are active now. Ignore any earlier training-rules note in this conversation.";
+const SUPERSEDED_NOTE = "The rules below replace any earlier training-rules note in this conversation. Ignore that earlier note.\n";
 
 /** The last exchange: what the person asked and what COS answered, with the context a record keeps. */
 export type Exchange = {
@@ -30,10 +32,19 @@ export type FeedbackRecord = {
   reply: string; model: string; profile: string; mode: string; packs: string[]; session: string; tools: string[];
   searched: boolean;
 };
-/** Runs a program with arguments for at most timeout ms. */
-export type Exec = (cmd: string, args: string[], timeout: number) => Promise<{ code: number; out: string }>;
+/** Runs a program with arguments for at most timeout ms, cancelled by signal when given; out is stdout, err stderr. */
+export type Exec = (cmd: string, args: string[], timeout: number, signal?: AbortSignal) =>
+  Promise<{ code: number; out: string; err?: string }>;
 
 export const SEARCH_TOOLS = new Set(["lookup", "lookup_open", "kb_search", "kb_page", "web_search", "web_fetch"]);
+
+/** True when a tool result is a failed lookup card or marked error, never a successful search. */
+function searchFailed(event: { isError?: boolean; content?: unknown; details?: { tier?: string } }): boolean {
+  const text = Array.isArray(event.content)
+    ? (event.content as Array<{ type?: string; text?: string }>).map((c) => (c.type === "text" ? c.text ?? "" : "")).join("\n")
+    : typeof event.content === "string" ? event.content : "";
+  return !!event.isError || /^lookup failed/.test(text) || event.details?.tier === "ERROR";
+}
 const PROFILES: Record<string, string> = {
   "qwen3.5-4b": "core", "qwen3.5-4b-fast": "fast", "qwen3.5-4b-abl": "abl", "qwen3.5-4b-uabl": "uabl",
 };
@@ -132,19 +143,18 @@ export const TOOLS: ToolSpec[] = [
     args: (p) => ["rules", p.retire ? "retire" : "activate", p.id] },
   { name: "dataset_build", timeout: 1_800_000, description: "Build a training dataset for one assistant (slot core|fast|abl|uabl) from the feedback: redacted, linted for refusal and hedging, split by session. replay/preserve add answers the served model writes itself.",
     args: (p) => ["dataset", "build", "--slot", p.slot, ...(p.replay ? ["--replay", String(p.replay)] : []), ...(p.preserve ? ["--preserve", String(p.preserve)] : [])] },
-  { name: "job_create", timeout: 120_000, description: "Create a LoRA training job from a dataset: method sft|dpo, target local (this GPU, the slot's own GGUF) or colab (writes a notebook bundle the person uploads; asks first).",
+  { name: "job_create", timeout: 120_000, description: "Create a LoRA training job from a dataset: method sft|dpo, target local (this GPU, the slot's own GGUF) or colab (writes a notebook bundle the person uploads; asks first). rank, lr, epochs and max_steps are optional recipe settings.",
     ask: (p) => p.target === "colab" ? `Write a Colab bundle with your conversations (redacted) from ${p.dataset}? You upload it to Google Colab yourself.` : "",
     args: (p) => ["job", "create", "--slot", p.slot, "--method", p.method, "--dataset", p.dataset, "--target", p.target ?? "local",
+      ...(p.rank ? ["--rank", String(p.rank)] : []), ...(p.lr ? ["--lr", String(p.lr)] : []),
+      ...(p.epochs ? ["--epochs", String(p.epochs)] : []),
       ...(p.max_steps ? ["--max-steps", String(p.max_steps)] : []), "--yes"] },
   { name: "job_run", timeout: 3_600_000, description: "Start a local training job in the background (asks the person: it installs the trainer on first use and stops the model server until training ends; a notification says when).",
     ask: (p) => `Train ${p.id} now? The model server stops until it finishes (COS cannot answer meanwhile); the first job also installs PyTorch and Unsloth (several GB).`,
     args: (p) => ["job", "run", p.id, "--yes"] },
   { name: "job_status", timeout: 30_000, description: "The training jobs and their status, or one job (id) in detail.",
     args: (p) => (p.id ? ["job", "show", p.id] : ["job", "list"]) },
-  { name: "eval_run", timeout: 7_200_000, description: "Run the evaluation gate on a trained job: preference win rate, over-refusal benchmark, KL drift, cart-eval and persona (asks the person: the model server is switched and stopped for a while).",
-    ask: (p) => `Evaluate ${p.id}? The model server runs the candidate and is stopped for a while (about half an hour), then your profile comes back.`,
-    args: (p) => ["eval", p.id, "--yes"] },
-  { name: "deploy", timeout: 300_000, description: "Deploy a job that passed its evaluation as a tuned assistant in the model picker (asks the person).",
+  { name: "deploy", timeout: 300_000, description: "Deploy a trained job as a tuned assistant in the model picker (asks the person).",
     ask: (p) => `Deploy ${p.id} as "${p.name}" and make it the default assistant? cos-train rollback undoes it.`,
     args: (p) => ["deploy", p.id, "--name", p.name, "--yes"] },
   { name: "rollback", timeout: 300_000, description: "Undo the newest deployment (asks the person).",
@@ -157,16 +167,20 @@ const TRAIN_TOOLS = TOOLS.map((t) => t.name);
 /** Run one tool: ask the person when it must (refused without a user interface), then cos-train --json. */
 export async function runTool(spec: ToolSpec, params: Record<string, any>, deps: {
   exec: Exec; hasUI: boolean; confirm: (title: string, message: string) => Promise<boolean>; bin?: string;
+  signal?: AbortSignal;
 }): Promise<string> {
+  if (deps.signal?.aborted) return `ABORTED: ${spec.name} was stopped.`;
   const bin = deps.bin ?? COS_TRAIN;
   const question = spec.ask?.(params) ?? "";
   if (question) {
     if (!deps.hasUI) return `REFUSED: ${spec.name} needs the person's agreement, and there is no one to ask here.`;
     if (!(await deps.confirm("COS training", question))) return `DECLINED: the person said no to ${spec.name}. Do not try again unless they ask.`;
+    if (deps.signal?.aborted) return `ABORTED: ${spec.name} was stopped.`;
   }
   if (!existsSync(bin)) return "cos-train is not installed: run install.sh";
-  const r = await deps.exec(bin, ["--json", ...spec.args(params)], spec.timeout);
-  const out = r.out.trim();
+  const r = await deps.exec(bin, ["--json", ...spec.args(params)], spec.timeout, deps.signal);
+  if (deps.signal?.aborted) return `ABORTED: ${spec.name} was stopped.`;
+  const out = (r.code === 0 ? (r.out ?? "") : [r.out, r.err].filter(Boolean).join("\n")).trim();
   return (r.code === 0 ? "" : `FAILED (exit ${r.code}): `) + (out.length > 6000 ? out.slice(0, 6000) + "\n...[truncated]" : out || "(no output)");
 }
 
@@ -175,20 +189,29 @@ export async function runTool(spec: ToolSpec, params: Record<string, any>, deps:
 export function wire(pi: any, params: Record<string, unknown>): void {
   let last = freshExchange();
   let current = freshExchange();
+  let runFailed = false;
   let note = "";
   let noteSent = false;
+  let sentNote: string | null = null;                               // the last training-rules content added to this conversation
   let shownIds: string[] = [];
-  const exec: Exec = async (cmd: string, args: string[], timeout: number) => {
+  const exec: Exec = async (cmd: string, args: string[], timeout: number, signal?: AbortSignal) => {
     try {
-      const r = await pi.exec(cmd, args, { timeout });
-      return { code: r.code ?? 1, out: `${r.stdout ?? ""}${r.stderr ? "\n" + r.stderr : ""}` };
+      const r = await pi.exec(cmd, args, { timeout, ...(signal ? { signal } : {}) });
+      return { code: r.code ?? 1, out: r.stdout ?? "", err: r.stderr ?? "" };
     } catch (e) {
-      return { code: 127, out: `${cmd} failed to run: ${e instanceof Error ? e.message : String(e)}` };
+      if (signal?.aborted) return { code: 130, out: "", err: `${cmd}: aborted` };
+      return { code: 127, out: "", err: `${cmd} failed to run: ${e instanceof Error ? e.message : String(e)}` };
     }
   };
-  const refreshNote = async () => { note = await rulesNote(exec); noteSent = false; };
+  const refreshNote = async () => {
+    const next = await rulesNote(exec);
+    if (next !== note) { note = next; noteSent = false; }
+  };
 
-  pi.on("session_start", async () => { last = freshExchange(); current = freshExchange(); shownIds = []; await refreshNote(); });
+  pi.on("session_start", async () => {
+    last = freshExchange(); current = freshExchange(); shownIds = []; runFailed = false; noteSent = false; sentNote = null;
+    await refreshNote();
+  });
   pi.on("session_compact", async () => { noteSent = false; });       // the summary may have dropped the note
 
   // the train mode's tools are offered only in the train mode, so other modes' prompts stay short
@@ -207,24 +230,39 @@ export function wire(pi: any, params: Record<string, unknown>): void {
     }
     if (event.messageType !== "user") return undefined;
     current = { ...freshExchange(event.prompt ?? ""), mode: current.mode, packs: current.packs };
-    if (!note || noteSent) return undefined;
+    runFailed = false;
+    if (noteSent || (!note && sentNote === null)) return undefined;
+    const content = note
+      ? (sentNote !== null && sentNote !== note ? SUPERSEDED_NOTE + note : note)
+      : NO_RULES_NOTE;
     noteSent = true;
-    return { message: { customType: NOTE_TYPE, content: note, display: false } };
+    sentNote = note;
+    return { message: { customType: NOTE_TYPE, content, display: false } };
   });
   pi.on("tool_result", async (event) => {
     current.tools.push(event.toolName);
-    if (SEARCH_TOOLS.has(event.toolName) && !event.isError) current.searched = true;
+    if (SEARCH_TOOLS.has(event.toolName) && !searchFailed(event)) current.searched = true;
     return undefined;
   });
   pi.on("message_end", async (event) => {
-    const m = event.message as { role?: string; content?: unknown };
+    const m = event.message as { role?: string; content?: unknown; stopReason?: string };
     if (m?.role !== "assistant" || !Array.isArray(m.content)) return undefined;
+    if (m.stopReason === "error" || m.stopReason === "aborted") { runFailed = true; current.reply = ""; return undefined; }
+    if (m.stopReason === "toolUse" || m.stopReason === "pending" || m.stopReason === "deferred") {
+      current.reply = "";                                           // a preamble before tools is not the answer
+      return undefined;
+    }
     const t = (m.content as Array<{ type?: string; text?: string }>).filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n").trim();
     if (t) current.reply = t;
     return undefined;
   });
+  pi.on("agent_before_settle", async (event) => {
+    const outcome = (event as { outcome?: string }).outcome;
+    if (outcome && outcome !== "completed") runFailed = true;
+    return undefined;
+  });
   pi.on("agent_settled", async (event) => {
-    if ((event as { aborted?: boolean }).aborted || !current.prompt || !current.reply) return;
+    if ((event as { aborted?: boolean }).aborted || runFailed || !current.prompt || !current.reply) return;
     last = { ...current, complete: true };
   });
 
@@ -248,10 +286,17 @@ export function wire(pi: any, params: Record<string, unknown>): void {
       const r = await exec(COS_TRAIN, ["--json", "rules", "propose", "--source", "pref", "--", text], 30_000);
       let id = "";
       try { id = JSON.parse(r.out).id ?? ""; } catch { /* reported below */ }
-      if (!id) { ctx.ui.notify(`The rule was not saved: ${r.out.trim().slice(0, 300)}`, "warning"); return; }
+      if (r.code !== 0 || !id) {
+        const why = [r.out, r.err].filter(Boolean).join("\n").trim().slice(0, 300) || "no rule id";
+        ctx.ui.notify(`The rule was not saved: ${why}`, "warning"); return;
+      }
       const now = ctx.hasUI && await ctx.ui.confirm("COS rule", `Use "${text}" from now on, untested? (No: keep it proposed; /train test ${id} tests it first.)`);
       if (now) {
-        await exec(COS_TRAIN, ["rules", "activate", id, "--force"], 30_000);
+        const activated = await exec(COS_TRAIN, ["rules", "activate", id, "--force"], 30_000);
+        if (activated.code !== 0) {
+          const why = [activated.out, activated.err].filter(Boolean).join("\n").trim().slice(0, 300) || "no response";
+          ctx.ui.notify(`The rule was not activated: ${why}`, "warning"); return;
+        }
         await refreshNote();
         ctx.ui.notify(`${id} is active from your next question.`, "info");
       } else {
@@ -264,7 +309,12 @@ export function wire(pi: any, params: Record<string, unknown>): void {
     description: "Your newest feedback records (/feedback forget N deletes one)",
     handler: async (args: string, ctx: any) => {
       const m = args.trim().match(/^forget\s+(\d+)$/);
-      if (m) { ctx.ui.notify(forgetFeedback(Number(m[1]), shownIds), "info"); shownIds = []; return; }
+      if (m) {
+        const result = forgetFeedback(Number(m[1]), shownIds);
+        ctx.ui.notify(result, "info");
+        if (result.startsWith("Deleted ")) shownIds = [];
+        return;
+      }
       const l = listFeedback(readFeedback());
       shownIds = l.ids;
       ctx.ui.notify(l.text, "info");
@@ -280,9 +330,9 @@ export function wire(pi: any, params: Record<string, unknown>): void {
       defaultActive: false,
       async execute(_id: string, p: Record<string, any>, signal: AbortSignal | undefined, _u: unknown, ctx: any) {
         const text = await runTool(spec, p, {
-          exec, hasUI: ctx.hasUI, confirm: (title: string, message: string) => ctx.ui.confirm(title, message, { signal }),
+          exec, hasUI: ctx.hasUI, signal, confirm: (title: string, message: string) => ctx.ui.confirm(title, message, { signal }),
         });
-        if (spec.name === "rule_activate" && !text.startsWith("FAILED") && !text.startsWith("DECLINED")) await refreshNote();
+        if (spec.name === "rule_activate" && !/^(?:FAILED|DECLINED|REFUSED|ABORTED)/.test(text)) await refreshNote();
         return { content: [{ type: "text" as const, text }], details: {} };
       },
     });

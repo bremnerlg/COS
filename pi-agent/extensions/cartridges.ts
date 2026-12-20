@@ -445,7 +445,8 @@ export default function (pi: ExtensionAPI) {
       else run.verifiedOk.delete(p);
     }
     if (name === "vote" && !event.isError && /\(STRONG\)/.test(out)) run.strongVote = true;
-    if (OUTSIDE_SEARCH.has(name) && !event.isError) run.searched = true;
+    const failedCard = event.isError || /^lookup failed/.test(out) || (event as { details?: { tier?: string } }).details?.tier === "ERROR";
+    if (OUTSIDE_SEARCH.has(name) && !failedCard) run.searched = true;
     return undefined;
   });
 

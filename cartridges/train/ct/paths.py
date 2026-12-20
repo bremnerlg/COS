@@ -19,12 +19,13 @@ CART = os.path.join(HOME, ".local/share/cartridges")
 CART_EVAL = os.path.join(CART, "bin/cart-eval")
 PROFILES = os.path.join(HOME, ".local/share/llm-models/profiles")
 MODELS_DIR = os.path.join(HOME, ".local/share/llm-models")
-PROFILE_STATE = os.path.join(HOME, ".local/state/qwen-server/profile")   # the profile the server runs
+STATE_HOME = os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state")
+PROFILE_STATE = os.path.join(STATE_HOME, "qwen-server/profile")   # the profile the server runs
 SERVER_KEY = os.environ.get("COS_SERVER_KEY") or os.path.join(HOME, ".config/cos/server.key")
 ENV_FILE = os.path.join(HOME, ".config/cos/env")
 AGENT_DIR = os.environ.get("COS_AGENT_DIR") or os.path.join(HOME, ".local/share/cos/agent")
 
-LIVE_PORT = int(os.environ.get("COS_LLM_PORT", 9931))       # the model server COS talks to
+LIVE_PORT = int(os.environ.get("QWEN_PORT", 9931))       # the model server COS talks to
 CANDIDATE_PORT = int(os.environ.get("COS_TRAIN_PORT", 9932))  # a candidate adapter under evaluation
 
 DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")   # prompts shipped with COS

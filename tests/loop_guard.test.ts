@@ -87,5 +87,8 @@ test("web_search asks for at most 4 results, and web output is cut to 3,000 char
   const own = "b".repeat(5_000) + "\n\n[Output truncated: 10 of 90 lines (5 KB of 50 KB). Full text saved to: /tmp/page.md]";
   const r2 = await emit("tool_result", { toolName: "web_fetch", toolCallId: "w5", content: [{ type: "text", text: own }] });
   assert.match(r2.content[0].text, /the full text is in \/tmp\/page\.md /);
+  const searchOwn = "c".repeat(5_000) + "\n\n[Output truncated: 10 of 90 lines. Full results saved to: /tmp/results.md]";
+  const r3 = await emit("tool_result", { toolName: "web_search", toolCallId: "w6", content: [{ type: "text", text: searchOwn }] });
+  assert.match(r3.content[0].text, /the full text is in \/tmp\/results\.md /);
   assert.equal(await emit("tool_result", { toolName: "web_fetch", toolCallId: "w4", content: [{ type: "text", text: "short" }] }), undefined);
 });

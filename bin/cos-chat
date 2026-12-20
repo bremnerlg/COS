@@ -209,7 +209,7 @@ def prompt_text(req):
     text = (req.get("text") or "").strip()
     parts = []
     for a in req.get("attachments") or []:
-        body, name = a.get("text", ""), re.sub(r"\W", "", a.get("name") or "") or "attachment"
+        body, name = a.get("text", ""), re.sub(r"[^A-Za-z0-9_]", "", a.get("name") or "") or "attachment"
         if len(body) > ATTACH_MAX:
             path = os.path.join(RUN, f"attach-{int(time.time() * 1000)}.txt")
             open(path, "w").write(body)

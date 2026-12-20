@@ -451,11 +451,12 @@ export default function (pi: ExtensionAPI) {
     return undefined;
   });
 
-  // web output cut to WEB_MAX characters, with where to read the rest: web_fetch's own "Full text saved to" path when
-  // it gave one (it comes last, so the cut would drop it), else a file written here, readable by this user only (the
-  // temporary folder is shared; "wx" never writes through a file or link someone else left under that name)
+  // web output cut to WEB_MAX characters, with where to read the rest: web_fetch's "Full text saved to" or web_search's
+  // "Full results saved to" path when it gave one (it comes last, so the cut would drop it), else a file written here,
+  // readable by this user only (the temporary folder is shared; "wx" never writes through a file or link someone left
+  // under that name)
   const webCut = (all: string, callId: string) => {
-    let saved = all.match(/Full text saved to: (\S+?)\]?\s*$/)?.[1];
+    let saved = all.match(/(?:Full text|Full results) saved to: (\S+?)\]?\s*$/)?.[1];
     if (!saved) {
       try {
         saved = join(tmpdir(), `cos-web-${callId.replace(/[^\w-]/g, "")}-${process.pid}-${Date.now()}.md`);

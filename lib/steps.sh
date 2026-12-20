@@ -905,7 +905,7 @@ install_all() {
     log "== $_ency_step"; "step_$_ency_step" || die "step $_ency_step failed (re-run install.sh to resume)"; mark_done "$_ency_step"
   done
   lookup_report
-  log "COS is installed. Start it with: cos"
+  log "COS is installed. Start it with: cos (or take the tour: cos tour)"
   path_setup
 }
 

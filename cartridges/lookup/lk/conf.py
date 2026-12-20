@@ -54,7 +54,7 @@ PARK_LOCK = f"{STATE}/park.lock"                # one lookup at a time parks the
 LLAMA = llama_dir()
 LLAMA_DEVICE = setting("LLAMA_DEVICE")                # e.g. CUDA0 or Vulkan1: the GPU the installer chose
 LLM, RERANK, EMBED = 9931, 9932, 9933            # model server (existing), reranker, query embedder
-SERVER_KEY = os.path.join(HOME, ".config/cos/server.key")   # the model server's key (qwen-server makes it)
+SERVER_KEY = setting("COS_SERVER_KEY", os.path.join(HOME, ".config/cos/server.key"))   # the model server's key (qwen-server makes it)
 RERANK_EN, RERANK_ML = "gte-reranker-modernbert-base-Q8_0.gguf", "multilingual-reranker-small-v1.2-Q8_0.gguf"
 EMBED_MODEL = "bekko-embedding-v1-a25m-Q8_0.gguf"
 

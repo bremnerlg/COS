@@ -76,7 +76,7 @@ Item {
     var payload = Model.payload(payloadJson, root.runDir)
     root.opened = true
     if (!root.busy) {
-      root.phase = "input"; root.request = payload.text; root.note = ""
+      root.phase = "input"; root.request = payload.text; root.note = ""; root.rateable = false
       if (payload.attach) { root.attach = payload.attach; root.attachName = payload.attachName }
     }
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
@@ -110,7 +110,7 @@ Item {
   }
 
   function submit() {
-    if (root.phase === "result") { root.stopSpeaking(); root.phase = "input"; root.request = ""; root.note = ""; return }
+    if (root.phase === "result") { root.stopSpeaking(); root.phase = "input"; root.request = ""; root.note = ""; root.rateable = false; return }
     var text = root.request.trim()
     if (!text && !root.attach) { root.dismiss(); return }
     root.asked = text || strings.t(root.attachName === "screen" ? "explainScreen" : "explainSelection")
@@ -133,7 +133,7 @@ Item {
     else if (r.kind === "confirm") root.confirmation = { id: r.id, title: r.title, message: r.message }
     else if (r.kind === "notice") root.note = r.text
     else if (r.kind === "final") {
-      root.gotFinal = true; root.session = r.session || root.session; root.rateable = r.session !== ""; root.show(r)
+      root.gotFinal = true; root.session = r.session || ""; root.rateable = root.session !== ""; root.show(r)
     }
   }
 
@@ -157,6 +157,7 @@ Item {
     root.stopSpeaking()
     run([root.cosDesktop, "new"])
     root.history = []; root.session = ""; root.request = ""; root.resultText = ""; root.note = ""
+    root.rateable = false
     root.phase = "input"
   }
 
@@ -185,12 +186,13 @@ Item {
     root.dismiss()
   }
 
-  function background() {
+  function researchInBackground() {
     var text = root.request.trim()
     if (!text || root.busy) return
     run([root.cosJob, "add", text])
     root.asked = text; root.request = ""
     root.resultText = strings.t("queued"); root.resultOk = true; root.note = ""
+    root.session = ""; root.rateable = false
     root.phase = "result"
   }
 
@@ -271,11 +273,11 @@ Item {
           } else if (ctrl && (event.key === Qt.Key_G || event.key === Qt.Key_X)) {
             root.rate(event.key === Qt.Key_G)
           } else if (ctrl && event.key === Qt.Key_B) {
-            if (root.phase === "input") root.background()
+            if (root.phase === "input") root.researchInBackground()
           } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             if (!root.busy) root.submit()
           } else if (root.phase === "result" && printable && !ctrl) {
-            root.stopSpeaking(); root.phase = "input"; root.note = ""; root.request = event.text   // a follow-up
+            root.stopSpeaking(); root.phase = "input"; root.note = ""; root.rateable = false; root.request = event.text   // a follow-up
           } else if (root.phase !== "input") {
             // nothing to edit while COS works or an answer shows
           } else if (Util.editsFilter(event, root.request)) {

@@ -5,7 +5,7 @@
  *   /feedback        the newest records; /feedback forget N deletes one
  * Active rules reach every conversation as one hidden note (notes-first puts it before the question). In the train
  * mode (/train, /mode train) COS gets tools that run cos-train: summarise feedback, propose and test rules, build
- * datasets, train, evaluate and deploy adapters. Tools that stop the model server, train or deploy ask first.
+ * datasets, train and deploy adapters. Tools that stop the model server, train or deploy ask first.
  * COS_TRAIN_DUMP_PROMPT=FILE writes the system prompt to FILE (cos-train's over-refusal benchmark uses COS's own).
  * The behaviour lives in logic.ts (wire); this file gives it the tools' parameter schemas.
  */
@@ -32,11 +32,13 @@ const PARAMS: Record<string, ReturnType<typeof Type.Object>> = {
   job_create: Type.Object({
     slot: Type.String(), method: Type.String({ description: "sft or dpo" }), dataset: Type.String({ description: "ds-N" }),
     target: Type.Optional(Type.String({ description: "local (default) or colab" })),
-    max_steps: Type.Optional(Type.Number({ description: "stop after this many steps (a short trial)" })),
+    rank: Type.Optional(Type.Number({ description: "LoRA rank (default 8)" })),
+    lr: Type.Optional(Type.Number({ description: "learning rate (default depends on method)" })),
+    epochs: Type.Optional(Type.Number({ description: "training epochs (default 2)" })),
+    max_steps: Type.Optional(Type.Number({ description: "stop after this many optimizer steps (a short trial)" })),
   }),
   job_run: Type.Object({ id: Type.String({ description: "job-N" }) }),
   job_status: Type.Object({ id: Type.Optional(Type.String()) }),
-  eval_run: Type.Object({ id: Type.String({ description: "job-N" }) }),
   deploy: Type.Object({ id: Type.String({ description: "job-N" }), name: Type.String({ description: "short name: lower-case letters, digits, dashes" }) }),
   rollback: Type.Object({}),
 };

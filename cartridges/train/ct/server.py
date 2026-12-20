@@ -62,12 +62,25 @@ def profile_value(name, flag):
     return ""
 
 
+TUNED_CTX = 32768       # tuned profiles leave VRAM headroom for the adapter and CUDA graphs on small cards
+TUNED_UBATCH = 128
+
+
 def write_profile(name, base, lora):
     """A new profile NAME: the profile BASE with the adapter LORA loaded (qwen-server turns 'lora PATH' into
-    --lora PATH). An existing lora line in BASE is replaced. Returns the file written."""
+    --lora PATH). An existing lora line in BASE is replaced; ctx-size and ubatch-size are capped (TUNED_CTX, TUNED_UBATCH)
+    so the extra adapter memory still fits on a small card. Returns the file written."""
     lines = [l for l in profile_lines(base) if l.strip().partition(" ")[0] != "lora"]
     if not lines: raise FileNotFoundError(f"no profile {base} in {paths.PROFILES}")
     rest = lines[1:] if lines[0].startswith("#") else lines           # the first comment line is the description
+
+    def cap(line, flag, limit):
+        """Clamp an integer profile flag to at most LIMIT (other lines are kept as they are)."""
+        k, sep, v = line.strip().partition(" ")
+        if k != flag or not sep: return line
+        try: return f"{flag} {min(int(v.strip()), limit)}"
+        except ValueError: return line
+    rest = [cap(cap(l, "ctx-size", TUNED_CTX), "ubatch-size", TUNED_UBATCH) for l in rest]
     body = [f"# {name}: the {base} profile with the adapter {os.path.basename(lora)} (written by cos-train)",
             *rest, f"lora {lora}"]
     path = profile_path(name)

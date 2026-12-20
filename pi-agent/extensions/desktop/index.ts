@@ -46,7 +46,9 @@ export function summary(r: Result): string {
 
 /** a few words to say after an instant command */
 export function spoken(r: Result): string {
-  return r.ok ? SPOKEN_DONE[r.action] ?? "Done." : `Not done: ${(r.error || "it failed").split(";")[0]}.`;
+  if (!r.ok) return `Not done: ${(r.error || "it failed").split(";")[0]}.`;
+  if (r.action === "time" && r.observation) return r.observation;
+  return SPOKEN_DONE[r.action] ?? "Done.";
 }
 
 function loadReflex(): boolean {
@@ -79,7 +81,8 @@ export default function (pi: ExtensionAPI) {
     const r = await run(["do", text]);
     if (!r.command) return { action: "continue" };                // not a desktop command: the model answers
     const line = summary(r);
-    pi.sendMessage({ customType: "desktop", content: `[desktop] "${text}": ${line}`, display: true, details: r });
+    pi.sendMessage({ customType: "desktop", content: `[desktop] "${text}": ${line}`, display: true, details: r },
+      { triggerTurn: false });
     ctx?.ui?.notify?.(line, r.ok ? "info" : "warning");
     pi.events?.emit(SAY_EVENT, spoken(r));
     return { action: "handled" };

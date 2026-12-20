@@ -23,6 +23,13 @@ class EnvFile(unittest.TestCase):
                 self.assertEqual(conf.setting("LOOKUP_BOOKS", "/default"), "/from/file")
                 self.assertEqual(conf.setting("MISSING", "/default"), "/default")
 
+    def test_the_server_key_can_be_set_with_cos_server_key(self):
+        with mock.patch.dict(conf._ENV, {"COS_SERVER_KEY": "/from/file.key"}, clear=True):
+            with mock.patch.dict(os.environ, {"COS_SERVER_KEY": "/from/env.key"}):
+                self.assertEqual(conf.setting("COS_SERVER_KEY", "/default.key"), "/from/env.key")
+            with mock.patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(conf.setting("COS_SERVER_KEY", "/default.key"), "/from/file.key")
+
 
 class DataFolders(unittest.TestCase):
     def test_archive_and_index_folders(self):

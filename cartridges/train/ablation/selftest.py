@@ -19,6 +19,11 @@ def main():
     hooks.re_ablate(torch.nn.ModuleDict({"o_proj": writer}), r)
     expect = maths.orthogonalize_rows_out(w.tolist(), r.tolist())
     results.append(("re_ablate matches the maths", torch.allclose(writer.weight, torch.tensor(expect), atol=1e-5)))
+    try:
+        hooks.unit(torch.zeros(d))
+        results.append(("unit refuses the zero vector", False))
+    except ValueError:
+        results.append(("unit refuses the zero vector", True))
     x = torch.randn(4)
     results.append(("an ablated writer cannot write along r", abs(float(r @ writer(x).detach())) < 1e-5))
 

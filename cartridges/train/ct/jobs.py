@@ -62,7 +62,8 @@ def all_jobs():
 
 
 def create(slot, method, ds_id, target="local", **kw):
-    """Make a job from a dataset; its base identity must be the one the dataset was built for. Returns the record."""
+    """Make a job from a dataset; its base identity must be the one the dataset was built for and a direction file,
+    when given, must exist (it is stored as an absolute path so the detached worker can load it). Returns the record."""
     if method not in ("sft", "dpo"): raise ValueError("method is sft or dpo")
     if target not in ("local", "colab"): raise ValueError("target is local or colab")
     manifest = dataset.load(ds_id)
@@ -72,6 +73,12 @@ def create(slot, method, ds_id, target="local", **kw):
     identity = server.base_identity(slot)
     if identity["sha256"] != manifest["base_identity"]["sha256"]:
         raise ValueError(f"the {slot} model changed since {ds_id} was built: build the dataset again")
+    if kw.get("direction"):
+        direction = os.path.abspath(os.path.expanduser(kw["direction"]))
+        if not os.path.isfile(direction): raise FileNotFoundError(f"no direction file {direction}")
+        kw["direction"] = direction
+    for key, low in (("rank", 1), ("epochs", 1), ("max_steps", 0)):
+        if kw.get(key) is not None and kw[key] < low: raise ValueError(f"{key} must be {low} or more")
     os.makedirs(paths.JOBS, mode=0o700, exist_ok=True)
     jid = store.new_id("job", os.listdir(paths.JOBS))
     os.makedirs(job_dir(jid))
@@ -162,27 +169,41 @@ def run_one(jid, trainer=None):
     if live: server.qwen("stop")
     d = job_dir(jid)
     log_file = os.path.join(d, "train.log")
+    result_file = os.path.join(d, "result.json")
+    try:
+        os.remove(result_file)                                     # never read a previous run's result after a crash
+    except OSError:
+        pass
+    exception_error = ""
     try:
         if trainer:
             code = trainer(d, log_file)
         else:
+            compile_dir = os.path.join(paths.STATE, "compiled_cache")
+            os.makedirs(compile_dir, exist_ok=True)
+            env = {**os.environ, "UNSLOTH_COMPILE_LOCATION": compile_dir}
             with open(log_file, "w") as log:
-                code = subprocess.run(["nice", "-n", "10", venv_python() or "python3", RUNNER, d], stdin=subprocess.DEVNULL,
-                                      stdout=log, stderr=subprocess.STDOUT).returncode
+                code = subprocess.run(["nice", "-n", "10", venv_python() or "python3", RUNNER, d], cwd=d, stdin=subprocess.DEVNULL,
+                                      stdout=log, stderr=subprocess.STDOUT, env=env).returncode
+    except Exception as e:                                         # a crashed trainer fails the job and still restarts the server
+        code = 1
+        exception_error = f"{type(e).__name__}: {e}"
     finally:
         if live: server.qwen("start", live)
     try:
-        with open(os.path.join(d, "result.json"), encoding="utf8") as f:
+        with open(result_file, encoding="utf8") as f:
             result = json.load(f)
+        if not isinstance(result, dict): raise ValueError("result is not an object")
     except (OSError, ValueError):
-        result = {"ok": False, "error": f"the trainer exited {code} without a result (see {log_file})"}
+        result = {"ok": False, "error": exception_error or f"the trainer exited {code} without a result (see {log_file})"}
     job = load(jid)
-    if result.get("ok") and os.path.exists(result.get("adapter", "")):
+    adapter_from_trainer = result.get("adapter") if isinstance(result.get("adapter"), str) else ""
+    if result.get("ok") and adapter_from_trainer and os.path.exists(adapter_from_trainer):
         os.makedirs(paths.ADAPTERS, mode=0o700, exist_ok=True)
         adapter = os.path.join(paths.ADAPTERS, f"{jid}.gguf")
-        shutil.copyfile(result["adapter"], adapter)
+        shutil.copyfile(adapter_from_trainer, adapter)
         job.update(status="trained", adapter=adapter, finished=store.now(),
-                   metrics={k: result.get(k) for k in ("steps", "seconds_per_step", "peak_vram_mib", "loss")})
+                   metrics={k: result.get(k) for k in ("steps", "seconds_per_step", "peak_vram_mib", "loss", "max_seq_length")})
         notify("COS training done", f"{jid}: {result.get('steps')} steps, loss {result.get('loss')}. "
                f"Next: cos-train eval {jid}")
     else:
@@ -261,19 +282,30 @@ def import_result(jid, zpath):
     job's. Returns the job record."""
     job = load(jid)
     with tempfile.TemporaryDirectory() as tmp:
-        with zipfile.ZipFile(zpath) as z:
-            names = set(z.namelist())
-            if not {"result.json", "adapter.gguf"} <= names: raise ValueError("not a cos-train result: it needs result.json and adapter.gguf")
-            z.extract("result.json", tmp); z.extract("adapter.gguf", tmp)
-        result = json.load(open(os.path.join(tmp, "result.json")))
+        try:
+            with zipfile.ZipFile(zpath) as z:
+                names = set(z.namelist())
+                if not {"result.json", "adapter.gguf"} <= names: raise ValueError("not a cos-train result: it needs result.json and adapter.gguf")
+                z.extract("result.json", tmp); z.extract("adapter.gguf", tmp)
+        except (OSError, zipfile.BadZipFile) as e:
+            raise ValueError(f"could not read the result zip: {e}") from e
+        try:
+            with open(os.path.join(tmp, "result.json"), encoding="utf8") as f:
+                result = json.load(f)
+        except (OSError, ValueError) as e:
+            raise ValueError(f"result.json is not valid JSON: {e}") from e
+        if not isinstance(result, dict): raise ValueError("result.json is not an object")
         if result.get("job") != jid: raise ValueError(f"this result is for {result.get('job')}, not {jid}")
+        if not result.get("ok"): raise ValueError(f"the Colab training job failed: {result.get('error', 'unknown')}")
         if (result.get("base_identity") or {}).get("sha256") != job["base_identity"]["sha256"]:
             raise ValueError("the result was trained on a different base model")
         os.makedirs(paths.ADAPTERS, mode=0o700, exist_ok=True)
         adapter = os.path.join(paths.ADAPTERS, f"{jid}.gguf")
         shutil.copyfile(os.path.join(tmp, "adapter.gguf"), adapter)
+    with open(adapter, "rb") as f:
+        adapter_sha = hashlib.sha256(f.read()).hexdigest()
     job.update(status="trained", adapter=adapter, finished=store.now(),
-               metrics={k: result.get(k) for k in ("steps", "seconds_per_step", "peak_vram_mib", "loss")},
-               adapter_sha256=hashlib.sha256(open(adapter, "rb").read()).hexdigest())
+               metrics={k: result.get(k) for k in ("steps", "seconds_per_step", "peak_vram_mib", "loss", "max_seq_length")},
+               adapter_sha256=adapter_sha)
     save(job)
     return job

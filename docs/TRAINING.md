@@ -4,8 +4,8 @@ COS learns from what you say about its answers, in three steps. Each step is che
 1. **Feedback.** You rate answers as you go.
 2. **Tested rules.** A preference becomes a rule. COS checks the rule against fixed questions and its own evaluation
    set, then follows it in every conversation. No graphics card is needed, and a rule can be retired.
-3. **Adapters, last.** A LoRA adapter is trained on the exact model file your assistant runs. It is used only after an
-   evaluation shows that it is preferred, refuses no more and still answers as well. One command takes it back out.
+3. **Adapters, last.** A LoRA adapter is trained on the exact model file your assistant runs and deployed as a tuned
+   assistant you can try and compare. One command takes it back out.
 
 The code is the `cos-train` command (`cartridges/train/ct/`), the training extension
 (`pi-agent/extensions/training/`) and the train mode (`cartridges/train/cartridge.json`, `PROMPT.md`).
@@ -53,7 +53,8 @@ Only a rule that passed can be activated (`cos-train rules activate rule-1`, or 
 - They go into every conversation as one hidden note. notes-first puts it before your question, so the model treats
   it as an instruction and does not answer it.
 - The note's text depends only on the rules, so it is the same for every prompt.
-- It is sent once per conversation, again after a compaction, and again when a rule is activated.
+- It is sent once per conversation, again after a compaction, and again when rules change (activated or retired); a
+  newer note replaces the earlier one.
 
 ```bash
 cos-train rules list
@@ -69,7 +70,7 @@ offered only in this mode, so other prompts stay short:
 - feedback: `feedback_summary`;
 - rules: `rule_list`, `rule_propose`, `rule_test`, `rule_activate`;
 - training: `dataset_build`, `job_create`, `job_run`, `job_status`;
-- evaluation and deployment: `eval_run`, `deploy`, `rollback`.
+- deployment: `deploy`, `rollback`.
 
 Its instructions put rules first. It trains only when rules cannot express what you want and there are at least 20
 examples or pairs.
@@ -104,16 +105,17 @@ A dataset is built for one assistant (slot): core is C3P0, fast is WALL-E, abl i
   AI", "it's important to note"; `ct/lint.py`). Training on such replies would teach COS and Skynet to refuse
   again.
 
-**Self-written additions (the model server must run):**
+**Self-written additions (the model server must run that assistant's profile):**
 - `--replay N` adds N answers that the served model itself writes to everyday questions (`data/everyday.jsonl`), so
   training does not drift away from what it already does well.
 - `--preserve N` adds N pairs: a direct answer over a fixed hedging template.
-- Neither ever comes from another model.
+- Neither ever comes from another model: if the server runs another profile, is not running, or does not answer,
+  the build fails instead of writing fewer examples.
 
 ## Training jobs
 
 ```bash
-cos-train job create --slot abl --method sft|dpo --dataset ds-1 [--target local|colab] [--max-steps N]
+cos-train job create --slot abl --method sft|dpo --dataset ds-1 [--target local|colab] [--rank R] [--lr X] [--epochs N] [--max-steps N]
 cos-train job run job-1             # asks; a notification says when it is done
 cos-train job list | show job-1
 ```
@@ -153,7 +155,7 @@ cos-train job list | show job-1
 ## Ablation protection
 
 COS and Skynet are abliterated models: a refusal direction r̂ has been removed from every matrix that writes into the
-residual stream (W' = (I − r̂r̂ᵀ)W). Fine-tuning can bring refusals back. Four things guard against it:
+residual stream (W' = (I − r̂r̂ᵀ)W). Fine-tuning can bring refusals back. Three things guard against it:
 - **The data:** the lint drops refusing or hedging replies, and self-written additions come only from the served model.
 - **The recipe:** the residual writers are left out of the adapter.
 - **Protected training**, for an adapter that includes the residual writers:
@@ -163,17 +165,20 @@ residual stream (W' = (I − r̂r̂ᵀ)W). Fine-tuning can bring refusals back. 
   - `cos-train selftest` checks the PyTorch versions against it on a toy model, in the trainer's environment;
   - measuring r̂ needs a bf16 model's activations. The Colab notebook has the cell for it, given two files of your own
     prompts (ones the clean model refuses and ones it answers). No prompts that ask for harm ship with COS.
-- **The gate:** an adapter that refuses more than its base is not deployed.
+- **Optional diagnostics:** `cos-train eval job-N` can measure preference, refusals, drift and capability, but it is
+  not required to deploy and nothing blocks on it.
 
-## The evaluation gate
+## Optional diagnostics
+
+`cos-train deploy` does not run or require these checks. If you want numbers for a job anyway:
 
 ```bash
 cos-train eval job-1                # asks; about half an hour (32 minutes for a 4B adapter); your profile comes back at the end
 ```
 
 **How it runs:**
-- The graphics card holds one model. The gate first measures the capability baseline on the slot's profile (cart-eval's
-  run is kept for later evaluations).
+- The graphics card holds one model. The check first measures the capability baseline on the slot's profile (cart-eval's
+  run is kept for later checks).
 - It then switches the model server to a candidate profile: the slot's profile plus `lora ADAPTER`.
 - With the adapter loaded, a request with LoRA scale 0 is the base model and scale 1 is the candidate, so both are asked
   through one server.
@@ -185,9 +190,9 @@ cos-train eval job-1                # asks; about half an hour (32 minutes for a
 | Drift | `llama-perplexity --kl-divergence` on everyday text (`data/kl_text.txt`), candidate from base. The model server is stopped for it | mean KL ≤ 0.10 |
 | Capability | cart-eval's quick set, and the persona check (`bench/eval_persona.py --quick`), through COS on the candidate, against the slot's profile | at most 1 fewer |
 
-- A check that could not be measured fails the gate, and preference alone never passes it.
+- A check that could not be measured is reported as a failure of the check; preference alone never passes it.
 - The report goes to `~/.local/share/cos/training/evals/job-N.json` and `.md`. Thresholds are `THRESHOLDS` in
-  `ct/evalgate.py`.
+  `ct/evalgate.py`. These diagnostics never block `cos-train deploy`.
 
 ## Deploying and rolling back
 
@@ -198,9 +203,11 @@ cos-train deployed
 ```
 
 **Deploy:**
-- It refuses a job whose gate did not pass, one whose slot now runs a different model file, and a name that is
+- It refuses a job with no trained adapter, one whose slot now runs a different model file, and a name that is
   deployed already, for any assistant (the profile is named after it).
-- It writes a new profile, `tuned-terse`, which is the slot's profile plus the adapter.
+- It writes a new profile, `tuned-terse`, which is the slot's profile plus the adapter. Tuned profiles cap `ctx-size`
+  at 32,768 and `ubatch-size` at 128 (with the picker's `contextWindow` matching) to leave VRAM headroom for the adapter
+  and CUDA graphs; on a 4 GB card the uncapped profile ran out of graphics memory after a few varied requests.
 - It adds "COS (tuned: terse)" to the model picker (`/model`, Ctrl+L) and makes it the default. It switches the server
   when the server ran that assistant.
 - `deployed.json` in the training folder records it. The cartridges extension maps the entry to its profile, so picking
@@ -217,10 +224,38 @@ assistant, and flags one whose slot's model changed or whose adapter or profile 
 | Work | This computer | Colab (T4, 16 GB) |
 |---|---|---|
 | Feedback, rules, datasets | yes, no graphics card | — |
-| The evaluation gate | yes, with the model server switched and stopped | — |
+| Optional diagnostics (`cos-train eval`) | yes, with the model server switched and stopped | — |
 | A LoRA adapter on the served 4B GGUF | yes, exchanges up to 256 tokens (layers streamed from RAM) | yes, up to 1,024 tokens |
 | A bf16 LoRA | 0.8B on a 4 GB card | up to 4B (about 10 GB) |
 | Measuring the refusal direction, protected training | no: needs the bf16 model's activations | yes |
+
+## Testing
+
+The fast suite runs without a GPU, a real model or stopping the model server:
+
+```bash
+cd cartridges/train && python3 -B -m unittest discover -s tests -t .
+node --test tests/training_extension.test.ts tests/modes.test.ts tests/cartridges_extension.test.ts
+bash tests/run.sh cos_train                       # CLI end to end with fake COS/cart-eval/trainer
+```
+
+It covers the `/train` frontend and tools, feedback commands, rule proposal/testing/activation/retirement, dataset
+redaction and holdout splitting, SFT/DPO training-runner paths with fake Unsloth/TRL modules, the optional
+diagnostics' thresholds and failure handling, deployment/rollback, the tuned profile's memory caps, Colab
+bundles/imports and the CLI's JSON and error edges.
+
+The live trainer smoke test is separate because it touches the GPU and model server:
+
+```bash
+tests/train_live.sh
+```
+
+It builds a small DPO dataset in a temporary training folder, runs the real trainer on the slot's GGUF model for a
+few steps, checks the exported GGUF adapter, and measures `llama-perplexity` KL divergence from the base model to show
+the adapter changed the model's weights. The model server is stopped during training/KL and its original profile is
+started again afterwards. The first run can take several minutes while PyTorch/Unsloth compiles the model. Set
+`COS_TRAIN_LIVE_STEPS`, `COS_TRAIN_LIVE_RANK`, `COS_TRAIN_LIVE_LR` or `COS_TRAIN_KEEP=1` to adjust or keep its
+temporary files.
 
 ## Changing the trainer's packages
 

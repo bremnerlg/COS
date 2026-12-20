@@ -12,8 +12,10 @@ import torch
 
 
 def unit(v):
-    """v scaled to length 1."""
-    return v / v.norm()
+    """v scaled to length 1 (ValueError for the zero vector, as maths.unit does)."""
+    n = v.norm()
+    if n == 0: raise ValueError("the zero vector has no direction")
+    return v / n
 
 
 @torch.no_grad()

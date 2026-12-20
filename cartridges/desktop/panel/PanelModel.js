@@ -25,6 +25,7 @@ var ATTACH_NAMES = ["selection", "screen"]
 function payload(json, runDir) {
   var p = {}
   try { p = JSON.parse(json || "{}") } catch (e) { p = {} }
+  if (!p || typeof p !== "object") p = {}
   var text = typeof p.text === "string" ? p.text.replace(/[\r\n\t]+/g, " ").trim().slice(0, MAX_REQUEST) : ""
   var grab = typeof p.attach === "string" && runDir && p.attach.indexOf(runDir + "/grab-") === 0 &&
              /^grab-[0-9]+\.txt$/.test(p.attach.slice(runDir.length + 1))

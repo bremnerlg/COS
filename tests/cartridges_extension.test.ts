@@ -170,6 +170,21 @@ test("/mode pins a mode for every prompt until /mode auto; /code applies to one 
   assert.equal(status.get("cos-mode"), "mode: quick");
 });
 
+test("/train applies train mode to one prompt, and /mode train pins it", async () => {
+  await emit("session_start", {}, undefined);
+  const c = { isIdle: () => true, ui: { notify: () => {}, setStatus: (k: string, v: string | undefined) => status.set(k, v) } };
+  await commands.get("train").handler("what does my feedback show?", c);
+  assert.equal(sentPrompts.at(-1), "what does my feedback show?");
+  await ask(sentPrompts.at(-1)!);
+  assert.equal(status.get("cos-mode"), "mode: train");
+  await ask("Who was Ada Lovelace?");
+  assert.equal(status.get("cos-mode"), "mode: quick");
+  await commands.get("mode").handler("train", c);
+  await ask("Who was Ada Lovelace?");
+  assert.equal(status.get("cos-mode"), "mode: train (pinned)");
+  await commands.get("mode").handler("auto", c);
+});
+
 test("a one-shot command while COS answers is refused, and the next prompt is routed as usual", async () => {
   await emit("session_start", {}, undefined);
   const notes: string[] = [];
@@ -286,9 +301,10 @@ test("an answer that cites a link after a lookup becomes a notebook note; others
   mkdirSync(books, { recursive: true }); mkdirSync(join(home, ".config/cos"), { recursive: true });
   writeFileSync(join(home, ".config/cos/env"), `LOOKUP_BOOKS="${books}"\n`);
   const notes = () => { const d = join(books, "COS notebook"); return existsSync(d) ? readdirSync(d, { recursive: true }).map(String).filter((f) => f.endsWith(".md")) : []; };
-  const turn = async (prompt: string, tool: string, answer: string, isError = false) => {
+  const turn = async (prompt: string, tool: string, answer: string, isError = false, details: unknown = undefined,
+                      text = "result") => {
     await ask(prompt);
-    await emit("tool_result", { toolName: tool, input: {}, content: [{ type: "text", text: "result" }], isError });
+    await emit("tool_result", { toolName: tool, input: {}, content: [{ type: "text", text }], isError, details });
     await emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: answer }] } });
     await emit("agent_settled", {});
   };
@@ -306,6 +322,8 @@ test("an answer that cites a link after a lookup becomes a notebook note; others
     await turn("What is 17 times 3?", "math_check", "51 (https://example.org/x)");               // no lookup or web
     await turn("What does a TMP36 measure?", "lookup", "Temperature.");                           // nothing cited
     await turn("What does an LM35 measure?", "lookup", "Temperature, https://example.org/lm35", true);   // lookup failed
+    await turn("What does a BMP280 measure?", "lookup", "Pressure, https://example.org/bmp280", false,
+      { tier: "ERROR" }, "lookup failed: service down");                                                   // failed card
     process.env.COS_NO_NOTEBOOK = "1";                                                              // cos-job saves its own
     await turn("What does a DHT22 measure?", "web_search", "Humidity, https://example.org/dht22");
     assert.equal(notes().length, 1);

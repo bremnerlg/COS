@@ -53,17 +53,14 @@ def save_json(path, doc):
 
 
 def deploy(jid, name, switch=True):
-    """Deploy a job's adapter as a tuned assistant. Refuses when the gate did not pass, the slot's model is no longer
-    the one the adapter was trained on, or the name is deployed already (for any slot: the profile is named after it).
-    Returns the new entry."""
+    """Deploy a job's trained adapter as a tuned assistant. Refuses when the job has no trained adapter, the slot's
+    model is no longer the one the adapter was trained on, or the name is deployed already (for any slot: the profile
+    is named after it). Returns the new entry."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name or ""): raise ValueError("the name is 1-31 lower-case letters, digits or dashes")
     job = jobs.load(jid)
-    try:
-        with open(os.path.join(paths.EVALS, f"{jid}.json"), encoding="utf8") as f:
-            report = json.load(f)
-    except (OSError, ValueError):
-        raise ValueError(f"{jid} has not been evaluated: cos-train eval {jid}")
-    if not report.get("passed"): raise ValueError(f"{jid} failed its evaluation: " + "; ".join(report.get("reasons", [])))
+    adapter = job.get("adapter", "")
+    if not adapter or not os.path.exists(adapter):
+        raise ValueError(f"{jid} has not been trained yet: cos-train job run {jid}")
     slot = job["slot"]
     identity = server.base_identity(slot)
     if identity["sha256"] != job["base_identity"]["sha256"]:
@@ -75,8 +72,6 @@ def deploy(jid, name, switch=True):
     profile = f"tuned-{name}"                                     # one profile per name, whatever the slot
     if any(e["id"] == entry_id or e["profile"] == profile for e in doc["entries"]):
         raise ValueError(f"{name} is already deployed")
-    server.write_profile(profile, slot, job["adapter"])
-
     models = load_json(agent_file("models.json"), None)
     if models is None: raise FileNotFoundError(f"no {agent_file('models.json')}")
     local = models["providers"]["local"]["models"]
@@ -85,7 +80,11 @@ def deploy(jid, name, switch=True):
     assistant = base["name"].split(" (")[0]
     entry = {"id": entry_id, "name": f"{assistant} (tuned: {name})", "profile": profile, "slot": slot,
              "adapter": job["adapter"], "base_identity": identity, "job": jid, "time": store.now()}
-    local.append({**base, "id": entry_id, "name": entry["name"]})
+    server.write_profile(profile, slot, job["adapter"])
+    picker = {**base, "id": entry_id, "name": entry["name"]}
+    if isinstance(picker.get("contextWindow"), (int, float)):
+        picker["contextWindow"] = min(int(picker["contextWindow"]), server.TUNED_CTX)
+    local.append(picker)
     save_json(agent_file("models.json"), models)
 
     settings = load_json(agent_file("settings.json"), {})
@@ -129,6 +128,14 @@ def rollback(switch=True):
         os.unlink(server.profile_path(entry["profile"]))
     except OSError:
         pass
+    if not any(e.get("job") == entry.get("job") for e in doc["entries"]):
+        try:
+            job = jobs.load(entry.get("job"))
+            if job.get("status") == "deployed":
+                job.update(status="trained", deployed_as="")
+                jobs.save(job)
+        except KeyError:
+            pass
     doc["history"].append({"action": "rollback", "id": entry["id"], "time": store.now()})
     write(doc)
     return entry

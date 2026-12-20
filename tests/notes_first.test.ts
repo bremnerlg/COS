@@ -30,6 +30,12 @@ test("other custom messages and notes not following a question stay where they a
   assert.deepEqual(texts(out), ["a", `${LABEL}\nrules`, "q", "gate"]);
 });
 
+test("a newer training-rules note replaces an earlier one", () => {
+  const out = notesFirst([user("q1"), note("training-rules", "old rules"), reply("a1"),
+    user("q2"), note("training-rules", "new rules")]);
+  assert.deepEqual(texts(out), ["q1", "a1", `${LABEL}\nnew rules`, "q2"]);
+});
+
 test("a request with no notes is left alone", async () => {
   let handler: any;
   register({ on: (_e: string, h: any) => (handler = h) } as any);

@@ -40,7 +40,7 @@ test("the summon payload: text on one line and bounded; anything malformed is an
   assert.deepEqual(payload('{"text": "louder", "send": true}'), { text: "louder", send: true, attach: "", attachName: "" });
   assert.deepEqual(payload('{"text": "two\\nlines\\there"}'), { text: "two lines here", send: false, attach: "", attachName: "" });
   assert.equal(M.payload(JSON.stringify({ text: "y".repeat(M.MAX_REQUEST + 10) })).text.length, M.MAX_REQUEST);
-  for (const bad of ["", "{}", "not json", '{"text": 42, "send": "yes"}'])
+  for (const bad of ["", "{}", "null", "not json", '{"text": 42, "send": "yes"}'])
     assert.deepEqual(payload(bad), { text: "", send: false, attach: "", attachName: "" });
 });
 

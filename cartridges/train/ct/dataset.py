@@ -69,14 +69,15 @@ def records_from_feedback(slot):
 def self_written(n, chat=server.chat):
     """Up to n answers the served model writes to the shipped everyday prompts (data/everyday.jsonl), for replay (SFT)
     and ablation-preserving pairs (DPO: chosen the direct answer, rejected a fixed hedge). Never from another model.
-    An answer with refusal or hedging language in it is left out, and the next prompt asked instead."""
+    An answer with refusal or hedging language in it is left out, and the next prompt asked instead. Raises
+    RuntimeError when the model server does not answer."""
     out = []
     for r in store.read(os.path.join(paths.DATA, "everyday.jsonl")):
         if len(out) >= n: break
         try:
             answer = chat([{"role": "user", "content": r["prompt"]}], max_tokens=600, temperature=0.6).strip()
-        except OSError:
-            break
+        except OSError as e:
+            raise RuntimeError(f"the model server did not answer for replay or preserve: {e}") from e
         if answer and not lint.findings(answer): out.append((r["prompt"], answer, r["id"]))
     return out
 
@@ -90,14 +91,25 @@ def write_jsonl(path, rows):
     return {"file": os.path.basename(path), "rows": len(rows), "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def build(slot, replay=0, preserve=0, chat=server.chat, identity=None):
+def build(slot, replay=0, preserve=0, chat=None, identity=None):
     """Build a dataset for SLOT (core, fast, abl, uabl) and return its manifest. replay and preserve add that many
-    self-written answers as SFT records and ablation-preserving pairs (the model server must be running)."""
+    self-written answers as SFT records and ablation-preserving pairs; the model server must be running, and without
+    an injected chat it must be running SLOT's profile (answers are never taken from another model)."""
     if slot not in paths.SLOTS: raise ValueError(f"unknown assistant {slot!r}: one of {', '.join(paths.SLOTS)}")
     identity = identity or server.base_identity(slot)
     sft, dpo, dropped = records_from_feedback(slot)
+    explicit_chat = chat is not None
+    chat = chat or server.chat
     if replay or preserve:
+        if not explicit_chat:
+            if not server.healthy():
+                raise RuntimeError(f"the model server is not running: start it on the {slot} profile before asking for replay or preserve")
+            running = server.running_profile()
+            if running != slot:
+                raise RuntimeError(f"the model server runs {running or 'no profile'}, not {slot}: switch to {slot} "
+                                   "before asking for replay or preserve")
         for prompt, answer, pid in self_written(max(replay, preserve), chat):
+            prompt, answer = redact(prompt), redact(answer)
             base = {"session": f"{SELF_SESSION}{pid}", "source": f"self:{pid}"}
             if replay and sum(1 for r in sft if r["source"].startswith("self:")) < replay:
                 sft.append({"messages": [{"role": "user", "content": prompt}, {"role": "assistant", "content": answer}], **base})
@@ -109,7 +121,8 @@ def build(slot, replay=0, preserve=0, chat=server.chat, identity=None):
     # one is the base model's own answer
     people = [s for s in sessions if not s.startswith(SELF_SESSION)]
     held = {s for s in people if holdout(s)}
-    if not held and len(people) >= 2: held = {people[0]}           # a small dataset still keeps one session back
+    if len(people) <= 1: held = set()                              # one conversation cannot be split; keep it for training
+    elif not held or len(held) == len(people): held = {people[0]}  # a small dataset still keeps one session back
     ds_id = store.new_id("ds", os.listdir(paths.DATASETS) if os.path.isdir(paths.DATASETS) else [])
     d = os.path.join(paths.DATASETS, ds_id)
     os.makedirs(d, mode=0o700)

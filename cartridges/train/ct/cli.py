@@ -15,7 +15,7 @@
   cos-train job list | show ID | import ID ZIP
   cos-train venv [--yes]                make the trainer's environment (asked for on first use)
   cos-train selftest                    the ablation hooks against their maths, in the trainer's environment
-  cos-train eval JOB [--yes] [--skip kl,capability,persona]
+  cos-train eval JOB [--yes] [--skip kl,capability,persona]   optional diagnostics (not needed to deploy)
   cos-train deploy JOB --name NAME [--yes] | rollback [--yes] | deployed
 
 --json prints machine-readable output (the train mode's tools use it). --yes answers the questions about stopping the

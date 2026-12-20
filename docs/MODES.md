@@ -24,7 +24,7 @@ otherwise `lookup`), answers in at most four sentences and ends with links. Rese
 wants two independent sources per key claim and writes a structured report. Design gives two to four options and a
 recommendation. Math computes with `pyrun` and checks a second way. Coding verifies the code and a test of it.
 Train summarises the feedback, proposes and tests rules, and trains an adapter only when a rule cannot express the
-preference. Its tools (`rule_test`, `job_run`, `eval_run`, `deploy` and others, which run `cos-train`) are offered in
+preference. Its tools (`rule_test`, `job_run`, `deploy` and others, which run `cos-train`) are offered in
 the train mode only; see [TRAINING.md](TRAINING.md).
 
 ## How a prompt gets its mode

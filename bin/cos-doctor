@@ -27,7 +27,6 @@ ANSWERS_FILE = os.path.join(HOME, ".config/cos/answers.env")
 IDF = os.path.join(HOME, ".espressif/v6.1/esp-idf")
 IDF_ACTIVATE = os.path.join(HOME, ".espressif/tools/activate_idf_v6.1.sh")
 QWEN_STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state"), "qwen-server")
-SERVER_KEY = os.path.join(HOME, ".config/cos/server.key")                 # made by qwen-server
 PROFILES = os.path.join(HOME, ".local/share/llm-models/profiles")
 BOOK_SOURCES = os.path.join(HOME, ".local/share/llm-models/books-text/.sources.tsv")   # written by books-index
 ZIM_MAGIC = 0x044D495A
@@ -76,16 +75,23 @@ def zim_header(path):
     return h[8:24].hex(), struct.unpack_from("<Q", h, 72)[0] + 16
 
 
+def server_key_path():
+    """The model server's key path: COS_SERVER_KEY (environment or env file), else ~/.config/cos/server.key."""
+    if os.environ.get("COS_SERVER_KEY"): return os.environ["COS_SERVER_KEY"]
+    return read_kv(ENV_FILE).get("COS_SERVER_KEY") or os.path.join(HOME, ".config/cos/server.key")
+
+
 def check_server_key():
     """The model server's key: without it any web page open in a browser can send the server requests."""
+    key_path = server_key_path()
     try:
-        mode = os.stat(SERVER_KEY).st_mode
+        mode = os.stat(key_path).st_mode
     except OSError:
         add("MISSING", "server key", "none yet: web pages in a browser can use the model server",
             "qwen-server restart (it makes the key)")
         return
     if mode & 0o077:
-        add("BROKEN", "server key", f"{SERVER_KEY} can be read by other users", f"chmod 600 {SERVER_KEY}")
+        add("BROKEN", "server key", f"{key_path} can be read by other users", f"chmod 600 {key_path}")
         return
     try:                                                    # a server started before the key existed runs without it
         pid = open(os.path.join(QWEN_STATE, "pid")).read().strip()

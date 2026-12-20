@@ -80,3 +80,87 @@ class Rules(TrainCase):
             self.assertTrue([f for f in os.listdir(paths.EVALS) if f.startswith("quick-abl-")])
         finally:
             cos_run.cart_eval_quick = saved
+
+    def test_must_and_must_not_regexes_are_case_insensitive_and_multiline(self):
+        rid = rules.propose("State the result clearly.", {"must": r"^ANSWER:", "must_not": r"\b(?:maybe|perhaps)\b"})
+        rule = rules.state()[rid]
+        self.assertEqual(rules.score(rule, "ANSWER: 5 volts."), (True, "regex check"))
+        self.assertEqual(rules.score(rule, "result: 5"), (False, r"missing /^ANSWER:/"))
+        self.assertEqual(rules.score(rule, "Answer: maybe 5"), (False, r"has /\b(?:maybe|perhaps)\b/"))
+        with self.assertRaises(ValueError): rules.propose("   ")
+        with self.assertRaises(Exception): rules.propose("x", {"must": "["})
+        with self.assertRaises(Exception): rules.propose("x", {"must_not": "("})
+
+    def test_the_eighty_percent_threshold_is_exact_and_missing_verdicts_do_not_pass(self):
+        rid = rules.propose("Say only the unit.", {"must": "unit"}, prompts=[f"p{i}" for i in range(5)])
+        answers = iter(["unit", "unit", "unit", "unit", "wrong"])
+        e = rules.test(rid, ask=lambda p, env: next(answers), quick_eval=False)
+        self.assertEqual((e["passed"], e["score"]), (True, 0.8))
+        rid2 = rules.propose("Say only the unit.", {"must": "unit"}, prompts=[f"p{i}" for i in range(5)])
+        answers = iter(["unit", "unit", "unit", "wrong", "wrong"])
+        e = rules.test(rid2, ask=lambda p, env: next(answers), quick_eval=False)
+        self.assertEqual((e["passed"], e["score"]), (False, 0.6))
+        self.assertEqual(e["detail"]["prompts"][0]["pass"], True)
+        # an empty answer is a failure; a judge without a verdict is left out and never counts as a pass
+        saved = server.judge
+        try:
+            server.judge = lambda q, **kw: None
+            rid3 = rules.propose("Be kind.", prompts=["p1"])
+            self.assertFalse(rules.test(rid3, ask=lambda p, env: "", quick_eval=False)["passed"])
+            self.assertFalse(rules.test(rid3, ask=lambda p, env: "fine", quick_eval=False)["passed"])
+            asked = []
+            def judge(q, **kw): asked.append(q); return "yes"
+            server.judge = judge
+            rid4 = rules.propose("Be kind.", {"judge": "Is this polite?"}, prompts=["p"])
+            self.assertTrue(rules.test(rid4, ask=lambda p, env: "fine", quick_eval=False)["passed"])
+            self.assertIn("Is this polite?", asked[0])
+        finally:
+            server.judge = saved
+
+    def test_default_test_prompts_custom_questions_and_state_errors(self):
+        rid = rules.propose("Use SI units.")
+        asked = []
+        saved = server.judge
+        try:
+            server.judge = lambda q, **kw: True
+            e = rules.test(rid, ask=lambda p, env: asked.append(p) or "ok", quick_eval=False)
+            self.assertTrue(e["passed"])
+            self.assertGreaterEqual(len(asked), 8)
+            self.assertEqual(e["score"], 1.0)
+        finally:
+            server.judge = saved
+        with self.assertRaises(KeyError): rules.set_status("rule-999", "active")
+        with self.assertRaises(KeyError): rules.test("rule-999")
+
+    def test_rule_ids_sort_numerically_and_note_only_contains_active_rules(self):
+        ids = [rules.propose(f"Rule number {i}.") for i in range(1, 11)]
+        for rid in ids: rules.set_status(rid, "active", force=True)
+        note = rules.note()
+        self.assertTrue(note.endswith("- Rule number 9.\n- Rule number 10."))
+        rules.set_status(ids[0], "retired")
+        self.assertNotIn("Rule number 1.", rules.note())
+        self.assertIn("- Rule number 10.", rules.note())
+        # trying a proposed rule adds only that rule, not all proposed rules
+        rid = rules.propose("Only when tested.")
+        self.assertNotIn("Only when tested.", rules.note())
+        self.assertIn("- Only when tested.", rules.note(try_id=rid))
+
+    def test_quick_eval_reports_baseline_and_candidate_errors_and_caches_per_profile_and_rules(self):
+        from ct import cos_run
+        saved = cos_run.cart_eval_quick
+        runs = []
+        try:
+            cos_run.cart_eval_quick = lambda env=None: (None, 0, "cart-eval missing")
+            self.assertEqual(rules.quick_eval_with("rule-1"), {"ok": False, "error": "cart-eval missing"})
+            scores = iter([12, 11])
+            cos_run.cart_eval_quick = lambda env=None: (runs.append(env or {}) or
+                                                        ((12, 16, "") if not env else (next(scores), 16, "")))
+            self.assertTrue(rules.quick_eval_with("rule-1")["ok"])
+            self.assertEqual(runs, [{}, {"COS_TRAIN_TRY": "rule-1"}])       # baseline cached
+            with open(paths.PROFILE_STATE, "w") as f: f.write("core\n")
+            self.assertTrue(rules.quick_eval_with("rule-1")["ok"])
+            self.assertEqual(runs, [{}, {"COS_TRAIN_TRY": "rule-1"}, {}, {"COS_TRAIN_TRY": "rule-1"}])  # new profile: new baseline
+            cos_run.cart_eval_quick = lambda env=None: (None, 0, "bad candidate") if env else (12, 16, "")
+            self.assertEqual(rules.quick_eval_with("rule-x"), {"ok": False, "error": "bad candidate"})
+        finally:
+            cos_run.cart_eval_quick = saved

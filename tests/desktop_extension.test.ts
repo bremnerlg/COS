@@ -46,18 +46,19 @@ function fakePi() {
   const tools = new Map<string, any>();
   const commands = new Map<string, any>();
   const sent: any[] = [];
+  const sentOptions: any[] = [];
   const spokenLines: string[] = [];
   const pi = {
     on: (e: string, h: Handler) => handlers.set(e, [...(handlers.get(e) ?? []), h]),
     registerTool: (t: any) => tools.set(t.name, t),
     registerCommand: (n: string, c: any) => commands.set(n, c),
-    sendMessage: (m: any) => sent.push(m),
+    sendMessage: (m: any, options?: any) => { sent.push(m); sentOptions.push(options); },
     exec: (cmd: string, args: string[], opts: { timeout?: number } = {}) => new Promise((resolve) =>
       execFile(cmd, args, { timeout: opts.timeout }, (e: any, stdout, stderr) =>
         resolve({ stdout, stderr, code: e ? (typeof e.code === "number" ? e.code : 1) : 0 }))),
     events: { on: () => {}, emit: (e: string, d: string) => { if (e === "cos:say") spokenLines.push(d); } },
   };
-  return { pi, handlers, tools, commands, sent, spokenLines };
+  return { pi, handlers, tools, commands, sent, sentOptions, spokenLines };
 }
 let confirmAnswer = false;
 const notes: string[] = [];
@@ -93,12 +94,15 @@ test("a plain desktop command runs without the model and is shown", { skip }, as
   assert.ok(calls().includes("do set the volume to 20 percent"));
   assert.match(p.sent.at(-1).content, /done, checked: volume 40% -> 20%/);
   assert.equal(p.sent.at(-1).display, true);
+  assert.equal(p.sentOptions.at(-1)?.triggerTurn, false);
   assert.deepEqual(p.spokenLines.at(-1), "Volume set.");
 });
 
-test("the spoken line names the failure", { skip }, () => {
+test("the spoken line names the failure and says the time", { skip }, () => {
   assert.equal(mod.spoken({ ok: false, action: "media", error: "no media player is open" }), "Not done: no media player is open.");
   assert.equal(mod.spoken({ ok: true, action: "status" }), "Done.");
+  assert.equal(mod.spoken({ ok: true, action: "time", observation: "Saturday 19 December 2026, 23:41 (EST)" }),
+    "Saturday 19 December 2026, 23:41 (EST)");
 });
 
 test("a message no trigger matches never starts cos-desktop", { skip }, async () => {

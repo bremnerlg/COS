@@ -1,0 +1,749 @@
+#!/usr/bin/env python3
+"""cos-tour: an interactive tour of COS that runs its features live on this computer.
+
+  cos tour [--more | --list]
+
+Enter runs each step (or type your own prompt where the step asks a question), s skips it, b goes back, m opens More
+topics and q quits. Model prompts run with `cos --no-session --mode json`, with the voice off and no casebook or
+notebook side effects; code steps run in a temporary folder that is removed afterwards. Nothing is sent online.
+More topics holds the optional features (library, desktop, voice, background research, maker tools, design and a
+command reference). See docs/TUTORIAL.md for the written version.
+"""
+import json, os, queue, re, shlex, shutil, subprocess, sys, tempfile, textwrap, threading, time
+
+HOME = os.path.expanduser("~")
+LOCAL_BIN = os.path.join(HOME, ".local/bin")
+CART_BIN = os.path.join(HOME, ".local/share/cartridges/bin")
+AGENT_DIR = os.environ.get("COS_AGENT_DIR") or os.path.join(HOME, ".local/share/cos/agent")
+ENV_FILE = os.path.join(HOME, ".config/cos/env")
+VOICE_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "cos", "voice.json")
+COS = os.environ.get("COS_TOUR_COS") or os.path.join(LOCAL_BIN, "cos")
+COS_TRAIN = os.environ.get("COS_TOUR_COS_TRAIN") or os.path.join(LOCAL_BIN, "cos-train")
+COS_DOCTOR = os.environ.get("COS_TOUR_COS_DOCTOR") or os.path.join(LOCAL_BIN, "cos-doctor")
+COS_DESKTOP = os.environ.get("COS_TOUR_COS_DESKTOP") or os.path.join(LOCAL_BIN, "cos-desktop")
+COS_JOB = os.environ.get("COS_TOUR_COS_JOB") or os.path.join(LOCAL_BIN, "cos-job")
+COS_INDEX = os.environ.get("COS_TOUR_COS_INDEX") or os.path.join(LOCAL_BIN, "cos-index")
+COS_VOICE = os.environ.get("COS_TOUR_COS_VOICE") or os.path.join(LOCAL_BIN, "cos-voice")
+KB = os.path.join(CART_BIN, "kb")
+ECALC = os.path.join(CART_BIN, "ecalc")
+ESP_BOARD = os.path.join(CART_BIN, "esp-board")
+TIMEOUT = float(os.environ.get("COS_TOUR_TIMEOUT", "180"))
+COMMAND_TIMEOUT = float(os.environ.get("COS_TOUR_COMMAND_TIMEOUT", "90"))
+COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+MODE_NAMES = {"quick": "quick", "research": "research", "math": "mathematics", "coding": "coding",
+              "design": "design", "train": "train"}
+
+CORE_STEPS = [
+    {
+        "id": "ask", "title": "Ask a question",
+        "goal": "Get a direct answer with sources from your offline library.",
+        "prompt": "Why is the sky blue?",
+        "explain": "COS picked a mode for you, looked the facts up in your offline library, and cited what it found. "
+                   "Everything stayed on this computer.\n\n"
+                   "In COS, just type any question. /quick QUESTION asks for a fast lookup; /research QUESTION goes "
+                   "deeper; /find QUERY lists matching pages; /ask QUESTION quotes the library directly.",
+    },
+    {
+        "id": "research", "title": "Go deeper",
+        "goal": "Get a careful, structured report with several sources.",
+        "prompt": "Compare I2C and SPI for connecting sensors to a microcontroller.",
+        "mode": "research",
+        "explain": "Research mode breaks the question into parts, checks several local sources, and writes a "
+                   "structured report with citations.\n\n"
+                   "Use /research QUESTION for one prompt in this mode, or /mode research to pin it until /mode auto.",
+    },
+    {
+        "id": "math", "title": "Do exact maths",
+        "goal": "Let COS calculate with Python and check the result.",
+        "prompt": "A 100 ohm resistor is in series with a 10 microfarad capacitor. What is the impedance at 1 kHz?",
+        "mode": "math",
+        "explain": "Maths mode writes a short SymPy/Python script, runs it with pyrun, and checks the answer a second "
+                   "way instead of calculating in its head.\n\n"
+                   "Use /math QUESTION, or just ask a calculation normally; COS routes it to maths when needed.",
+    },
+    {
+        "id": "code", "title": "Write and verify code",
+        "goal": "Have COS write code, run tests, and show only verified code.",
+        "prompt": "Write and verify a Python function that returns the two largest numbers in a list.",
+        "mode": "coding", "work": True,
+        "explain": "Coding mode writes the code to a temporary folder, runs a test with verify, and fixes any failure "
+                   "before answering. The temporary files are removed after this step.\n\n"
+                   "Use /code QUESTION for one prompt, or /mode code to pin coding mode. More topics has C, "
+                   "assembly, circuit simulation and ESP32 board tools.",
+    },
+    {
+        "id": "prefs", "title": "Make COS yours",
+        "goal": "Teach preferences, keep facts, and see your training state.",
+        "run": "prefs",
+        "explain": "Rate an answer with /good, /bad WHY, or /better THE REPLY YOU WANTED (or Ctrl+G / Ctrl+X in the "
+                   "panel). /pref RULE adds a rule for every answer; /train turns feedback into tested rules or, when "
+                   "a rule is not enough, a tuned adapter behind an evaluation gate.\n\n"
+                   "/remember FACT saves a fact for later conversations and /recall shows saved facts. Your feedback "
+                   "and rules stay in ~/.local/share/cos/training.",
+    },
+    {
+        "id": "check", "title": "Check everything works",
+        "goal": "See the health of COS and the fix for anything missing.",
+        "run": "doctor",
+        "explain": "cos-doctor checks the model server, library, tools, desktop, voice and training. Each problem line "
+                   "includes the command that fixes it; inside COS, /doctor shows the same report.",
+    },
+]
+
+TOPICS = [
+    {
+        "id": "library", "title": "Your library, books and notebook",
+        "goal": "Search the offline archives, your own folders, and the notebook COS keeps.",
+        "run": "library",
+        "explain": "cos-index status shows the offline archive sources and the books index. /ask QUESTION gives a "
+                   "quoted answer from them; /find QUERY lists matching pages; kb_search searches books and docs.\n\n"
+                   "Add your own notes with `cos-index add ~/notes`; the folder stays indexed every hour. Answers "
+                   "that cite sources after a search, and /bg research, are saved to your notebook: /notebook lists "
+                   "them and /notebook forget N deletes one.",
+    },
+    {
+        "id": "desktop", "title": "Desktop control and the COS panel",
+        "goal": "Run checked desktop commands and use COS without a terminal.",
+        "run": "desktop",
+        "explain": "A plain desktop command runs at once, without the model, and is checked on the desktop afterwards. "
+                   "Try \"open spotify\", \"set the volume to 20 percent\", \"remind me in 10 minutes to check the "
+                   "oven\", or \"what time is it?\".\n\n"
+                   "SUPER+ALT+A opens the panel (one warm conversation); SUPER+ALT+E attaches selected text; "
+                   "SUPER+ALT+R reads a screen region. In the panel: Esc stops, Ctrl+N is new, Ctrl+B researches in "
+                   "the background, Ctrl+T continues in a terminal, Ctrl+G/Ctrl+X rates COS's answer.",
+    },
+    {
+        "id": "voice", "title": "Voice: dictation and spoken replies",
+        "goal": "Talk to COS and hear its answers.",
+        "run": "voice",
+        "explain": "Alt+V starts and finishes dictation; say \"send it\" to send straight away. Alt+S stops the voice. "
+                   "With the wake word on, say the assistant's name while idle (for example \"COS, what time is "
+                   "it?\"). /voice opens the settings menu and /voice check tests the microphone and speaker.\n\n"
+                   "Spoken replies read answers sentence by sentence and skip thinking, code blocks and tool output.",
+    },
+    {
+        "id": "background", "title": "Background research (/bg)",
+        "goal": "Send a long question away and keep working.",
+        "run": "background",
+        "explain": "/bg QUESTION queues a research job and returns at once; a desktop notification says when its note "
+                   "is ready in /notebook and in the books index. cos-job list shows the queue and cos-job show ID "
+                   "shows an answer. Jobs run one at a time and wait if you are already asking COS something.",
+    },
+    {
+        "id": "maker", "title": "Maker and developer tools",
+        "goal": "Use the calculators, simulators and ESP32 workflow.",
+        "run": "maker",
+        "explain": "ecalc does electronics arithmetic (SI prefixes, LED resistors, dividers, RC/LC, E-series). In "
+                   "coding mode, verify checks C, Python, assembly and ngspice circuits by running them. With "
+                   "Developer tools installed, COS can build, flash (asking first) and monitor ESP32 boards with "
+                   "ESP-IDF v6.1, and look up registers and assembly instructions.\n\n"
+                   "Try: \"What resistor do I need for a red LED from a 3.3 V pin?\" or /code a small C function.",
+    },
+    {
+        "id": "design", "title": "Creative design mode",
+        "goal": "Get a few distinct options and a recommendation.",
+        "prompt": "Give three names for a small home weather station and recommend one.",
+        "mode": "design",
+        "explain": "Design mode offers two to four clearly different options with strengths, weaknesses and a "
+                   "recommendation, while still checking hard facts against tools.\n\n"
+                   "Use /design QUESTION for one prompt, or /mode design for the session.",
+    },
+    {
+        "id": "reference", "title": "Commands, models and keys",
+        "goal": "A short map of the rest of COS.",
+        "run": "reference",
+        "explain": "That is the tour. Run `cos` to start, `cos -c` to continue the last conversation, `/model` "
+                   "(Ctrl+L) to switch assistants, `/temperature 0.2` to `/temperature 1.0` to change variety, and "
+                   "`/name NAME` to rename the assistant. Quit with Ctrl+D or Ctrl+C twice. Run `cos tour --more` "
+                   "any time to revisit an extra topic.",
+    },
+]
+
+
+# ---------------------------------------------------------------------------------------------------- terminal
+def tint(code, text):
+    """ANSI colour TEXT when the output is a terminal (NO_COLOR or a pipe disables it)."""
+    return f"\033[{code}m{text}\033[0m" if COLOR else text
+
+
+def bold(text):
+    """Bold text for headings and prompts."""
+    return tint("1", text)
+
+
+def dim(text):
+    """Dim text for hints and command echoes."""
+    return tint("2", text)
+
+
+def cyan(text):
+    """Cyan text for examples and headings."""
+    return tint("36", text)
+
+
+def yellow(text):
+    """Yellow text for warnings and failures."""
+    return tint("33", text)
+
+
+def width():
+    """The usable line width for wrapped explanations."""
+    return max(60, min(86, shutil.get_terminal_size((86, 24)).columns))
+
+
+def paragraph(text):
+    """Print wrapped text indented two spaces."""
+    for block in str(text).split("\n\n"):
+        if not block.strip(): continue
+        for line in textwrap.wrap(" ".join(block.split()), width=width() - 2) or [""]:
+            print("  " + line)
+        print()
+
+
+def print_explanation(text):
+    """Show the 'What just happened' section of a step."""
+    print()
+    print("  " + bold("What just happened"))
+    paragraph(text)
+
+
+def print_header(title, subtitle=""):
+    """Print a step or section heading."""
+    print()
+    print(dim("  " + "─" * (width() - 2)))
+    print("  " + bold(cyan(title)))
+    if subtitle: paragraph(subtitle)
+
+
+def read_answer(prompt_text):
+    """Show PROMPT_TEXT and return one trimmed input line, or None on EOF / Ctrl+C."""
+    try:
+        sys.stdout.write(prompt_text)
+        sys.stdout.flush()
+        line = sys.stdin.readline()
+    except KeyboardInterrupt:
+        sys.stdout.write("\n")
+        return None
+    return None if line == "" else line.strip()
+
+
+def short(value):
+    """A command path shown with ~ instead of the home folder."""
+    return value.replace(HOME + os.sep, "~/").replace(HOME, "~") if HOME not in ("", "/") else value
+
+
+# ---------------------------------------------------------------------------------------------------- live commands
+def quote_arg(arg):
+    """Quote one argument for display only when it contains spaces or shell punctuation."""
+    return arg if re.fullmatch(r"[\w./:=+@%,~-]+", arg) else shlex.quote(arg)
+
+
+def run_command(argv, timeout=COMMAND_TIMEOUT, clip=16, quiet=False):
+    """Run ARGV live, print the command and its output (clipped to the first CLIP lines), return (code, output)."""
+    shown = " ".join(quote_arg(short(str(a))) for a in argv)
+    print(dim(f"  $ {shown}"))
+    try:
+        p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                           timeout=timeout)
+    except FileNotFoundError:
+        print(yellow(f"  {short(str(argv[0]))} is not installed"))
+        return 127, ""
+    except subprocess.TimeoutExpired:
+        print(yellow(f"  {os.path.basename(argv[0])} did not finish within {timeout:.0f} s"))
+        return 124, ""
+    except OSError as e:
+        print(yellow(f"  could not run {os.path.basename(argv[0])}: {e}"))
+        return 1, ""
+    out = (p.stdout + p.stderr).strip()
+    if not quiet:
+        lines = out.splitlines()
+        if len(lines) > clip:
+            lines = lines[:clip] + [dim(f"  ... ({len(lines) - clip} more lines; run {os.path.basename(argv[0])} to see all)")]
+        if lines: print("\n".join(lines))
+        elif p.returncode != 0: print(yellow(f"  exit {p.returncode}"))
+    return p.returncode, out
+
+
+def json_result(out):
+    """The last JSON object in a command's output, or {}."""
+    for line in reversed(out.strip().splitlines()):
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict): return value
+    return {}
+
+
+def display_mode(mode):
+    """The mode name shown after an answer."""
+    return MODE_NAMES.get(mode or "quick", mode or "quick")
+
+
+def ask_cos(prompt, mode=None, cwd=None):
+    """Run PROMPT through COS live in JSON mode, streaming text and tool names.
+
+    Returns {"ok", "text", "mode", "tools", "timed_out", "interrupted"}. No session, voice, casebook or notebook side
+    effects are kept, and COS_MODE pins the mode for one print-mode run.
+    """
+    env = {**os.environ, "COS_VOICE_OFF": "1", "CART_NO_CASEBOOK": "1", "COS_NO_NOTEBOOK": "1"}
+    env.pop("COS_MODE", None)
+    if mode: env["COS_MODE"] = mode
+    try:
+        proc = subprocess.Popen([COS, "--no-session", "--mode", "json", "--", prompt], cwd=cwd or HOME,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, errors="replace", bufsize=1, env=env)
+    except OSError as e:
+        print(yellow(f"  COS could not start: {e}"))
+        return {"ok": False, "text": "", "mode": mode or "", "tools": [], "timed_out": False, "interrupted": False}
+    lines = queue.Queue()
+
+    def reader():
+        """Copy COS's stdout lines to the queue, then None at the end."""
+        try:
+            for line in proc.stdout: lines.put(line)
+        finally:
+            lines.put(None)
+
+    threading.Thread(target=reader, daemon=True).start()
+    text, detected, tools = "", "", []
+    current_text = False
+    last_char = "\n"
+    timed_out = interrupted = False
+    deadline = time.time() + TIMEOUT
+
+    def newline():
+        """Make sure the cursor is at the start of a line after streamed text."""
+        nonlocal last_char
+        if last_char != "\n":
+            sys.stdout.write("\n"); sys.stdout.flush(); last_char = "\n"
+
+    def emit(chunk):
+        """Write one streamed text chunk, tracking its last character."""
+        nonlocal last_char
+        if not chunk: return
+        sys.stdout.write(chunk); sys.stdout.flush(); last_char = chunk[-1]
+
+    try:
+        print(dim("  COS is working live..."))
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                timed_out = True
+                proc.kill()
+                break
+            try:
+                line = lines.get(timeout=min(0.4, remaining))
+            except queue.Empty:
+                continue
+            if line is None: break
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            kind = event.get("type")
+            if kind == "message_start":
+                message = event.get("message") or {}
+                if message.get("role") == "custom" and message.get("customType") == "cartridge-doctrine":
+                    found = re.search(r"\[Mode: ([a-z]+):", str(message.get("content", "")))
+                    if found: detected = found.group(1)
+                elif message.get("role") == "assistant":
+                    current_text = False
+            elif kind == "message_update":
+                change = event.get("assistantMessageEvent") or {}
+                if change.get("type") == "text_delta":
+                    chunk = str(change.get("delta") or "")
+                    if chunk:
+                        current_text = True
+                        text += chunk
+                        emit(chunk)
+            elif kind == "tool_execution_start":
+                name = str(event.get("toolName") or "")
+                newline()
+                if name:
+                    print(dim(f"  · using {name}"))
+                    if name not in tools: tools.append(name)
+                last_char = "\n"
+            elif kind == "message_end":
+                message = event.get("message") or {}
+                if message.get("role") == "custom" and message.get("customType") == "cartridge-doctrine":
+                    found = re.search(r"\[Mode: ([a-z]+):", str(message.get("content", "")))
+                    if found: detected = found.group(1)
+                elif message.get("role") == "assistant" and not current_text:
+                    content = message.get("content")
+                    if isinstance(content, list):
+                        answer = "\n".join(str(c.get("text") or "") for c in content if c.get("type") == "text").strip()
+                        if answer:
+                            text += answer
+                            emit(answer)
+                            current_text = True
+    except KeyboardInterrupt:
+        interrupted = True
+        proc.kill()
+        newline()
+        print(yellow("\n  Stopped this answer."))
+    finally:
+        if proc.poll() is None:
+            try: proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+    newline()
+    ok = not timed_out and not interrupted and bool(text.strip())
+    if timed_out: print(yellow(f"  This step took longer than {TIMEOUT:.0f} s and was stopped."))
+    if not interrupted and not timed_out and not text.strip():
+        print(yellow("  COS did not return an answer (is the model installed and its server running?)."))
+    return {"ok": ok, "text": text.strip(), "mode": detected or mode or "", "tools": tools,
+            "timed_out": timed_out, "interrupted": interrupted}
+
+
+# ---------------------------------------------------------------------------------------------------- topic handlers
+def books_folder():
+    """The books folder from COS's env (LOOKUP_BOOKS), or ""."""
+    try:
+        with open(ENV_FILE, encoding="utf8", errors="replace") as f:
+            for line in f:
+                match = re.match(r'\s*(?:export\s+)?LOOKUP_BOOKS=["\']?([^"\'\n]*)', line)
+                if match and match.group(1):
+                    return os.path.expandvars(os.path.expanduser(match.group(1)))
+    except OSError:
+        pass
+    return ""
+
+
+def notebook_notes():
+    """Saved notebook notes as [(mtime, path, title)], newest first."""
+    books = books_folder()
+    root = os.path.join(books, "COS notebook") if books else ""
+    if not root or not os.path.isdir(root): return []
+    found = []
+    for folder, _, names in os.walk(root):
+        for name in names:
+            if not name.endswith(".md"): continue
+            path = os.path.join(folder, name)
+            try:
+                with open(path, encoding="utf8", errors="replace") as f:
+                    title = f.readline().strip().lstrip("#").strip() or name
+                found.append((os.path.getmtime(path), path, title))
+            except OSError:
+                continue
+    return sorted(found, reverse=True)
+
+
+def memory_count():
+    """How many facts are saved in COS's persistent memory file."""
+    path = os.path.join(AGENT_DIR, "memory.md")
+    try:
+        with open(path, encoding="utf8", errors="replace") as f:
+            return sum(1 for line in f if line.startswith("- "))
+    except OSError:
+        return 0
+
+
+def voice_summary():
+    """A one-line description of the saved voice settings."""
+    try:
+        with open(VOICE_FILE, encoding="utf8") as f:
+            settings = json.load(f)
+    except (OSError, ValueError):
+        return "not configured yet (run /voice in COS)"
+    parts = []
+    if isinstance(settings, dict):
+        if "speak" in settings: parts.append("spoken replies " + ("on" if settings.get("speak") else "off"))
+        if settings.get("preset"): parts.append("voice " + str(settings["preset"]))
+        if "wake" in settings: parts.append("wake word " + ("on" if settings.get("wake") else "off"))
+        if settings.get("speed"): parts.append(f"speed {settings['speed']} wpm")
+    return ", ".join(parts) or "defaults"
+
+
+def prefs_live():
+    """Show training state and the persistent memory count live."""
+    run_command([COS_TRAIN, "status"], clip=10)
+    print(dim(f"  Persistent memory: {memory_count()} saved fact(s) in {short(os.path.join(AGENT_DIR, 'memory.md'))}"))
+
+
+def doctor_live():
+    """Run cos-doctor live; its exit code is the number of problems, not a failure."""
+    code, out = run_command([COS_DOCTOR], clip=30)
+    if code == 127: return
+    lines = out.splitlines()
+    if len(lines) > 30:
+        print(dim(f"  ... ({len(lines) - 30} more lines shown by cos-doctor)"))
+    if not out.strip(): print(dim("  cos-doctor reported no problems."))
+
+
+def library_live():
+    """Show the archive sources, a book search and the notebook contents live."""
+    run_command([COS_INDEX, "status"], clip=10)
+    if os.access(KB, os.X_OK):
+        run_command([KB, "search", "voltage divider"], clip=6)
+    else:
+        print(yellow("  kb is not installed"))
+    notes = notebook_notes()
+    if notes:
+        print(dim(f"  Notebook: {len(notes)} saved note(s); newest: {notes[0][2]}"))
+        for _, _, title in notes[:3]: print(dim(f"    - {title}"))
+    else:
+        print(dim("  Notebook: no saved notes yet. Answers with links after a search and /bg research are kept here."))
+
+
+def desktop_live():
+    """Run safe desktop commands and preview one route live."""
+    code, out = run_command([COS_DESKTOP, "do", "what time is it"], clip=6, quiet=True)
+    result = json_result(out)
+    if result.get("ok"):
+        print(dim("  Desktop read the clock and checked the answer: " + str(result.get("observation", ""))))
+    elif code != 127:
+        print(yellow("  Desktop action failed: " + str(result.get("error", f"exit {code}"))))
+    code, out = run_command([COS_DESKTOP, "route", "set the volume to 20 percent"], clip=6, quiet=True)
+    result = json_result(out)
+    if result.get("command"):
+        command = result["command"]
+        print(dim(f"  Preview only: \"{result.get('target', '')}\" would run {json.dumps(command)}; it was not run."))
+    elif code != 127:
+        print(dim("  Route preview did not match a desktop command."))
+
+
+def voice_live():
+    """Show the saved voice settings and available voices live."""
+    print(dim("  Voice settings: " + voice_summary()))
+    if os.access(COS_VOICE, os.X_OK):
+        run_command([COS_VOICE, "presets"], clip=8)
+    else:
+        print(yellow("  cos-voice is not installed; voice is optional."))
+
+
+def background_live():
+    """Show the background research queue live."""
+    code, out = run_command([COS_JOB, "list"], clip=10)
+    if code == 0 and not out.strip(): print(dim("  No background jobs yet. Try /bg QUESTION inside COS."))
+
+
+def maker_live():
+    """Run two quick maker calculations/commands live."""
+    if os.access(ECALC, os.X_OK): run_command([ECALC, "led", "5", "2.0", "20mA"], clip=5)
+    else: print(yellow("  ecalc is not installed"))
+    if os.access(ESP_BOARD, os.X_OK): run_command([ESP_BOARD, "ports"], clip=5)
+    else: print(yellow("  esp-board is not installed"))
+
+
+def reference_live():
+    """Show the current rules and training feedback summary live."""
+    run_command([COS_TRAIN, "rules", "list"], clip=6)
+
+
+LIVE_ACTIONS = {"prefs": prefs_live, "doctor": doctor_live, "library": library_live, "desktop": desktop_live,
+                "voice": voice_live, "background": background_live, "maker": maker_live, "reference": reference_live}
+
+
+# ---------------------------------------------------------------------------------------------------- tour flow
+def show_controls():
+    """Print the common controls."""
+    print()
+    print(dim("  Controls: Enter runs or continues · s skips a step · b goes back · m opens More topics · q quits"))
+
+
+def execute_step(step, prompt_override=""):
+    """Run a step's live action or model prompt, then show its explanation."""
+    if step.get("run"):
+        LIVE_ACTIONS[step["run"]]()
+    else:
+        prompt = prompt_override.strip() or step["prompt"]
+        if prompt_override.strip(): print(dim(f"  Running your prompt instead: {prompt}"))
+        work = tempfile.mkdtemp(prefix="cos-tour-") if step.get("work") else None
+        try:
+            result = ask_cos(prompt, step.get("mode"), work)
+        finally:
+            if work: shutil.rmtree(work, ignore_errors=True)
+        if result.get("ok"):
+            tools = result.get("tools") or []
+            extra = f"; used {', '.join(tools)}" if tools else ""
+            print(dim(f"  [mode: {display_mode(result.get('mode'))}{extra}]"))
+    print_explanation(step.get("explain", ""))
+
+
+def show_step(step, label):
+    """Print a step heading, goal and example prompt."""
+    print()
+    print(dim("  " + "─" * (width() - 2)))
+    print("  " + bold(cyan(label + " · " + step["title"])))
+    paragraph(step.get("goal", ""))
+    if step.get("prompt"):
+        print("  " + bold("Try this prompt:"))
+        print("    " + cyan(step["prompt"]))
+        print()
+
+
+def run_more_menu():
+    """Show the More topics menu until the person goes back or quits. Returns "back" or "quit"."""
+    while True:
+        print()
+        print(dim("  " + "─" * (width() - 2)))
+        print("  " + bold(cyan("More topics")))
+        print("  Optional features you can try live. Pick one:")
+        for index, topic in enumerate(TOPICS, 1):
+            print(f"    {index}. {topic['title']}")
+        print("    0. Back")
+        choice = read_answer("  Topic number, 0 to go back, q to quit: ")
+        if choice is None or choice.lower() == "q": return "quit"
+        low = choice.lower()
+        if low in ("", "0", "b", "back"): return "back"
+        if not low.isdigit() or not 1 <= int(low) <= len(TOPICS):
+            print(yellow("  Enter a number from the list.")); continue
+        topic = TOPICS[int(low) - 1]
+        action = run_topic(topic)
+        if action == "quit": return "quit"
+        if action == "back": return "back"
+
+
+def run_topic(topic):
+    """Run one More topic live. Returns "more", "back" or "quit"."""
+    show_step(topic, "More topic")
+    promptable = bool(topic.get("prompt"))
+    while True:
+        hint = "  Enter = run live" + (", or type your own prompt" if promptable else "") + " · b = back · q = quit: "
+        choice = read_answer(hint)
+        if choice is None: return "quit"
+        low = choice.lower()
+        if low == "":
+            override = ""
+            break
+        if low == "b": return "back"
+        if low == "q": return "quit"
+        if promptable:
+            override = choice
+            break
+        print(yellow("  Enter, b or q."))
+    execute_step(topic, override)
+    after = read_answer("  Enter = More topics · b = back to tour · q = quit: ")
+    if after is None or after.strip().lower() == "q": return "quit"
+    if after.strip().lower() == "b": return "back"
+    return "more"
+
+
+def print_welcome():
+    """Print the welcome screen and controls."""
+    print()
+    print("  " + bold(cyan("COS tour")))
+    print("  See what COS can do by running it live on this computer. Nothing is sent online.")
+    print("  Each step runs a real prompt or command; you can skip it, go back, or quit at any time.")
+    show_controls()
+
+
+def print_summary(seen, finished):
+    """Print the tour summary after finishing or quitting."""
+    print()
+    print(dim("  " + "─" * (width() - 2)))
+    if finished:
+        print("  " + bold(cyan("Tour complete")))
+        paragraph("You tried: " + " · ".join(seen) + ".\n\n"
+                  "Start COS now with `cos` and type a question. Try `cos tour --more` for library, desktop, voice, "
+                  "background research, maker tools, design and a command reference.")
+    else:
+        print("  " + bold(cyan("Tour stopped")))
+        paragraph("Run `cos tour` again any time to pick up from the beginning, or `cos tour --more` for the optional "
+                  "topics.")
+
+
+def run_core():
+    """Run the interactive core tour, with More topics available any time."""
+    print_welcome()
+    choice = read_answer("  Press Enter to start, m for More topics, q to quit: ")
+    if choice is None or choice.strip().lower() == "q":
+        print(); return 0
+    if choice.strip().lower() == "m":
+        if run_more_menu() == "quit": return 0
+    seen, index = [], 0
+    while 0 <= index < len(CORE_STEPS):
+        step = CORE_STEPS[index]
+        show_step(step, f"Step {index + 1} of {len(CORE_STEPS)}")
+        promptable = bool(step.get("prompt"))
+        action = "run"
+        override = ""
+        while True:
+            hint = "  Enter = run" + (", or type your own prompt" if promptable else "") + " · s = skip · b = back · m = More topics · q = quit: "
+            choice = read_answer(hint)
+            if choice is None: print_summary(seen, False); return 0
+            low = choice.lower()
+            if low == "?":
+                show_controls(); continue
+            if low == "q":
+                print_summary(seen, False); return 0
+            if low == "s":
+                print(dim("  Step skipped."))
+                print_explanation(step.get("explain", ""))
+                action = "next"
+                break
+            if low == "b":
+                action = "back"
+                break
+            if low == "m":
+                if run_more_menu() == "quit": return 0
+                continue
+            if low == "":
+                override = ""
+                break
+            if promptable:
+                override = choice
+                break
+            print(yellow("  Enter, s, b, m or q."))
+        if action == "back":
+            index = max(0, index - 1)
+            continue
+        if action == "next":
+            seen.append(step["title"])
+            index += 1
+            continue
+        execute_step(step, override)
+        while True:
+            after = read_answer("  Enter = next · r = run again · b = back · m = More topics · q = quit: ")
+            if after is None: print_summary(seen, False); return 0
+            low = after.lower()
+            if low == "":
+                seen.append(step["title"]); index += 1; break
+            if low == "r":
+                execute_step(step, override); continue
+            if low == "b":
+                index = max(0, index - 1); break
+            if low == "q":
+                seen.append(step["title"]); print_summary(seen, index + 1 >= len(CORE_STEPS)); return 0
+            if low == "m":
+                if run_more_menu() == "quit": return 0
+                continue
+            if low == "?":
+                show_controls(); continue
+            print(yellow("  Enter, r, b, m or q."))
+    print_summary(seen, True)
+    after = read_answer("  Enter = finish · m = More topics: ")
+    if after is not None and after.strip().lower() == "m": run_more_menu()
+    return 0
+
+
+def list_topics():
+    """Print the tour steps and More topics without running anything."""
+    print("Core tour:")
+    for index, step in enumerate(CORE_STEPS, 1): print(f"  {index}. {step['title']}")
+    print("More topics:")
+    for index, topic in enumerate(TOPICS, 1): print(f"  {index}. {topic['title']}")
+
+
+def main(argv):
+    """Parse the command line and run the tour."""
+    if "-h" in argv or "--help" in argv:
+        print(__doc__); return 0
+    if "--list" in argv:
+        list_topics(); return 0
+    unknown = [a for a in argv if a not in ("--more", "--list")]
+    if unknown:
+        print(f"cos-tour: unknown option {unknown[0]} (see cos tour --help)", file=sys.stderr); return 2
+    if "--more" in argv:
+        run_more_menu(); return 0
+    return run_core()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        print("\nStopped.")
+        sys.exit(130)

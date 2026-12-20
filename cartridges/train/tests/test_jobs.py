@@ -26,6 +26,87 @@ class Jobs(TrainCase):
         with open(self.model, "ab") as f: f.write(b"changed")                    # the slot's model was replaced
         with self.assertRaises(ValueError): jobs.create("abl", "sft", ds)
 
+    def test_a_direction_file_is_made_absolute_and_must_exist(self):
+        ds = self.make_dataset()
+        with self.assertRaises(FileNotFoundError):
+            jobs.create("abl", "sft", ds, direction=os.path.join(self.tmp, "missing.pt"))
+        self.assertFalse(os.path.exists(os.path.join(paths.JOBS, "job-1")))
+        direction = os.path.join(self.tmp, "direction.pt")
+        with open(direction, "wb") as f: f.write(b"direction")
+        rel = os.path.relpath(direction)
+        j = jobs.create("abl", "sft", ds, direction=rel)
+        self.assertEqual(j["recipe"]["direction"], os.path.abspath(rel))
+        self.assertTrue(os.path.isabs(j["recipe"]["direction"]))
+
+    def test_create_rejects_invalid_methods_targets_rows_and_recipe_values(self):
+        ds = self.make_dataset()
+        for kwargs in ({"method": "rl"}, {"target": "cloud"}, {"rank": 0}, {"epochs": 0}, {"max_steps": -1}):
+            kw = {"slot": "abl", "method": "dpo", "ds_id": ds}; kw.update(kwargs)
+            with self.assertRaises(ValueError):
+                jobs.create(kw.pop("slot"), kw.pop("method"), kw.pop("ds_id"), **kw)
+        self.assertFalse(os.path.exists(paths.JOBS))
+        self.feedback({"profile": "core", "rating": "good", "prompt": "q", "reply": "a", "session": "s"})
+        ds_good = dataset.build("core")["id"]
+        with self.assertRaises(ValueError): jobs.create("core", "dpo", ds_good)  # no preference pairs
+        self.assertTrue(jobs.create("abl", "sft", ds)["id"] == "job-1")
+        self.assertTrue(jobs.create("abl", "sft", ds)["id"] == "job-2")
+
+    def test_a_crashed_trainer_fails_the_job_restarts_the_server_and_ignores_a_stale_result(self):
+        ds = self.make_dataset()
+        j = jobs.create("abl", "sft", ds); jobs.queue(j["id"])
+        stale = os.path.join(paths.JOBS, j["id"], "result.json")
+        with open(stale, "w") as f:
+            json.dump({"ok": True, "adapter": self.model, "steps": 99, "loss": 0.0}, f)
+        def crash(d, log): raise RuntimeError("GPU fell out")
+        done = jobs.run_one(j["id"], trainer=crash)
+        self.assertEqual(done["status"], "failed")
+        self.assertIn("RuntimeError: GPU fell out", done["error"])
+        self.assertEqual(self.qwen_calls(), ["stop", "start abl"])
+        self.assertFalse(os.path.exists(os.path.join(paths.ADAPTERS, f"{j['id']}.gguf")))
+        self.assertFalse(os.path.exists(stale))
+
+    def test_a_run_without_a_healthy_server_does_not_touch_it_and_keeps_max_seq_length(self):
+        ds = self.make_dataset()
+        j = jobs.create("abl", "sft", ds); jobs.queue(j["id"])
+        saved = server.healthy
+        try:
+            server.healthy = lambda: False
+            def trainer(d, log):
+                os.makedirs(f"{d}/adapter")
+                with open(f"{d}/adapter/a.gguf", "wb") as f: f.write(b"GGUF")
+                with open(f"{d}/result.json", "w") as f:
+                    json.dump({"ok": True, "adapter": f"{d}/adapter/a.gguf", "steps": 2, "seconds_per_step": 1.0,
+                               "peak_vram_mib": 100, "loss": 0.5, "max_seq_length": 256}, f)
+                return 0
+            done = jobs.run_one(j["id"], trainer=trainer)
+        finally:
+            server.healthy = saved
+        self.assertEqual(done["status"], "trained")
+        self.assertEqual(done["metrics"]["max_seq_length"], 256)
+        self.assertEqual(self.qwen_calls(), [])
+
+    def test_the_queue_runs_jobs_in_order_and_records_each_outcome(self):
+        ds = self.make_dataset()
+        a = jobs.create("abl", "sft", ds); b = jobs.create("abl", "dpo", ds)
+        jobs.queue(b["id"]); jobs.queue(a["id"])
+        order = []
+        def trainer(d, log):
+            order.append(os.path.basename(d))
+            os.makedirs(f"{d}/adapter")
+            with open(f"{d}/adapter/a.gguf", "wb") as f: f.write(b"GGUF")
+            with open(f"{d}/result.json", "w") as f:
+                json.dump({"ok": os.path.basename(d) != "job-2", "adapter": f"{d}/adapter/a.gguf", "error": "bad data",
+                           "steps": 1, "loss": 0.1}, f)
+            return 0
+        saved = jobs.run_one
+        try:
+            jobs.run_one = lambda jid: saved(jid, trainer=trainer)
+            jobs.run_queue()
+        finally:
+            jobs.run_one = saved
+        self.assertEqual(order, ["job-1", "job-2"])
+        self.assertEqual((jobs.load("job-1")["status"], jobs.load("job-2")["status"]), ("trained", "failed"))
+
     def test_a_run_stops_the_server_trains_keeps_the_adapter_and_starts_the_same_profile(self):
         ds = self.make_dataset()
         j = jobs.create("abl", "sft", ds)
@@ -70,10 +151,52 @@ class Jobs(TrainCase):
             z.writestr("adapter.gguf", b"lora")
         with self.assertRaises(ValueError): jobs.import_result("job-1", res)       # trained on another model
         with zipfile.ZipFile(res, "w") as z:
-            z.writestr("result.json", json.dumps({"ok": True, "job": "job-1", "base_identity": j["base_identity"], "steps": 9}))
+            z.writestr("result.json", json.dumps({"ok": True, "job": "job-1", "base_identity": j["base_identity"],
+                                                  "steps": 9, "max_seq_length": 512}))
             z.writestr("adapter.gguf", b"lora")
         done = jobs.import_result("job-1", res)
-        self.assertEqual((done["status"], done["metrics"]["steps"]), ("trained", 9))
+        self.assertEqual((done["status"], done["metrics"]["steps"], done["metrics"]["max_seq_length"]), ("trained", 9, 512))
+        self.assertEqual(len(done["adapter_sha256"]), 64)
+
+    def test_import_rejects_corrupt_incomplete_and_failed_colab_results(self):
+        ds = self.make_dataset()
+        j = jobs.create("abl", "dpo", ds, target="colab")
+        res = os.path.join(self.tmp, "result.zip")
+        with open(res, "wb") as f: f.write(b"not a zip")
+        with self.assertRaises(ValueError): jobs.import_result("job-1", res)
+        with zipfile.ZipFile(res, "w") as z: z.writestr("result.json", "{}")
+        with self.assertRaises(ValueError): jobs.import_result("job-1", res)
+        with zipfile.ZipFile(res, "w") as z:
+            z.writestr("result.json", "{broken")
+            z.writestr("adapter.gguf", b"lora")
+        with self.assertRaises(ValueError): jobs.import_result("job-1", res)
+        common = {"job": "job-1", "base_identity": j["base_identity"]}
+        with zipfile.ZipFile(res, "w") as z:
+            z.writestr("result.json", json.dumps({**common, "ok": False, "error": "CUDA OOM"}))
+            z.writestr("adapter.gguf", b"lora")
+        with self.assertRaises(ValueError) as c: jobs.import_result("job-1", res)
+        self.assertIn("CUDA OOM", str(c.exception))
+        with zipfile.ZipFile(res, "w") as z:
+            z.writestr("result.json", json.dumps({**common, "ok": True, "job": "job-2"}))
+            z.writestr("adapter.gguf", b"lora")
+        with self.assertRaises(ValueError): jobs.import_result("job-1", res)
+        self.assertEqual(jobs.load("job-1")["status"], "created")
+        with zipfile.ZipFile(res, "w") as z:
+            z.writestr("result.json", json.dumps([1, 2]))
+            z.writestr("adapter.gguf", b"lora")
+        with self.assertRaises(ValueError): jobs.import_result("job-1", res)
+
+    def test_the_colab_bundle_includes_a_protection_direction(self):
+        ds = self.make_dataset()
+        direction = os.path.join(self.tmp, "dir.pt")
+        with open(direction, "wb") as f: f.write(b"tensor")
+        j = jobs.create("abl", "sft", ds, target="colab", direction=direction)
+        b = jobs.colab_bundle(j["id"])
+        with zipfile.ZipFile(b["zip"]) as z:
+            self.assertIn("direction.pt", z.namelist())
+            portable = json.loads(z.read("job.json"))
+        self.assertEqual(portable["recipe"]["direction"], "direction.pt")
+        self.assertTrue(j["recipe"]["target_modules"].count("o_proj") == 1)
 
     def test_a_second_worker_leaves_the_queue_to_the_first(self):
         import fcntl

@@ -76,8 +76,46 @@ t_cos_train_asks_before_stopping_the_server_or_deploying() {
   code=0; out=$("$CT" deploy job-1 --name x </dev/null 2>&1) || code=$?
   eq "$code" 1; has "$out" "Pass --yes to agree"
   code=0; out=$("$CT" deploy job-1 --name x --yes 2>&1) || code=$?
-  eq "$code" 1; has "$out" "has not been evaluated"
+  eq "$code" 1; has "$out" "has not been trained"
   [ ! -s "$TRAIN_LOG" ] || ! grep -q "qwen-server stop" "$TRAIN_LOG"     # nothing stopped the model server
+}
+
+t_cos_train_retiring_a_rule_updates_the_note() {
+  train_setup; local out
+  "$CT" rules propose "Use SI units." --must volts --prompt "q" >/dev/null
+  "$CT" rules propose "Be brief." >/dev/null
+  "$CT" rules test rule-1 --no-eval >/dev/null
+  "$CT" rules activate rule-1 >/dev/null
+  has "$("$CT" rules note)" "- Use SI units."
+  out=$("$CT" --json rules retire rule-1); has "$out" '"status": "retired"'
+  eq "$("$CT" rules note)" ""
+  out=$("$CT" rules list); has "$out" "rule-1"; has "$out" "retired"
+}
+
+t_cos_train_cli_json_and_error_edges() {
+  train_setup; local out code
+  out=$("$CT" --json rules propose "Use SI units." --must '\bV\b')
+  has "$out" '"id": "rule-1"'
+  out=$("$CT" --json rules propose "   " 2>/dev/null) || code=$?
+  eq "$code" 1; has "$out" '"error"'
+  out=$("$CT" --json feedback summary); has "$out" '"total": 0'
+  eq "$("$CT" dataset list)" "no datasets yet"
+  out=$("$CT" dataset build --slot abl); has "$out" "ds-1 for COS"; has "$out" "sft.jsonl 0"
+  out=$("$CT" --json job create --slot abl --method dpo --dataset ds-1) || code=$?
+  eq "$code" 1; has "$out" "has no dpo records"
+  out=$("$CT" --json job show job-9 2>/dev/null) || code=$?
+  eq "$code" 1; has "$out" "no job job-9"
+  mkdir -p "$HOME/.local/share/cos/training"
+  printf '{"v":1,"id":"fb-1","rating":"better","prompt":"q","reply":"a","correction":"b","profile":"abl","session":"s"}\n' \
+    >"$HOME/.local/share/cos/training/feedback.jsonl"
+  "$CT" dataset build --slot abl >/dev/null
+  code=0; out=$("$CT" --json job create --slot abl --method dpo --dataset ds-2 --rank 0 2>/dev/null) || code=$?
+  eq "$code" 1; has "$out" "rank must be 1 or more"
+  out=$("$CT" --json job create --slot abl --method dpo --dataset ds-2)
+  has "$out" '"id": "job-1"'
+  has "$("$CT" job list)" "job-1"
+  out=$("$CT" --json job show job-1); has "$out" '"dataset_dir"'
+  out=$("$CT" --json dataset show ds-2); has "$out" '"slot": "abl"'
 }
 
 t_cos_train_builds_a_dataset_and_a_colab_bundle_from_feedback() {

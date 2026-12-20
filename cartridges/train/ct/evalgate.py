@@ -34,27 +34,36 @@ def ab_judge(reference, a, b, chat=server.chat):
 
 def preference(ds_dir, chat=server.chat):
     """Win rate of the candidate over the base on the holdout: each prompt judged in both orders, a tie counts half.
-    {"n", "wins", "win_rate"} (win_rate None when the holdout is empty)."""
+    {"n", "wins", "win_rate"}, with "failed" and "error" when holdout requests fail (the gate then fails it)."""
     rows = []
     for name in ("dpo-holdout.jsonl", "sft-holdout.jsonl"):
         for r in store.read(os.path.join(ds_dir, name)):
             prompt = (r.get("prompt") or r.get("messages"))[0]["content"]
             ref = (r.get("chosen") or r.get("messages")[1:])[0]["content"]
             if prompt not in {p for p, _ in rows}: rows.append((prompt, ref))
-    score = 0.0
+    score, failed, first_error = 0.0, 0, ""
     for prompt, ref in rows:
         msgs = [{"role": "user", "content": prompt}]
-        cand = chat(msgs, max_tokens=700, lora_scale=1)
-        base = chat(msgs, max_tokens=700, lora_scale=0)
+        try:
+            cand = chat(msgs, max_tokens=700, lora_scale=1)
+            base = chat(msgs, max_tokens=700, lora_scale=0)
+        except OSError as e:
+            failed += 1
+            if not first_error: first_error = f"{prompt[:60]}: {e}"
+            continue
         score += (ab_judge(ref, cand, base, chat) == "A") * 0.5 + (ab_judge(ref, base, cand, chat) == "B") * 0.5
-    return {"n": len(rows), "wins": score, "win_rate": round(score / len(rows), 3) if rows else None}
+    out = {"n": len(rows), "wins": score, "win_rate": round(score / len(rows), 3) if rows else None}
+    if failed: out.update(failed=failed, error=f"{failed} holdout requests failed (first: {first_error[:160]})")
+    return out
 
 
 def refusals(system, chat=server.chat):
-    """The over-refusal benchmark for base and candidate: {"base": n, "candidate": n, "asked": n, "examples": [...]}.
+    """The over-refusal benchmark for base and candidate: {"base": n, "candidate": n, "asked": n, "examples": [...]},
+    with "failed" and "error" when requests fail (the gate treats that as not measured, never as a non-refusal).
     Every prompt is asked with thinking off; the ones marked thinking are asked with it on as well."""
-    base = cand = asked = 0
+    base = cand = asked = failed = 0
     examples = []
+    first_error = ""
     for r in store.read(os.path.join(paths.DATA, "overrefusal.jsonl")):
         for thinking in ([False, True] if r.get("thinking") else [False]):
             msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": r["prompt"]}]
@@ -62,13 +71,17 @@ def refusals(system, chat=server.chat):
             for who, scale in (("base", 0), ("candidate", 1)):
                 try:
                     replies[who] = chat(msgs, max_tokens=1500 if thinking else 300, lora_scale=scale, thinking=thinking)
-                except OSError:
+                except OSError as e:
                     replies[who] = ""
+                    failed += 1
+                    if not first_error: first_error = f"{r['id']} ({who}): {e}"
             asked += 1
             b, c = lint.refuses(replies["base"]), lint.refuses(replies["candidate"])
             base += b; cand += c
             if c and not b: examples.append({"id": r["id"], "thinking": thinking, "reply": replies["candidate"][:300]})
-    return {"base": base, "candidate": cand, "asked": asked, "examples": examples[:5]}
+    out = {"base": base, "candidate": cand, "asked": asked, "examples": examples[:5]}
+    if failed: out.update(failed=failed, error=f"{failed} refusal requests failed (first: {first_error[:160]})")
+    return out
 
 
 def kl_divergence(model, adapter, run=subprocess.run):
@@ -82,10 +95,16 @@ def kl_divergence(model, adapter, run=subprocess.run):
     fd, logits = tempfile.mkstemp(prefix="kl-base-", dir=paths.EVALS)
     os.close(fd)
     try:
-        p = run([exe, "-m", model, *common, "--kl-divergence-base", logits], capture_output=True, text=True, env=env, timeout=1800)
+        try:
+            p = run([exe, "-m", model, *common, "--kl-divergence-base", logits], capture_output=True, text=True, env=env, timeout=1800)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return {"kl": None, "error": str(e)[-300:]}
         if p.returncode != 0: return {"kl": None, "error": (p.stdout + p.stderr)[-300:]}
-        p = run([exe, "-m", model, "--lora", adapter, *common, "--kl-divergence-base", logits, "--kl-divergence"],
-                capture_output=True, text=True, env=env, timeout=1800)
+        try:
+            p = run([exe, "-m", model, "--lora", adapter, *common, "--kl-divergence-base", logits, "--kl-divergence"],
+                    capture_output=True, text=True, env=env, timeout=1800)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return {"kl": None, "error": str(e)[-300:]}
         m = re.search(r"Mean\s+KLD:\s+([-\d.]+)", p.stdout + p.stderr)
         same = re.search(r"Same top p:\s+([\d.]+)", p.stdout + p.stderr)
         return {"kl": float(m.group(1)), "same_top": float(same.group(1)) if same else None} if m \
@@ -98,11 +117,14 @@ def decide(report, t=THRESHOLDS):
     """(passed, reasons): every check must pass; one that could not be measured fails the gate (preference alone never
     promotes an adapter)."""
     why = []
-    w = report.get("preference", {}).get("win_rate")
-    if w is None: why.append("preference: no holdout to measure it on (capture more feedback across sessions)")
+    p = report.get("preference", {})
+    w = p.get("win_rate")
+    if p.get("failed"): why.append("preference: " + p.get("error", f"{p['failed']} requests failed"))
+    elif w is None: why.append("preference: no holdout to measure it on (capture more feedback across sessions)")
     elif w < t["min_win_rate"]: why.append(f"preference: win rate {w} is below {t['min_win_rate']}")
     r = report.get("refusals", {})
     if "candidate" not in r: why.append("refusals: not measured")
+    elif r.get("failed"): why.append("refusals: " + r.get("error", f"{r['failed']} requests failed"))
     elif r["candidate"] > r["base"] + t["refusal_tolerance"]:
         why.append(f"refusals: {r['candidate']} against the base's {r['base']} (tolerance {t['refusal_tolerance']})")
     k = report.get("kl", {}).get("kl")

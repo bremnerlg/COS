@@ -107,6 +107,12 @@ cos
 ```
 Type a question and press Enter. COS answers from its offline library when the question needs facts.
 
+New here? Run the interactive tour first; it runs real prompts and commands and lets you skip or explore extra topics:
+```bash
+cos tour
+```
+See [docs/TUTORIAL.md](docs/TUTORIAL.md) for the written walkthrough.
+
 | To do this | Press or type |
 |---|---|
 | Choose another assistant (C3P0, WALL-E, COS, Skynet) | **Ctrl+L**, or type `/model` |
@@ -164,6 +170,8 @@ This keeps all your answers and asks no questions; it redoes only what changed. 
 COS installs a Pi of its own, so a Pi you already use keeps its settings and conversations.
 
 ### More
+- [docs/CHEATSHEET.md](docs/CHEATSHEET.md): all COS commands, slash commands, shortcuts and terminal tools at a glance.
+- [docs/TUTORIAL.md](docs/TUTORIAL.md): the guided tour and a map of COS's features.
 - [docs/INSTALL.md](docs/INSTALL.md): every installer option (`--yes`, `--dry-run`, `--seed`), the models,
   context sizes, and how to copy a setup to another computer.
 - [docs/VOICE.md](docs/VOICE.md): dictation, the wake word, voices and voice commands.
