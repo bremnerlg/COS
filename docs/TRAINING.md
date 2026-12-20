@@ -168,7 +168,7 @@ residual stream (W' = (I − r̂r̂ᵀ)W). Fine-tuning can bring refusals back. 
 ## The evaluation gate
 
 ```bash
-cos-train eval job-1                # asks; about half an hour; your profile comes back at the end
+cos-train eval job-1                # asks; about half an hour (32 minutes for a 4B adapter); your profile comes back at the end
 ```
 
 **How it runs:**
