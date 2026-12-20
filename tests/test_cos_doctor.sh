@@ -111,6 +111,15 @@ t_cos_doctor_finds_stray_archives() {
   case "$out" in *"kiwix/electronics"*"stray"*) echo "an archive in the archive folder was reported"; return 1 ;; esac
 }
 
+t_cos_doctor_skips_a_link_to_a_missing_archive() {
+  doctor_setup
+  mkdir -p "$HOME/Downloads"
+  ln -s "$TMP/gone.zim" "$HOME/Downloads/old.zim"
+  doctor_run
+  has "$out" "not checked (cos-doctor --online checks it)"          # the checks after it still ran
+  case "$out" in *"old.zim"*) echo "a link to nothing was reported as an archive"; return 1 ;; esac
+}
+
 t_cos_doctor_gpu_device_with_cpu_profile_is_broken() {
   doctor_setup
   sed -i 's/LLAMA_DEVICE="CPU"/LLAMA_DEVICE="CUDA0"/' "$HOME/.config/cos/env"

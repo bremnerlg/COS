@@ -404,6 +404,23 @@ test("a failed wake recording is tried again; a missing recognizer turns the wak
   writeFileSync(heard + ".queue", "");
 });
 
+test("cos-chat's COS (COS_VOICE_OFF) neither speaks nor listens, though RPC mode has a UI", async () => {
+  const v = commands.get("voice")!;
+  await v.handler("on", ctx);
+  process.env.COS_VOICE_OFF = "1";
+  await emit("session_start");
+  const spoken = said().length, heard = calls().filter((c) => c.startsWith("listen")).length;
+  await v.handler("wake on", ctx);
+  await reply(text("Paris is the capital.\n"));
+  await emit("agent_settled", { aborted: false });
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(said().length, spoken);
+  assert.equal(calls().filter((c) => c.startsWith("listen")).length, heard);
+  await v.handler("wake off", ctx);
+  delete process.env.COS_VOICE_OFF;
+  await emit("session_start");
+});
+
 test("a run without a UI (json or print mode) never listens for the wake word", async () => {
   const v = commands.get("voice")!;
   (ctx as any).hasUI = false;

@@ -37,7 +37,8 @@ instant path back on.
 runs at once, anything else goes to COS's model and its reply appears in the panel as it is written, with the tool COS
 is using under it. Questions share one conversation (`cos-chat`), so a follow-up keeps its context and COS does not
 re-read its whole prompt; the last few exchanges stay in view. A conversation left alone for 15 minutes is replaced by
-a new one at the next question.
+a new one at the next question. With spoken replies on, the panel speaks each answer itself; the COS behind it never
+speaks or listens for its name, whatever the voice settings.
 
 | Key | In the panel |
 |---|---|

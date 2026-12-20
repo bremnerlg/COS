@@ -20,7 +20,9 @@
  * (tests/speech_text.test.ts). While the voice is on, the model gets spoken-answer rules: answer first with an example,
  * references after it, and a lookup announced before it runs. The voice does not depend on the model: it follows
  * Pi's message stream, so every model in the /model picker is spoken the same way. ENCY_VOICE_BIN points at another
- * engine (tests).
+ * engine (tests). COS_VOICE_OFF=1 makes a COS with a user interface behave like a print run: no spoken replies (unless
+ * --voice) and no wake word. cos-chat sets it, since the COS panel speaks its answers itself and nobody calls its
+ * hidden COS by name.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -33,6 +35,8 @@ import { ConversationContext, SentenceChunker, addressed, messageText, spokenCom
 const INSTALLED = join(homedir(), ".local/bin/cos-voice");
 const BIN = process.env.ENCY_VOICE_BIN || (existsSync(INSTALLED) ? INSTALLED : "cos-voice");
 const SETTINGS = join(homedir(), ".config/cos/voice.json");
+/** cos-chat's COS (COS_VOICE_OFF=1): the panel speaks its answers, and nobody is there to call it by name */
+const voiceOff = () => process.env.COS_VOICE_OFF === "1";
 // what is on screen, for the dictation prompt: cos-voice primes whisper with the terms of this conversation
 const CONTEXT = join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "cos-voice", "context.txt");
 // the typed /voice shortcuts, for tab completion; every setting is also in the /voice menu
@@ -131,8 +135,9 @@ export default function (pi: ExtensionAPI) {
   // Stopping the voice does not stop the model: hush what is still streaming in.
   let hushRun = false;               // an interrupt (alt+s, a new prompt, starting to dictate): the rest of this
                                      // run stays silent; agent_start of the next run speaks again
-  // spoken replies need someone at the screen: a print or json run (cos -p, the COS panel) ends when the reply does and
-  // would cut its own voice off mid-sentence, so it speaks only when started with --voice (the panel speaks itself)
+  // spoken replies need someone at the screen: a print or json run (cos -p) ends when the reply does and would cut its
+  // own voice off mid-sentence, so it speaks only when started with --voice; so does cos-chat's COS (COS_VOICE_OFF),
+  // whose answers the panel speaks itself
   const speakOn = () => (settings.speak && hasUI) || sessionSpeak;
   const voiceActive = () => (speakOn() || converse) && !hushRun;
   const sayEnv = (): Record<string, string> => (settings.speed ? { VOICE_SPEED: String(settings.speed) } : {});
@@ -294,7 +299,7 @@ export default function (pi: ExtensionAPI) {
   let requestFromWake = false;       // the next dictation was asked for by the name: send it
   let wakeFailures = 0;              // wake recordings that failed in a row
   let wakeCancelled = false;         // cancelWake ended the wake recording: its exit code is not a failure
-  let hasUI = true;                  // false in json and print runs: nobody is there to call the assistant
+  let hasUI = true;                  // false in json and print runs and with COS_VOICE_OFF: nobody is there to call it
   let wakeTimer: ReturnType<typeof setTimeout> | undefined;
   const wakeName = () => loadIdentity(model).name;
   const wakeReady = () => settings.wake && hasUI && !!wakeName() && !converse && idle() && !rec && !transcribing && !pumping && !speaking;
@@ -478,7 +483,7 @@ export default function (pi: ExtensionAPI) {
     hushRun = !idle();                                              // the model may still be writing
   }
 
-  const remember = (ctx: ExtensionContext) => { ui = ctx.ui; idle = () => ctx.isIdle(); model = ctx.model?.id ?? model; hasUI = ctx.hasUI !== false; };
+  const remember = (ctx: ExtensionContext) => { ui = ctx.ui; idle = () => ctx.isIdle(); model = ctx.model?.id ?? model; hasUI = ctx.hasUI !== false && !voiceOff(); };
 
   // ---------- events ----------
   pi.registerFlag("voice", { description: "Speak replies aloud (robot voice)", type: "boolean", default: false });

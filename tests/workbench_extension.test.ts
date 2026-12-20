@@ -92,6 +92,7 @@ test("/notebook lists the newest notes and forgets one by its number", async () 
   try {
     const calls: string[][] = [];
     const exec = async (cmd: string, args: string[]) => { calls.push([cmd, ...args]); return { code: 0, out: "", killed: false }; };
+    assert.match(await notebook(exec, "forget 1", books), /^Run \/notebook first/);
     assert.match(await notebook(exec, "", books), /^The notebook is empty/);
     const month = join(books, "COS notebook", "2026-12");
     mkdirSync(month, { recursive: true });
@@ -103,9 +104,16 @@ test("/notebook lists the newest notes and forgets one by its number", async () 
     const listed = await notebook(exec, "", books);
     assert.match(listed, /^Your notebook, newest first[^\n]*\n1\. 2026-12-17  Question 16\?\n2\. 2026-12-16  Question 15\?/);
     assert.match(listed, /\(2 older notes in /);
+    // a note saved after the list was shown does not move the numbers the person saw
+    const newer = join(month, "Notebook 2026-12-18 q99.md");
+    writeFileSync(newer, "# Question 99?\n\nanswer\n");
+    utimesSync(newer, 1_900_000_000, 1_900_000_000);
     assert.equal(await notebook(exec, "forget 2", books), "Forgotten: 2026-12-16  Question 15?");
     assert.deepEqual(calls, [[join(LOCAL_BIN, "books-index")]]);
-    assert.match(await notebook(exec, "", books), /\n2\. 2026-12-15  Question 14\?/);
+    assert.match(await notebook(exec, "forget 2", books), /^There is no note 2/);   // already forgotten
+    assert.equal(await notebook(exec, "forget 3", books), "Forgotten: 2026-12-15  Question 14?");
+    rmSync(newer);
+    assert.match(await notebook(exec, "", books), /\n2\. 2026-12-14  Question 13\?/);
     assert.match(await notebook(exec, "forget 99", books), /^There is no note 99/);
     assert.match(await notebook(exec, "everything", books), /^usage:/);
     assert.match(await notebook(exec, "", ""), /^No books folder/);

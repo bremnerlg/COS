@@ -170,6 +170,30 @@ test("/mode pins a mode for every prompt until /mode auto; /code applies to one 
   assert.equal(status.get("cos-mode"), "mode: quick");
 });
 
+test("a one-shot command while COS answers is refused, and the next prompt is routed as usual", async () => {
+  await emit("session_start", {}, undefined);
+  const notes: string[] = [];
+  const busy = { isIdle: () => false, ui: { notify: (m: string) => notes.push(m), setStatus: () => {} } };
+  const n = sentPrompts.length;
+  await commands.get("code").handler("Who was Ada Lovelace?", busy);
+  assert.equal(sentPrompts.length, n);
+  assert.match(notes.at(-1)!, /still answering/);
+  await ask("Who was Alan Turing?");
+  assert.equal(status.get("cos-mode"), "mode: quick");
+});
+
+test("COS_MODE pins a mode for the session (cos-job's json runs); an unknown name pins nothing", async () => {
+  process.env.COS_MODE = "research";
+  await emit("session_start", {}, undefined);
+  await ask("Who was Ada Lovelace?");
+  assert.equal(status.get("cos-mode"), "mode: research (pinned)");
+  process.env.COS_MODE = "nonsense";
+  await emit("session_start", {}, undefined);
+  await ask("Who was Ada Lovelace?");
+  assert.equal(status.get("cos-mode"), "mode: quick");
+  delete process.env.COS_MODE;
+});
+
 test("each prompt tells loop-guard the mode's search cap", async () => {
   await emit("session_start", {}, undefined);
   await ask("Who was Ada Lovelace?");

@@ -307,7 +307,8 @@ cos-index remove notes               # out of kb again; the folder's files are n
 ```
 
 Each folder can have its own `.cosignore`; `node_modules` and `__pycache__` are always skipped. A file's copy is named
-"NAME - path", and `kb_search` with `book="NAME"` keeps to one folder. The home folder itself, a folder inside the
+"NAME - path" (with the extension when two files differ only by it), and `kb_search` with `book="NAME"` keeps to one
+folder. The home folder itself, a folder inside the
 books folder (or around it) and a folder overlapping another are refused. The hourly refresh is a systemd user timer,
 `cos-index.timer`, at the lowest CPU and disk priority; removing the last folder removes it. The library map tells COS
 the folders' text is private, never to be put in a web search.

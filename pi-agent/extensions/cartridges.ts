@@ -2,8 +2,10 @@
  * cartridges: the five modes (quick, research, design, math, coding) and the packs of language and domain notes.
  *  - Loads ~/.local/share/cartridges/<mode>/{cartridge.json, PROMPT.md} (kind "mode") and
  *    ~/.local/share/cartridges/{packs/<pack>,desktop}/{cartridge.json, PROMPT.md} (kind "pack").
- *  - Each user prompt gets a mode: a pinned one (/mode), a one-shot command (/quick, /research, /design, /math,
- *    /code), or the mode whose trigger regexes match best (a matching pack counts half towards its own mode). Every
+ *  - Each user prompt gets a mode: a pinned one (/mode, or COS_MODE in the environment for the whole session), a
+ *    one-shot command (/quick, /research, /design, /math, /code), or the mode whose trigger regexes match best (a
+ *    matching pack counts half towards its own mode). The one-shot commands start their prompt after the command
+ *    returns, so a print or json run (cos -p, cos --mode json) ends without it: those runs pin with COS_MODE. Every
  *    mode but quick stays for follow-ups that match nothing else. Packs load in any mode: each whose triggers match
  *    twice, or once when the prompt is in the pack's own mode, at most two.
  *  - The mode sets each request's sampling, output limit and thinking budget (first step, after a tool result, after
@@ -60,6 +62,14 @@ const REQUEST_LOG_MAX = 4_000_000;                                  // bytes; th
 export const MODE_EVENT = "cos:mode";                               // pi.events: { mode, searchCap } for loop-guard
 export const MODES = ["quick", "research", "design", "math", "coding"] as const;
 const MODE_NAMES: Record<string, string> = { code: "coding", maths: "math", mathematics: "math" };
+
+/** the mode a name or alias stands for ("code" -> "coding"), or "" when it is none */
+export function modeNamed(name: string | undefined): string {
+  const a = (name ?? "").trim().toLowerCase();
+  const m = MODE_NAMES[a] ?? a;
+  return (MODES as readonly string[]).includes(m) ? m : "";
+}
+
 const DOCTRINE = process.env.CART_DOCTRINE !== "0";   // V1 (AGENTS.md only) lost 14/22 vs 17/22: keep it on
 // Pi model id -> qwen-server profile (models.json lists the ids; every profile serves the alias qwen3.5-4b,
 // and llama-server answers any model id, so requests need no rewriting)
@@ -243,7 +253,7 @@ export default function (pi: ExtensionAPI) {
     showProfile(currentProfile(), ctx);
     defs = loadDefinitions();
     current = undefined;
-    pinned = "";
+    pinned = modeNamed(process.env.COS_MODE);                       // cos-job: COS_MODE=research for its one prompt
     oneShot = "";
     afterOneShot = false;
     sent = new Set();
@@ -308,6 +318,8 @@ export default function (pi: ExtensionAPI) {
       handler: async (args: string, ctx: any) => {
         const text = args.trim();
         if (!text) { ctx.ui.notify(`usage: /${cmd} PROMPT`, "warning"); return; }
+        // while COS answers, Pi refuses a new prompt: the mode would then go to the next prompt typed instead
+        if (ctx.isIdle?.() === false) { ctx.ui.notify(`COS is still answering: send /${cmd} PROMPT when it has finished`, "warning"); return; }
         oneShot = mode;
         pi.sendUserMessage(text);
       },

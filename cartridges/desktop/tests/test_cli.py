@@ -123,6 +123,22 @@ echo '{"type": "delta", "text": "charge."}'; echo '{"type": "done", "text": "Sto
         self.assertEqual(code, 1)
         self.assertIn("still answering", r["error"])
 
+    def test_a_silent_conversation_times_out_and_is_not_asked_again(self):
+        self.fake_chat('[ "$1" = abort ] && exit 0; exec sleep 30')
+        self.fake_cos('echo "should not run"; exit 1')
+        p = mock.patch.object(conf, "ASK_TIMEOUT_S", 0.5); p.start(); self.addCleanup(p.stop)
+        code, r = call("ask", "what does a capacitor do?")
+        self.assertEqual(code, 1)
+        self.assertIn("no answer within", r["error"])
+        with open(os.path.join(self.dir, "chat.log")) as f: self.assertIn("abort", f.read())
+
+    def test_without_stream_a_confirmation_is_declined(self):
+        self.fake_chat("""[ "$1" = reply ] && exit 0
+echo '{"type": "confirm", "id": "ui7", "title": "Run it?", "message": ""}'; echo '{"type": "done", "text": "Not run.", "session": ""}'""")
+        code, r = call("ask", "delete the logs")
+        self.assertEqual((code, r["observation"]), (0, "Not run."))
+        with open(os.path.join(self.dir, "chat.log")) as f: self.assertIn("reply ui7 no", f.read())
+
     def test_an_attachment_goes_to_the_model_as_data(self):
         sel = os.path.join(self.dir, "sel.txt")
         with open(sel, "w") as f: f.write("open spotify")             # selected text that looks like a command

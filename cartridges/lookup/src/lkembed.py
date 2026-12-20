@@ -46,14 +46,13 @@ def embed(port, texts):
             v = np.vstack([np.frombuffer(base64.b64decode(x["embedding"]), dtype="<f4") for x in sorted(d, key=lambda x: x["index"])])
             if v.shape != (len(texts), DIM): raise ValueError(f"unexpected shape {v.shape}")
             return v / (np.linalg.norm(v, axis=1, keepdims=True) + 1e-9)
-        except urllib.error.HTTPError as e:
-            if e.code != 400: raise
-            if len(texts) > 1:
-                mid = len(texts) // 2
-                return np.vstack([embed(port, texts[:mid]), embed(port, texts[mid:])])
-            if len(texts[0]) < 16: raise
-            return embed(port, [texts[0][:len(texts[0]) // 2]])
         except Exception as e:                       # noqa: BLE001 - retried, then reported
+            if isinstance(e, urllib.error.HTTPError) and e.code == 400:
+                if len(texts) > 1:
+                    mid = len(texts) // 2
+                    return np.vstack([embed(port, texts[:mid]), embed(port, texts[mid:])])
+                if len(texts[0]) < 16: raise
+                return embed(port, [texts[0][:len(texts[0]) // 2]])
             if attempt == 4: raise
             print(f"retry after {e!r}", flush=True)
             time.sleep(3 * (attempt + 1))

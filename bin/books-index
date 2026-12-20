@@ -15,13 +15,14 @@ Your folders (`cos-index add DIR`, listed in ~/.config/cos/folders.tsv) are read
 can keep to one folder (--no-folders reads the books folder only). The library lookup (lookup's "bk" source) has its own, slower index: refresh it with
 `lookup-build pass bk` when the library changed. Everything works offline.
 """
-import concurrent.futures as cf, os, re, subprocess, sys
+import concurrent.futures as cf, fcntl, os, re, subprocess, sys
 
 HOME = os.path.expanduser("~")
 FOLDERS = os.path.join(HOME, ".config/cos/folders.tsv")   # NAME<TAB>PATH per line, written by cos-index add
 JUNK = {"node_modules", "__pycache__"}                    # never documents, at any depth of a folder
 OUT = os.path.join(HOME, ".local/share/llm-models/books-text")
 MANIFEST = os.path.join(OUT, ".sources.tsv")          # text name, source path, size, mtime
+LOCK = os.path.join(OUT, ".lock")                     # one run at a time: the timer, cos-job and the notebook all start it
 for d in (os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "cartridges", "bin"),   # the repo
           os.path.join(HOME, ".local/share/cartridges/bin")):                                       # installed
     if os.path.exists(os.path.join(d, "_bookfmt.py")): sys.path.insert(0, os.path.abspath(d)); break
@@ -64,10 +65,15 @@ def folders():
 
 
 def folder_names(name, path, files):
-    """a text file name per file of a folder: NAME - its path in the folder, folders joined with " - " """
+    """a text file name per file of a folder: NAME - its path in the folder, folders joined with " - "; the extension
+    stays in the name when two files differ only by it (notes.md and notes.pdf)"""
+    stems = {}
+    for f in files: stems.setdefault(os.path.splitext(os.path.relpath(f, path))[0].lower(), []).append(f)
     out = {}
     for f in files:
-        stem = name + " - " + os.path.splitext(os.path.relpath(f, path))[0].replace(os.sep, " - ")
+        rel, ext = os.path.splitext(os.path.relpath(f, path))
+        if len(stems[rel.lower()]) > 1: rel += ext
+        stem = name + " - " + rel.replace(os.sep, " - ")
         out[f] = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", stem)[:200] + ".txt"
     return out
 
@@ -89,11 +95,15 @@ def convert(job):
 
 
 def main(args):
+    """Bring the text copies and the kb index up to date. A run waits for one already running (LOCK), so two never
+    write the manifest or the kb database at once."""
     if "-h" in args or "--help" in args: print(__doc__); return 0
     books = books_dir(args)
     if not os.path.isdir(books): print(f"books-index: no books folder at {books}", file=sys.stderr); return 1
     jobs_n = int(args[args.index("--jobs") + 1]) if "--jobs" in args else max(1, (os.cpu_count() or 2) - 1)
     os.makedirs(OUT, exist_ok=True)
+    lock = open(LOCK, "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)                              # let go when the process ends
     files, missing = bf.scan(books)
     names = text_names(files, books)
     for name, path in ([] if "--no-folders" in args else folders()):

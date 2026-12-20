@@ -11,9 +11,13 @@ job_setup() {
   printf 'LOOKUP_BOOKS="%s"\n' "$TMP/books" >"$HOME/.config/cos/env"
   cat >"$TMP/fakecos" <<'SH'
 #!/usr/bin/env bash
-echo "cos $* (notebook off: ${COS_NO_NOTEBOOK:-no})" >>"$JOB_LOG"
+echo "cos $* (mode: ${COS_MODE:-auto}, notebook off: ${COS_NO_NOTEBOOK:-no})" >>"$JOB_LOG"
 case "$*" in *fail*) exit 3 ;; esac
 echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Searching first."}]}}'
+case "$*" in *crash*)                                    # the model server went away after the first step: a json
+  echo '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"fetch failed"}}'
+  exit 0 ;;                                               # run still exits 0
+esac
 echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"BME280 measures temperature, humidity and pressure [1].\n\n[1] Bosch - https://example.org/bme280"}]}}'
 SH
   stub notify-send 'echo "notify $*" >>"$JOB_LOG"'
@@ -36,7 +40,7 @@ t_cos_job_saves_the_answer_in_the_notebook() {
   job_setup
   id=$(python3 "$CJ" add "What does a BME280 measure?")
   eq "$(job_wait "$id")" done
-  has "$(cat "$JOB_LOG")" "cos --mode json /research What does a BME280 measure? (notebook off: 1)"   # one note, not two
+  has "$(cat "$JOB_LOG")" "cos --mode json -- What does a BME280 measure? (mode: research, notebook off: 1)"   # one note, not two
   note=$(ls "$TMP/books/COS notebook/"*/"Notebook "*" what-does-a-bme280-measure.md")
   has "$(cat "$note")" "# What does a BME280 measure?"
   has "$(cat "$note")" "BME280 measures temperature, humidity and pressure [1]."
@@ -62,5 +66,21 @@ t_cos_job_runs_jobs_one_at_a_time_in_order() {
   job_setup
   a=$(python3 "$CJ" add "first question"); b=$(python3 "$CJ" add "second question")
   eq "$(job_wait "$a")" done; eq "$(job_wait "$b")" done
-  eq "$(grep '^cos ' "$JOB_LOG" | sed 's/ (notebook off: 1)//' | tr '\n' '|')" "cos --mode json /research first question|cos --mode json /research second question|"
+  eq "$(grep '^cos ' "$JOB_LOG" | sed 's/ (mode: research, notebook off: 1)//' | tr '\n' '|')" "cos --mode json -- first question|cos --mode json -- second question|"
+}
+
+t_cos_job_numbers_the_same_question_asked_twice_in_a_second() {
+  job_setup
+  a=$(python3 "$CJ" add "same question"); b=$(python3 "$CJ" add "same question")
+  [ "$a" != "$b" ] || { echo "both jobs got the id $a"; return 1; }
+  eq "$(job_wait "$a")" done; eq "$(job_wait "$b")" done
+}
+
+t_cos_job_does_not_save_a_run_that_stopped_early() {
+  job_setup
+  id=$(python3 "$CJ" add "please crash")
+  eq "$(job_wait "$id")" failed
+  has "$(python3 "$CJ" show "$id")" "COS stopped before the answer was finished (fetch failed)"
+  has "$(python3 "$CJ" show "$id")" "Searching first."
+  fails ls "$TMP/books/COS notebook"
 }

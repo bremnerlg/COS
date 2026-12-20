@@ -50,7 +50,7 @@ export default function (pi: ExtensionAPI) {
         const text = await espBoard(p, {
           exec: execWith(signal, ctx.cwd),
           hasUI: ctx.hasUI,
-          confirm: (title, message) => ctx.ui.confirm(title, message),
+          confirm: (title, message) => ctx.ui.confirm(title, message, { signal }),   // an abort closes the question
         });
         return { content: [{ type: "text" as const, text }], details: {} };
       },

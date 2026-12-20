@@ -2,7 +2,9 @@
 """kb: ranked search over the book library, ESP-IDF v6.1 docs and the cartridge reference cards.
 
   kb search "words or IDENTIFIER" [--mod MODULE] [--book TITLE] [-n 8]   best pages first, with citations
-                                 (--mod only ranks that module's sources higher; it never hides a source)
+                                 (--mod only ranks that module's sources higher; it never hides a source;
+                                 --book keeps to titles containing TITLE, or to one of your folders when TITLE is its
+                                 name: its copies are titled "NAME - path")
   kb page TITLE PAGE [COUNT] [--from N]   read a page (PDF page numbers); long pages continue with --from
   kb books [--mod MODULE]        list indexed sources and their module tags
   kb build                       (re)index new or changed sources
@@ -135,10 +137,16 @@ def search(q, mod=None, book=None, n=8):
     sql = ("SELECT s.title, s.kind, p.page, p.loc, snippet(pages, 0, '[', ']', ' ... ', 18), bm25(pages) AS r, s.tags "
            "FROM pages p JOIN src s ON s.id = p.src WHERE pages MATCH ?")
     args = [fq]
-    if book and not c.execute("SELECT 1 FROM src WHERE title LIKE ? LIMIT 1", (f"%{book}%",)).fetchone():
-        print(f"(no source title contains {book!r}; searching the whole library)"); book = None
     if book:
-        sql += " AND s.title LIKE ?"; args.append(f"%{book}%")
+        # a folder's name ("docs", "notes") also occurs inside other titles (the ESP-IDF docs, lecture notes): when
+        # some title starts with "NAME - ", the filter keeps to those, which are that folder's files
+        lit = book.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        titled = lambda like: c.execute("SELECT 1 FROM src WHERE title LIKE ? ESCAPE '\\' LIMIT 1", (like,)).fetchone()
+        like = lit + " - %" if titled(lit + " - %") else f"%{lit}%"
+        if titled(like):
+            sql += " AND s.title LIKE ? ESCAPE '\\'"; args.append(like)
+        else:
+            print(f"(no source title contains {book!r}; searching the whole library)"); book = None
     sql += " ORDER BY r LIMIT 200"
     rows = c.execute(sql, args).fetchall()
     if not rows and '"' in fq and " " in fq:

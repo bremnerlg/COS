@@ -400,8 +400,9 @@ presets() {
   while IFS=$'\t' read -r n v s p fx d; do
     if [ "$check" = --hear ]; then             # rendered, then recognized: would a listener understand it?
       out="$STATE/hear-$n.wav"; hit=0; total=0
-      speak_to "$out" "$v" "$s" "$p" "$fx" "$SELFTEST_TEXT" 2>/dev/null
-      heard=$(transcribe "$out" 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z' ' ')
+      # a preset that does not render or is not recognized is a FAIL line, not the end of the list (set -e)
+      speak_to "$out" "$v" "$s" "$p" "$fx" "$SELFTEST_TEXT" 2>/dev/null || true
+      heard=$(transcribe "$out" 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z' ' ') || heard=""
       for w in $SELFTEST_TEXT; do total=$((total + 1)); case " $heard " in *" $w "*) hit=$((hit + 1)) ;; esac; done
       if [ $((hit * 100)) -ge $((total * HEAR_PERCENT)) ]; then printf 'ok    %-10s %s/%s words\n' "$n" "$hit" "$total"
       else printf 'FAIL  %-10s %s/%s words: %s\n' "$n" "$hit" "$total" "$heard"; rc=1; fi

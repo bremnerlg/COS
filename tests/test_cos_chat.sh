@@ -10,7 +10,8 @@ chat_setup() {
   mkdir -p "$XDG_RUNTIME_DIR"
   cat >"$TMP/fakecos" <<'PY'
 #!/usr/bin/env python3
-# A COS in RPC mode: "flash" asks for a confirmation, "slow" streams until aborted, anything else answers at once.
+# A COS in RPC mode: "flash" asks for a confirmation, "slow" streams until aborted, "/research" is a command that
+# starts a prompt of its own, "/mode" a command that does not, anything else answers at once.
 import json, os, select, sys, time
 log = open(os.environ["CHAT_LOG"], "a")
 def emit(r): sys.stdout.write(json.dumps(r) + "\n"); sys.stdout.flush()
@@ -22,17 +23,28 @@ def answer(*parts):
 def read():
     line = sys.stdin.readline()
     return json.loads(line) if line else None
+log.write(f"voice off: {os.environ.get('COS_VOICE_OFF', 'no')}\n"); log.flush()
 while (c := read()) is not None:
     log.write(json.dumps(c) + "\n"); log.flush()
     t = c["type"]
     if t == "get_state": emit({"id": c["id"], "type": "response", "success": True, "data": {"sessionFile": "/s/session.jsonl"}})
     elif t == "new_session": emit({"id": c["id"], "type": "response", "success": True, "data": {"cancelled": False}})
+    elif t == "prompt" and c["message"].startswith("/"):
+        emit({"id": c["id"], "type": "response", "success": True, "data": {"disposition": "handled"}})
+        if c["message"].startswith("/research"):
+            time.sleep(0.3)
+            emit({"type": "agent_start"})
+            answer("Researched.")
+            emit({"type": "agent_settled", "aborted": False})
     elif t == "prompt":
         emit({"id": c["id"], "type": "response", "success": True, "data": {"disposition": "started"}})
+        emit({"type": "agent_start"})
         m = c["message"]
         if "flash" in m:
             emit({"type": "extension_ui_request", "id": "ui1", "method": "confirm", "title": "Flash ESP32?", "message": "hello.bin to /dev/ttyUSB0"})
-            r = read(); log.write(json.dumps(r) + "\n"); log.flush()
+            while (r := read())["type"] != "extension_ui_response":     # like Pi: only the answer ends the question
+                log.write(json.dumps(r) + "\n"); log.flush()
+            log.write(json.dumps(r) + "\n"); log.flush()
             answer("flashed" if r.get("confirmed") else "not flashed")
             emit({"type": "agent_settled", "aborted": False})
         elif "slow" in m:
@@ -111,4 +123,32 @@ t_cos_chat_abort_stops_the_answer_and_one_question_runs_at_a_time() {
   wait "$asker"
   has "$(cat "$TMP/slow.txt")" "[stopped]"
   has "$(cat "$CHAT_LOG")" '{"type": "abort"}'
+}
+
+t_cos_chat_answers_the_prompt_a_command_starts() {
+  export COS_CHAT_COMMAND_WAIT=1
+  chat_setup; trap chat_stop RETURN
+  eq "$(python3 "$CC" ask "/research what is a flyback diode")" "Researched."
+  eq "$(python3 "$CC" ask "/mode research")" ""
+  has "$(cat "$CHAT_LOG")" "voice off: 1"                            # the panel speaks; its COS does not
+}
+
+t_cos_chat_declines_a_confirmation_nobody_can_answer() {
+  chat_setup; trap chat_stop RETURN
+  out=$(python3 "$CC" ask "flash the board" 2>"$TMP/err.txt")
+  eq "$out" "not flashed"
+  has "$(cat "$TMP/err.txt")" 'declined "Flash ESP32?"'
+  has "$(cat "$CHAT_LOG")" '{"type": "extension_ui_response", "id": "ui1", "confirmed": false}'
+}
+
+t_cos_chat_abort_cancels_a_confirmation_nobody_answered() {
+  chat_setup; trap chat_stop RETURN
+  python3 "$CC" ask --stream "flash the board" >"$TMP/stream.txt" & local asker=$!
+  for _ in $(seq 50); do grep -q '"type": "confirm"' "$TMP/stream.txt" 2>/dev/null && break; sleep 0.1; done
+  python3 "$CC" abort >/dev/null
+  for _ in $(seq 50); do kill -0 "$asker" 2>/dev/null || break; sleep 0.1; done
+  kill -0 "$asker" 2>/dev/null && { kill "$asker"; echo "the answer never ended"; return 1; }
+  has "$(cat "$TMP/stream.txt")" '"type": "done", "text": "not flashed'
+  has "$(cat "$CHAT_LOG")" '{"type": "extension_ui_response", "id": "ui1", "cancelled": true}'
+  eq "$(python3 "$CC" ask "and now")" "Hello there"                # the server takes the next question
 }

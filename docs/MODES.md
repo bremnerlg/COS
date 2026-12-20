@@ -26,8 +26,10 @@ recommendation. Math computes with `pyrun` and checks a second way. Coding verif
 ## How a prompt gets its mode
 
 1. A mode pinned with `/mode research` (also `quick`, `design`, `math`, `code`) applies to every prompt until
-   `/mode auto`. `/quick PROMPT`, `/research PROMPT`, `/design PROMPT`, `/math PROMPT` and `/code PROMPT` apply to one
-   prompt; the prompt after it is routed afresh.
+   `/mode auto`; `COS_MODE=research` in the environment pins it from the start of a session. `/quick PROMPT`,
+   `/research PROMPT`, `/design PROMPT`, `/math PROMPT` and `/code PROMPT` apply to one prompt; the prompt after it is
+   routed afresh. These commands start their prompt after they return, so `cos -p` and `cos --mode json` end before it
+   runs: such runs use `COS_MODE` (cos-job does).
 2. Otherwise each mode scores one point per trigger regex its `cartridge.json` lists that matches the prompt. Each
    matching pack adds half a point per match to its own mode (`"mode"` in the pack). "quickly", "briefly", "tl;dr",
    "look up" and the other `explicit` patterns of quick add a point to quick. The highest score wins; a tie goes to

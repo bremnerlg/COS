@@ -247,7 +247,11 @@ def check_stray_archives(zims):
         for f in files:
             if not (f.endswith(".zim") or f.endswith(".zim.part")): continue
             p = os.path.join(root, f)
-            h, size = zim_header(p), os.path.getsize(p)
+            try:
+                size = os.path.getsize(p)
+            except OSError:                                         # a link to an archive that is gone
+                continue
+            h = zim_header(p)
             short = p.replace(HOME, "~", 1)
             final = re.sub(r"\.part$", "", f)
             if h and size == h[1]:

@@ -87,6 +87,9 @@ export async function background(exec: Exec, question: string): Promise<string> 
 }
 
 export const NOTES_SHOWN = 15;
+// the notes /notebook last listed, by path: /notebook forget N deletes the note the person saw as N, even when a newer
+// note has been saved since and the list would number them differently now
+let lastShown: string[] = [];
 
 /** The notebook's notes, newest first: { path, title } with the title from the note's first heading. */
 export function notes(books = booksFolder()): Array<{ path: string; title: string }> {
@@ -99,19 +102,24 @@ export function notes(books = booksFolder()): Array<{ path: string; title: strin
     .map(({ path, first }) => ({ path, title: `${(path.match(/Notebook (\d{4}-\d{2}-\d{2})/) ?? ["", ""])[1]}  ${first.replace(/^#\s*/, "")}` }));
 }
 
-/** /notebook: the newest notes, numbered; /notebook forget N deletes note N of that list and updates kb. */
+/** /notebook: the newest notes, numbered; /notebook forget N deletes note N of the list /notebook last showed and
+ *  updates kb. */
 export async function notebook(exec: Exec, args: string, books = booksFolder()): Promise<string> {
   if (!books) return "No books folder is set (LOOKUP_BOOKS in ~/.config/cos/env), so there is no notebook.";
   const list = notes(books);
   const forget = args.trim().match(/^forget\s+(\d+)$/);
   if (forget) {
     const n = Number(forget[1]);
-    if (n < 1 || n > Math.min(list.length, NOTES_SHOWN)) return `There is no note ${n}: /notebook lists them.`;
-    rmSync(list[n - 1].path);
+    const note = list.find((x) => x.path === lastShown[n - 1]);
+    if (!lastShown.length) return "Run /notebook first: /notebook forget N deletes note N of the list it shows.";
+    if (!note) return `There is no note ${n}: /notebook lists them.`;
+    rmSync(note.path);
+    lastShown[n - 1] = "";                                          // the other numbers still mean what was shown
     await exec(join(LOCAL_BIN, "books-index"), [], 120_000);
-    return `Forgotten: ${list[n - 1].title}`;
+    return `Forgotten: ${note.title}`;
   }
   if (args.trim()) return "usage: /notebook (the newest notes) or /notebook forget N";
+  lastShown = list.slice(0, NOTES_SHOWN).map((x) => x.path);
   if (!list.length) return `The notebook is empty. Answers that cite sources after a search are kept in ${join(books, NOTEBOOK)}.`;
   const shown = list.slice(0, NOTES_SHOWN).map((x, i) => `${i + 1}. ${x.title}`);
   const more = list.length > NOTES_SHOWN ? `\n(${list.length - NOTES_SHOWN} older notes in ${join(books, NOTEBOOK)})` : "";

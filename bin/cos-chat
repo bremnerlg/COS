@@ -10,14 +10,17 @@
   cos-chat serve         run the server (the other commands start it when it is not running)
 
 The server keeps one COS (`cos --mode rpc`, in the home folder) running, so a follow-up question keeps the
-conversation's context and the model server only reads the new turn. It listens on $XDG_RUNTIME_DIR/cos/chat.sock.
+conversation's context and the model server only reads the new turn. That COS neither speaks nor listens for its name
+(COS_VOICE_OFF): the panel speaks its answers itself. It listens on $XDG_RUNTIME_DIR/cos/chat.sock.
 After 15 idle minutes the next question starts a new conversation; after 30 the server exits. Sessions are saved
 like any COS session: `cos --session FILE` continues one in a terminal.
 
 Streamed records: {"type": "delta", "text"}, {"type": "tool", "name"}, {"type": "confirm", "id", "title", "message"}
 (answer with cos-chat reply), {"type": "notice", "text"}, then {"type": "done", "text", "session"} or
-{"type": "error", "error"}. An attachment (selected text, text read off the screen) is sent marked as data, not
-instructions; text longer than 6,000 characters is saved to a file and the question names the file.
+{"type": "error", "error"}. Without --stream there is nobody to answer a confirmation, so it is declined. A command
+that starts a prompt (/research QUESTION) is answered like a question. An attachment (selected text, text read off the
+screen) is sent marked as data, not instructions; text longer than 6,000 characters is saved to a file and the
+question names the file.
 """
 import json, os, socket, subprocess, sys, threading, time
 
@@ -28,6 +31,8 @@ COS = os.environ.get("COS_CHAT_COS") or os.path.join(HOME, ".local/bin/cos")
 IDLE_NEW = float(os.environ.get("COS_CHAT_IDLE_NEW", 15 * 60))     # seconds idle before a new conversation
 IDLE_EXIT = float(os.environ.get("COS_CHAT_IDLE_EXIT", 30 * 60))   # seconds idle before the server exits
 ATTACH_MAX = 6000
+COMMAND_RUN_WAIT = float(os.environ.get("COS_CHAT_COMMAND_WAIT", 5))   # seconds for the prompt a command starts
+POLL_S = 0.1
 
 
 # ---------------------------------------------------------------------------------------------------- server
@@ -37,10 +42,12 @@ class Server:
     def __init__(self):
         """Start COS in RPC mode and the thread that reads its records."""
         self.pi = subprocess.Popen([COS, "--mode", "rpc"], cwd=HOME, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL)
+                                   stderr=subprocess.DEVNULL, env={**os.environ, "COS_VOICE_OFF": "1"})
         self.lock = threading.Lock()
         self.waiting = {}                  # command id -> [threading.Event, response record]
         self.asker = None                  # the connection of the question being answered
+        self.run_started = False           # an agent run began for the question being answered
+        self.pending = set()               # ids of confirmations COS is waiting for
         self.last_text, self.text = "", ""
         self.last_used = time.time()
         self.next_id = 0
@@ -93,7 +100,9 @@ class Server:
         t = r.get("type")
         if t == "response" and r.get("id") in self.waiting:
             box = self.waiting[r["id"]]; box[1] = r; box[0].set(); return
-        if t == "message_start" and (r.get("message") or {}).get("role") == "assistant":
+        if t == "agent_start":
+            self.run_started = True
+        elif t == "message_start" and (r.get("message") or {}).get("role") == "assistant":
             self.text = ""
         elif t == "message_update":
             ev = r.get("assistantMessageEvent") or {}
@@ -105,6 +114,7 @@ class Server:
             self.tell({"type": "tool", "name": r.get("toolName", "")})
         elif t == "extension_ui_request":
             if r.get("method") == "confirm":
+                self.pending.add(r.get("id"))
                 self.tell({"type": "confirm", "id": r.get("id"), "title": r.get("title", ""), "message": r.get("message", "")})
             elif r.get("method") == "notify":
                 self.tell({"type": "notice", "text": r.get("message", "")})
@@ -125,31 +135,48 @@ class Server:
     def finish(self):
         """Close the asking client's connection and mark the server idle."""
         conn, self.asker = self.asker, None
+        self.pending.clear()
         self.last_used = time.time()
         if conn is not None:
             try: conn.close()
             except OSError: pass
 
     def ask(self, conn, req):
-        """Start answering a question; the connection stays open and receives the streamed records."""
-        if self.asker is not None:
+        """Start answering a question; the connection stays open and receives the streamed records. The question is
+        claimed under the lock, so two clients asking at once cannot both start one. An extension command that COS
+        handles (/research QUESTION) may start a prompt of its own a moment later: that one is answered like a
+        question; any other command is done at once."""
+        stale = time.time() - self.last_used > IDLE_NEW
+        with self.lock:
+            busy = self.asker is not None
+            if not busy:
+                self.asker, self.text, self.last_text, self.run_started = conn, "", "", False
+        if busy:
             conn.sendall(b'{"type": "error", "error": "COS is still answering the last question"}\n'); conn.close(); return
-        if time.time() - self.last_used > IDLE_NEW:
+        if stale:
             self.call({"type": "new_session"})
-        self.asker, self.text, self.last_text = conn, "", ""
         r = self.call({"type": "prompt", "message": prompt_text(req)}, timeout=120)
         if not r or not r.get("success"):
             self.tell({"type": "error", "error": (r or {}).get("error", "COS did not accept the question")}); self.finish()
         elif (r.get("data") or {}).get("disposition") == "handled":
-            self.tell({"type": "done", "text": "", "session": ""}); self.finish()
+            end = time.time() + COMMAND_RUN_WAIT
+            while not self.run_started and time.time() < end:
+                time.sleep(POLL_S)
+            if not self.run_started:                                    # agent_settled finishes a run that started
+                self.tell({"type": "done", "text": "", "session": ""}); self.finish()
 
     def control(self, conn, req):
-        """The short commands: reply, abort, new and state."""
+        """The short commands: reply, abort, new and state. An abort first cancels the confirmations COS is waiting
+        for: a tool waiting on one would never finish, and the answer would never end."""
         t = req.get("type")
         if t == "reply":
+            self.pending.discard(req.get("id"))
             self.send_pi({"type": "extension_ui_response", "id": req.get("id"), "confirmed": bool(req.get("confirmed"))})
             out = {"type": "ok"}
         elif t == "abort":
+            for ui in list(self.pending):
+                self.send_pi({"type": "extension_ui_response", "id": ui, "cancelled": True})
+            self.pending.clear()
             self.send_pi({"type": "abort"}); out = {"type": "ok"}
         elif t == "new":
             r = self.call({"type": "new_session"}) or {}
@@ -193,13 +220,15 @@ def prompt_text(req):
 
 
 def serve():
-    """Run the server until it has been idle for IDLE_EXIT seconds."""
+    """Run the server until it has been idle for IDLE_EXIT seconds. On the way out the socket is removed only while it
+    is still this server's: two clients starting servers at once leave the second one's socket in place."""
     os.makedirs(RUN, mode=0o700, exist_ok=True)
     try:
         os.unlink(SOCK)
     except FileNotFoundError:
         pass
     srv = socket.socket(socket.AF_UNIX); srv.bind(SOCK); os.chmod(SOCK, 0o600); srv.listen(8); srv.settimeout(5)
+    mine = os.stat(SOCK).st_ino
     server = Server()
     while True:
         try:
@@ -208,7 +237,11 @@ def serve():
         except socket.timeout:
             if server.asker is None and time.time() - server.last_used > IDLE_EXIT:
                 break
-    srv.close(); os.unlink(SOCK)
+    srv.close()
+    try:
+        if os.stat(SOCK).st_ino == mine: os.unlink(SOCK)
+    except FileNotFoundError:
+        pass
     server.pi.stdin.close()
     try: server.pi.wait(20)
     except subprocess.TimeoutExpired: server.pi.terminate()
@@ -268,6 +301,10 @@ def main(argv):
                 print(r["text"])
             elif r["type"] == "error":
                 print(f"cos-chat: {r['error']}", file=sys.stderr)
+            elif r["type"] == "confirm":                            # nobody to ask: COS would wait for ever
+                list(request({"type": "reply", "id": r["id"], "confirmed": False}))
+                print(f"cos-chat: declined \"{r.get('title', '')}\" (confirmations need --stream and cos-chat reply)",
+                      file=sys.stderr)
             if r["type"] == "done": code = 0
         return code
     if cmd == "reply" and len(argv) >= 3:

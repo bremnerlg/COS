@@ -34,7 +34,7 @@ video or a web search, and a web app opens only if they named it.
 Every command prints one JSON object: ok, action, target, observation, verified, needs_confirmation, error.
 Exit code 0 when the action was done and checked, 1 when it was not, 2 for a usage error.
 """
-import json, os, signal, subprocess, sys, time
+import json, os, queue, signal, subprocess, sys, threading, time
 
 from . import actions, conf, route, sh, speech
 
@@ -75,9 +75,18 @@ def command(cmd, a):
 chat = None                 # the running `cos-chat ask`, so SIGTERM can stop the answer instead of orphaning it
 
 
+def read_lines(stream, out):
+    """Put each line of stream on the queue out, then None at its end (a thread, so the reader can time out)."""
+    for line in stream:
+        out.put(line)
+    out.put(None)
+
+
 def ask_chat(text, attach, attach_name, stream):
     """(result, session) for text from cos-chat, printing its records as they come with stream; (None, "") when
-    cos-chat is not installed, or ended before writing anything (cos -p answers then)."""
+    cos-chat is not installed, or ended before writing anything (cos -p answers then). ASK_TIMEOUT_S holds even when
+    no record comes; an answer that ran out of time is not asked again of cos -p. Without stream nobody can answer a
+    confirmation, so it is declined."""
     global chat
     if not os.access(conf.COS_CHAT, os.X_OK): return None, ""
     argv = [conf.COS_CHAT, "ask", "--stream", text] + (["--attach", attach, "--attach-name", attach_name] if attach else [])
@@ -85,24 +94,34 @@ def ask_chat(text, attach, attach_name, stream):
         chat = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     except OSError:
         return None, ""
-    deadline, wrote, error = time.time() + conf.ASK_TIMEOUT_S, False, ""
-    for line in chat.stdout:
+    lines = queue.Queue()
+    threading.Thread(target=read_lines, args=(chat.stdout, lines), daemon=True).start()
+    deadline, wrote, error, timed_out = time.time() + conf.ASK_TIMEOUT_S, False, "", False
+    while True:
+        try:
+            line = lines.get(timeout=max(0.0, deadline - time.time()))
+        except queue.Empty:
+            sh.run([conf.COS_CHAT, "abort"]); chat.terminate()
+            error, timed_out = f"no answer within {conf.ASK_TIMEOUT_S:.0f} s", True
+            break
+        if line is None:
+            break
         try:
             r = json.loads(line)
         except ValueError:
             continue
         if r.get("type") == "done":
-            chat.stdout.close(); chat.wait(); chat = None
+            chat.wait(); chat = None
             return actions.result("ask", text, ok=True, observation=r.get("text") or "(no answer)"), r.get("session", "")
         if r.get("type") == "error":
             error = r.get("error", "")
         elif stream:
             print(json.dumps(r, ensure_ascii=False), flush=True)
+        elif r.get("type") == "confirm":
+            sh.run([conf.COS_CHAT, "reply", str(r.get("id", "")), "no"])
         wrote = wrote or r.get("type") == "delta"
-        if time.time() > deadline:
-            sh.run([conf.COS_CHAT, "abort"]); error = f"no answer within {conf.ASK_TIMEOUT_S:.0f} s"; break
-    chat.stdout.close(); chat.wait(); chat = None
-    if not wrote and "still answering" not in error: return None, ""
+    chat.wait(); chat = None
+    if not wrote and not timed_out and "still answering" not in error: return None, ""
     return actions.result("ask", text, error=f"COS gave no answer: {error or 'the conversation ended'}"), ""
 
 

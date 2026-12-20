@@ -100,7 +100,7 @@ export default function (pi: ExtensionAPI) {
   const call = async (args: string[], signal: AbortSignal | undefined, ctx: any) => {
     let r = await run([...args, "--asked", asked], signal);
     if (r.needs_confirmation) {
-      const yes = await ctx?.ui?.confirm?.("Allow this desktop action?", `${r.action} ${r.target}`.trim());
+      const yes = await ctx?.ui?.confirm?.("Allow this desktop action?", `${r.action} ${r.target}`.trim(), { signal });
       r = yes ? await run([...args, "--asked", asked, "--confirmed"], signal) : { ...r, error: "the person declined" };
     }
     return { content: [{ type: "text" as const, text: summary(r) }], details: r };

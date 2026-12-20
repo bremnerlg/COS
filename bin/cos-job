@@ -12,7 +12,7 @@ books-index adds it to kb, so later questions find it. A desktop notification sa
 The model server answers one request at a time, so questions asked in COS while a job runs wait for the job's
 current step. Job files are kept in ~/.local/state/cos/jobs/.
 """
-import fcntl, json, os, re, subprocess, sys, time
+import fcntl, itertools, json, os, re, subprocess, sys, time
 
 HOME = os.path.expanduser("~")
 STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state"), "cos", "jobs")
@@ -21,6 +21,8 @@ BOOKS_INDEX = os.path.join(HOME, ".local/bin/books-index")
 ENV_FILE = os.path.join(HOME, ".config/cos/env")
 JOB_TIMEOUT = int(os.environ.get("COS_JOB_TIMEOUT", 30 * 60))
 NOTEBOOK = "COS notebook"
+RESEARCH_MODE = "research"                     # the COS mode a job runs in (COS_MODE, read by the cartridges extension)
+UNFINISHED = ("error", "aborted", "toolUse")   # how a last assistant message ends when the run did not finish
 
 
 def books_folder():
@@ -59,8 +61,10 @@ def jobs():
 
 
 def final_text(events):
-    """The last non-empty assistant text in a COS JSON event stream."""
-    text = ""
+    """(the last non-empty assistant text in a COS JSON event stream, why the run stopped early or ""). The run stopped
+    early when its last assistant message ended in an error, was aborted, or was a step that called tools: a json run
+    exits 0 even then, so the exit code alone does not tell."""
+    text, stopped = "", ""
     for line in read(events).splitlines():
         try:
             e = json.loads(line)
@@ -70,7 +74,9 @@ def final_text(events):
         if e.get("type") == "message_end" and m.get("role") == "assistant":
             t = "\n".join(c.get("text", "") for c in m.get("content", []) if c.get("type") == "text").strip()
             if t: text = t
-    return text
+            reason = m.get("stopReason", "")
+            stopped = (m.get("errorMessage") or reason) if reason in UNFINISHED else ""
+    return text, stopped
 
 
 def slug(text):
@@ -110,18 +116,25 @@ def run_one(jid):
     events = os.path.join(d, "events.jsonl")
     try:
         with open(events, "w") as out:
-            # COS_NO_NOTEBOOK: the answer is saved here, so COS does not save its own note of it
-            code = subprocess.run([COS, "--mode", "json", f"/research {question}"], cwd=HOME, stdin=subprocess.DEVNULL,
+            # COS_MODE pins research mode: a json run ends as soon as a /research command returns, before the prompt it
+            # starts has run. "--": a question that starts with "-" is not an option. COS_NO_NOTEBOOK: the answer is
+            # saved here, so COS does not save its own note of it
+            code = subprocess.run([COS, "--mode", "json", "--", question], cwd=HOME, stdin=subprocess.DEVNULL,
                                   stdout=out, stderr=subprocess.DEVNULL, timeout=JOB_TIMEOUT,
-                                  env={**os.environ, "COS_NO_NOTEBOOK": "1"}).returncode
+                                  env={**os.environ, "COS_MODE": RESEARCH_MODE, "COS_NO_NOTEBOOK": "1"}).returncode
     except subprocess.TimeoutExpired:
         code = "timeout"
     except OSError as e:
         code = str(e)
-    answer = final_text(events)
-    if not answer:
-        why = f"no answer (COS exit {code})" if code != "timeout" else f"no answer within {JOB_TIMEOUT // 60} minutes"
-        write(os.path.join(d, "answer.md"), why + "\n"); write(os.path.join(d, "state"), "failed")
+    answer, stopped = final_text(events)
+    if not answer or code != 0 or stopped:
+        # a run cut off (the time limit) or ended by an error leaves its last step's text ("Searching first."), which
+        # is not an answer: it is shown with the job, never saved to the notebook
+        if code == "timeout": why = f"no answer within {JOB_TIMEOUT // 60} minutes"
+        elif not answer: why = f"no answer (COS exit {code}{', ' + stopped if stopped else ''})"
+        else: why = f"COS stopped before the answer was finished ({stopped or f'exit {code}'})"
+        write(os.path.join(d, "answer.md"), why + "\n" + (f"\nLast text written:\n{answer}\n" if answer else ""))
+        write(os.path.join(d, "state"), "failed")
         notify("COS research failed", f"{question}\n{why}")
         return
     write(os.path.join(d, "answer.md"), answer + "\n")
@@ -134,8 +147,15 @@ def run_one(jid):
     notify("COS research done", question, note)
 
 
+def queued():
+    """The ids of the jobs waiting to run, oldest first."""
+    return [j for j in jobs() if read(os.path.join(job_dir(j), "state")).strip() == "queued"]
+
+
 def run_queue():
-    """Work through the queued jobs one at a time; a second worker exits at once (a lock file guards the queue)."""
+    """Work through the queued jobs one at a time; a second worker exits at once (a lock file guards the queue).
+    With the queue empty the lock is let go and the queue read once more: a job added while this worker was finishing
+    started a worker that found the lock taken and exited, so this one runs it."""
     os.makedirs(STATE, exist_ok=True)
     lock = open(os.path.join(STATE, "worker.lock"), "w")
     try:
@@ -143,17 +163,31 @@ def run_queue():
     except BlockingIOError:
         return 0
     while True:
-        queued = [j for j in jobs() if read(os.path.join(job_dir(j), "state")).strip() == "queued"]
-        if not queued:
+        waiting = queued()
+        if waiting:
+            run_one(waiting[0])
+            continue
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        if not queued():
             return 0
-        run_one(queued[0])
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0                                                # a newer worker took the queue
 
 
 def add(question):
-    """Queue a question, start the worker if it is not running, and print the job's id."""
+    """Queue a question, start the worker if it is not running, and print the job's id. The same question asked
+    twice in one second gets a numbered id."""
     os.makedirs(STATE, exist_ok=True)
-    jid = time.strftime("%Y%m%d-%H%M%S-") + slug(question)[:20]
-    os.makedirs(job_dir(jid))
+    base = time.strftime("%Y%m%d-%H%M%S-") + slug(question)[:20]
+    for n in itertools.count(1):
+        jid = base if n == 1 else f"{base}-{n}"
+        try:
+            os.makedirs(job_dir(jid))
+            break
+        except FileExistsError:
+            continue
     write(os.path.join(job_dir(jid), "question"), question + "\n")
     write(os.path.join(job_dir(jid), "state"), "queued")
     subprocess.Popen([sys.executable, os.path.abspath(__file__), "run"], stdin=subprocess.DEVNULL,

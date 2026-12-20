@@ -54,3 +54,23 @@ t_cos_index_remove_takes_the_folder_out_of_kb_and_the_last_one_the_timer() {
   eq "$("$CI" folders)" "no folders: cos-index add DIR"
   has "$("$CI" remove nothing 2>&1)" "no folder named 'nothing'"
 }
+
+t_cos_index_keeps_files_that_differ_only_by_extension_apart() {
+  index_setup
+  echo "# notes in Markdown" >"$TMP/proj/docs/notes.md"; echo "notes in plain text" >"$TMP/proj/docs/notes.txt"
+  "$CI" add "$TMP/proj" >/dev/null 2>&1
+  has "$(cat "$TEXT/proj - docs - notes.md.txt")" "notes in Markdown"
+  has "$(cat "$TEXT/proj - docs - notes.txt.txt")" "notes in plain text"
+  [ -f "$TEXT/proj - docs - wiring.txt" ]                                    # a name of its own keeps no extension
+}
+
+t_cos_index_book_filter_keeps_to_the_folder_named() {
+  index_setup; mkdir -p "$TMP/docs"
+  echo "# Sensor wiring: the BME280 sits on I2C at 0x76" >"$TMP/docs/wiring.md"
+  echo "# Reading the BME280 with the I2C driver" >"$TMP/books/ESP-IDF docs on sensors.md"   # "docs" in a title
+  "$CI" add "$TMP/docs" >/dev/null 2>&1
+  out=$(python3 "$ENCY_REPO/cartridges/bin/kb" search BME280 --book docs)
+  has "$out" "docs - wiring"
+  case "$out" in *"ESP-IDF docs on sensors"*) echo "a book outside the folder was searched: $out"; return 1 ;; esac
+  has "$(python3 "$ENCY_REPO/cartridges/bin/kb" search BME280 --book sensors)" "ESP-IDF docs on sensors"   # titles still match
+}
