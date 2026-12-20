@@ -55,8 +55,8 @@ class Dataset(TrainCase):
         m = dataset.build("abl", replay=2, preserve=2, chat=lambda msgs, **kw: next(replies, "Recursion is a function calling itself."),
                           identity={"profile": "abl", "model": self.model, "sha256": "abc"})
         rows = {f["file"]: f["rows"] for f in m["files"]}
-        self.assertEqual(rows["sft.jsonl"] + rows["sft-holdout.jsonl"], 2)
-        self.assertEqual(rows["dpo.jsonl"] + rows["dpo-holdout.jsonl"], 2)
+        self.assertEqual((rows["sft.jsonl"], rows["dpo.jsonl"]), (2, 2))           # the model's own answers always train:
+        self.assertEqual((rows["sft-holdout.jsonl"], rows["dpo-holdout.jsonl"]), (0, 0))   # the holdout is the person's
         d = os.path.join(paths.DATASETS, m["id"])
         pairs = [json.loads(l) for f in ("dpo.jsonl", "dpo-holdout.jsonl") for l in open(f"{d}/{f}")]
         self.assertTrue(all(p["rejected"][0]["content"] == dataset.HEDGE_TEMPLATE for p in pairs))

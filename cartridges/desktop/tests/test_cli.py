@@ -154,13 +154,28 @@ echo '{"type": "confirm", "id": "ui7", "title": "Run it?", "message": ""}'; echo
     def test_feedback_rates_the_conversations_last_answer(self):
         code, r = call("feedback", "good")                          # no cos-chat: nothing to rate
         self.assertEqual((code, r["error"]), (1, "cos-chat is not installed"))
-        self.fake_chat("""echo '{"type": "done", "text": "", "session": ""}'""")
+        self.fake_chat("""echo '{"type": "notice", "text": "Noted (fb-1, good).", "level": "info"}'
+echo '{"type": "done", "text": "", "session": ""}'""")
         for rating in ("good", "bad"):
             code, r = call("feedback", rating)
             self.assertEqual((code, r["action"], r["target"], r["observation"]), (0, "feedback", rating, "noted"))
         with open(os.path.join(self.dir, "chat.log")) as f: self.assertEqual(f.read(), "ask --stream /good\nask --stream /bad\n")
         code, r = call("feedback", "meh")
         self.assertEqual((code, r["action"]), (2, "usage"))
+
+    def test_feedback_the_conversation_did_not_note_is_an_error(self):
+        # a conversation renewed after idle time (or a restarted server) has no answer to rate: the extension warns
+        self.fake_chat("""echo '{"type": "notice", "text": "Session started.", "level": "info"}'
+echo '{"type": "notice", "text": "There is no finished answer to rate yet: ask something first.", "level": "warning"}'
+echo '{"type": "done", "text": "", "session": ""}'""")
+        code, r = call("feedback", "good")
+        self.assertEqual((code, r["ok"], r["error"]), (1, False, "There is no finished answer to rate yet: ask something first."))
+        self.fake_chat("""echo '{"type": "done", "text": "", "session": ""}'""")         # no notice: not acknowledged
+        code, r = call("feedback", "good")
+        self.assertEqual((code, r["error"]), (1, "the rating was not acknowledged"))
+        self.fake_chat("""echo '{"type": "error", "error": "COS is still answering the last question"}'; exit 1""")
+        code, r = call("feedback", "bad")
+        self.assertEqual((code, r["error"]), (1, "COS is still answering the last question"))
 
     def test_reply_new_and_abort_go_to_the_conversation(self):
         code, r = call("abort")                                      # nothing installed: nothing to stop

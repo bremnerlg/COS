@@ -48,7 +48,7 @@ speaks or listens for its name, whatever the voice settings.
 | Ctrl+C | Copy the answer |
 | Ctrl+T | Continue the conversation in a terminal (`cos --session FILE`); the panel starts a new one |
 | Ctrl+B | Research the typed question in the background (`cos-job`): a notification says when its note is ready |
-| Ctrl+G / Ctrl+X | On COS's answer: it was good, or it was not (`/good` or `/bad` in the panel's conversation, for [training](TRAINING.md)) |
+| Ctrl+G / Ctrl+X | On COS's answer: it was good, or it was not (`/good` or `/bad` in the panel's conversation, for [training](TRAINING.md)); the note under the answer says whether it was noted, and a desktop command's result is not rated |
 | Y / N | Answer a confirmation COS asks for, such as flashing a board |
 
 **SUPER + ALT + E** opens the panel with the selected text attached (the primary selection, else the clipboard), and

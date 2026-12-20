@@ -74,3 +74,12 @@ t_cos_index_book_filter_keeps_to_the_folder_named() {
   case "$out" in *"ESP-IDF docs on sensors"*) echo "a book outside the folder was searched: $out"; return 1 ;; esac
   has "$(python3 "$ENCY_REPO/cartridges/bin/kb" search BME280 --book sensors)" "ESP-IDF docs on sensors"   # titles still match
 }
+
+t_cos_index_books_without_folders_keeps_the_folders_copies() {
+  index_setup
+  "$CI" add "$TMP/proj" >/dev/null 2>&1
+  echo "# Another book" >"$TMP/books/another.md"
+  out=$(python3 "$ENCY_REPO/bin/books-index" "$TMP/books" --no-folders --no-kb 2>&1)
+  has "$out" "0 removed"; [ -f "$TEXT/another.txt" ]
+  [ -f "$TEXT/proj - docs - wiring.txt" ]; has "$(cat "$TEXT/.sources.tsv")" "proj - docs - wiring.txt"
+}

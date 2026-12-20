@@ -12,8 +12,9 @@ BOOKS_DIR/.cosignore. Only new or changed books are read again (--force reads al
 removed is removed too.
 Your folders (`cos-index add DIR`, listed in ~/.config/cos/folders.tsv) are read the same way, each with its own
 .cosignore and without node_modules or __pycache__; a copy is named "NAME - path - file", so kb_search's book filter
-can keep to one folder (--no-folders reads the books folder only). The library lookup (lookup's "bk" source) has its own, slower index: refresh it with
-`lookup-build pass bk` when the library changed. Everything works offline.
+can keep to one folder (--no-folders reads the books folder only and keeps the folders' copies as they are). The
+library lookup (lookup's "bk" source) has its own, slower index: refresh it with `lookup-build pass bk` when the
+library changed. Everything works offline.
 """
 import concurrent.futures as cf, fcntl, os, re, subprocess, sys
 
@@ -124,6 +125,10 @@ def main(args):
         manifest[n] = (f, st.st_size, st.st_mtime)
         if "--force" in args or old.get(n) != manifest[n] or not os.path.exists(os.path.join(OUT, n)):
             todo.append((f, os.path.join(OUT, n)))
+    if "--no-folders" in args:                                    # the folders' copies stay as they are, unread
+        listed = [p for _, p in folders()]
+        manifest.update({n: v for n, v in old.items()
+                         if n not in manifest and any(v[0].startswith(p + os.sep) for p in listed)})
     removed = [n for n in old if n not in manifest]
     for n in removed:
         if os.path.exists(os.path.join(OUT, n)): os.remove(os.path.join(OUT, n))

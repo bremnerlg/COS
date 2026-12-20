@@ -16,5 +16,6 @@
   "hintResult": "Ctrl+G/X: good/bad · Ctrl+C: copy · Ctrl+T: terminal · Ctrl+N: new · Esc: close",
   "hintResultNoSession": "Type to follow up · Ctrl+C: copy · Ctrl+N: new · Esc: close",
   "ratedGood": "Noted: a good answer",
-  "ratedBad": "Noted: not a good answer (/better in a terminal says what you wanted)"
+  "ratedBad": "Noted: not a good answer (/better in a terminal says what you wanted)",
+  "notRated": "Not rated: %1"
 }

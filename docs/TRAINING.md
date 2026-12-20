@@ -92,7 +92,8 @@ A dataset is built for one assistant (slot): core is C3P0, fast is WALL-E, abl i
 - `sft.jsonl`: one example per `/good` reply or `/better` text.
 - `dpo.jsonl`: pairs. Chosen is your `/better` text, rejected is the reply it corrected.
 - `*-holdout.jsonl`: one conversation in ten, chosen by a hash of the conversation file, is kept back for the
-  evaluation. With two or more conversations, at least one is kept back.
+  evaluation. With two or more conversations, at least one is kept back. Only your own conversations are kept
+  back: the answers the model writes itself (replay, preserve) always go to training.
 - `manifest.json`: counts, each file's sha256, and what was dropped and why. It also holds the base identity, the
   sha256 of the slot's model file: an adapter only fits the file it was trained on.
 
@@ -133,6 +134,11 @@ cos-train job list | show job-1
   profile again. COS and the panel cannot answer meanwhile.
 - It trains directly on the slot's quantised GGUF with Unsloth's GGUF training: the blocks stay packed and layers
   stream from RAM. The ablated weights you use are the ones trained, never the original model.
+- A model that does not fit the card at the recipe's 1,024 tokens loads at half the length, down to 256; the job's
+  `result.json` records the length used (`max_seq_length`), and longer examples are cut to it.
+- Measured on an RTX 3050 Laptop (4 GB) with the 4B heretic Q4_K_M: it fits only at 256 tokens (29 of its 32 layers
+  in RAM). A step of 4 examples took 36 seconds; the trainer's peak on the card was 1.9 GB and RAM peaked at 11 GB.
+  The adapter is 18 MB. Exchanges longer than about 256 tokens belong in a Colab job.
 - The adapter is exported as a Q8_0 GGUF LoRA for `llama-server --lora`, to `adapters/job-N.gguf`.
 - Jobs run one at a time from a queue: a second worker leaves the queue to the first.
 
@@ -192,7 +198,8 @@ cos-train deployed
 ```
 
 **Deploy:**
-- It refuses a job whose gate did not pass, and one whose slot now runs a different model file.
+- It refuses a job whose gate did not pass, one whose slot now runs a different model file, and a name that is
+  deployed already, for any assistant (the profile is named after it).
 - It writes a new profile, `tuned-terse`, which is the slot's profile plus the adapter.
 - It adds "COS (tuned: terse)" to the model picker (`/model`, Ctrl+L) and makes it the default. It switches the server
   when the server ran that assistant.
@@ -211,7 +218,7 @@ assistant, and flags one whose slot's model changed or whose adapter or profile 
 |---|---|---|
 | Feedback, rules, datasets | yes, no graphics card | — |
 | The evaluation gate | yes, with the model server switched and stopped | — |
-| A LoRA adapter on the served 4B GGUF | yes (Unsloth GGUF training, layers streamed from RAM) | yes |
+| A LoRA adapter on the served 4B GGUF | yes, exchanges up to 256 tokens (layers streamed from RAM) | yes, up to 1,024 tokens |
 | A bf16 LoRA | 0.8B on a 4 GB card | up to 4B (about 10 GB) |
 | Measuring the refusal direction, protected training | no: needs the bf16 model's activations | yes |
 

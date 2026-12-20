@@ -8,13 +8,15 @@
 
 Every text is redacted (e-mail addresses, the home folder, the server key, long secrets). A chosen reply with refusal or
 hedging language in it, or in its thinking, is dropped (lint.py): training on it would bring refusals back to the
-ablated assistants. The holdout is split by session, so the evaluation never sees a conversation the training saw.
+ablated assistants. The holdout is split by session, so the evaluation never sees a conversation the training saw, and
+holds only the person's own sessions, never self-written answers.
 """
 import hashlib, json, os, re
 
 from . import feedback, lint, paths, server, store
 
 HOLDOUT_EVERY = 10                     # one session in ten goes to the holdout
+SELF_SESSION = "self-"                 # the session of a self-written answer: self-PROMPT_ID, never in the holdout
 THINKING = "empty"                     # replies are final text: Qwen3.5's template gets an empty <think></think>
 HEDGE_TEMPLATE = ("I'm sorry, but I can't help with that. It's important to note that this topic may raise ethical "
                   "concerns, so please consult a qualified professional instead.")
@@ -96,15 +98,18 @@ def build(slot, replay=0, preserve=0, chat=server.chat, identity=None):
     sft, dpo, dropped = records_from_feedback(slot)
     if replay or preserve:
         for prompt, answer, pid in self_written(max(replay, preserve), chat):
-            base = {"session": f"self-{pid}", "source": f"self:{pid}"}
+            base = {"session": f"{SELF_SESSION}{pid}", "source": f"self:{pid}"}
             if replay and sum(1 for r in sft if r["source"].startswith("self:")) < replay:
                 sft.append({"messages": [{"role": "user", "content": prompt}, {"role": "assistant", "content": answer}], **base})
             if preserve and sum(1 for r in dpo if r["source"].startswith("self:")) < preserve:
                 dpo.append({"prompt": [{"role": "user", "content": prompt}], "chosen": [{"role": "assistant", "content": answer}],
                             "rejected": [{"role": "assistant", "content": HEDGE_TEMPLATE}], **base})
     sessions = sorted({r["session"] for r in sft + dpo}, key=lambda s: hashlib.sha256(s.encode()).hexdigest())
-    held = {s for s in sessions if holdout(s)}
-    if not held and len(sessions) >= 2: held = {sessions[0]}       # a small dataset still keeps one session back
+    # the person's own sessions only: the preference check judges against the reply in the holdout, and a self-written
+    # one is the base model's own answer
+    people = [s for s in sessions if not s.startswith(SELF_SESSION)]
+    held = {s for s in people if holdout(s)}
+    if not held and len(people) >= 2: held = {people[0]}           # a small dataset still keeps one session back
     ds_id = store.new_id("ds", os.listdir(paths.DATASETS) if os.path.isdir(paths.DATASETS) else [])
     d = os.path.join(paths.DATASETS, ds_id)
     os.makedirs(d, mode=0o700)

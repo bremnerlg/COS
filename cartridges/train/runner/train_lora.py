@@ -5,9 +5,13 @@ llama-server --lora. Runs in the trainer's venv (cos-train job run starts it; th
   python train_lora.py JOB_DIR
 
 JOB_DIR holds job.json (the recipe, the base model, the dataset folder) and receives adapter/*.gguf, train.log's
-metrics and result.json: {"ok", "adapter", "base_identity", "steps", "seconds_per_step", "peak_vram_mib", "loss"}.
+metrics and result.json: {"ok", "adapter", "base_identity", "steps", "seconds_per_step", "peak_vram_mib", "loss",
+"max_seq_length"}. A base that does not fit the card at the recipe's sequence length is loaded at half the length, down to
+MIN_SEQ (a 4 GB card holds the 4B model at 256 tokens); result.json records the length used, and longer examples are cut.
 """
 import json, os, sys, time
+
+MIN_SEQ = 256        # the shortest sequence length the runner falls back to before giving up
 
 
 def main(job_dir):
@@ -22,9 +26,19 @@ def main(job_dir):
         from datasets import load_dataset
 
         model_path = job["base_identity"]["model"] if os.path.exists(job["base_identity"]["model"]) else job["model_file"]
-        model, tokenizer = FastLanguageModel.from_pretrained(
-            model_name=os.path.dirname(model_path), gguf_file=os.path.basename(model_path), gguf_packed=True,
-            offload_layers="auto", max_seq_length=rc["max_seq_length"])
+        seq = rc["max_seq_length"]
+        while True:                                                # the longest sequence the card has room to train
+            try:
+                model, tokenizer = FastLanguageModel.from_pretrained(
+                    model_name=os.path.dirname(model_path), gguf_file=os.path.basename(model_path), gguf_packed=True,
+                    offload_layers="auto", max_seq_length=seq,
+                    device_map_planner_kwargs={"lora_rank": rc["rank"], "batch_size": 1})
+                break
+            except Exception as e:
+                if type(e).__name__ != "DeviceMapInfeasible" or seq // 2 < MIN_SEQ: raise
+                print(f"{seq} tokens do not fit the GPU; trying {seq // 2}", flush=True)
+                seq //= 2
+        out["max_seq_length"] = seq
         model = FastLanguageModel.get_peft_model(
             model, r=rc["rank"], lora_alpha=rc["alpha"], lora_dropout=0, bias="none", target_modules=rc["target_modules"],
             use_gradient_checkpointing="unsloth", random_state=3407)
@@ -54,7 +68,7 @@ def main(job_dir):
             from trl import DPOConfig, DPOTrainer
             ds = load_dataset("json", data_files=os.path.join(data_dir, "dpo.jsonl"), split="train")
             trainer = DPOTrainer(model=model, ref_model=None, processing_class=tokenizer, train_dataset=ds,
-                                 callbacks=callbacks, args=DPOConfig(beta=rc.get("beta", 0.1), max_length=rc["max_seq_length"], **common))
+                                 callbacks=callbacks, args=DPOConfig(beta=rc.get("beta", 0.1), max_length=seq, **common))
         else:
             from trl import SFTConfig, SFTTrainer
             ds = load_dataset("json", data_files=os.path.join(data_dir, "sft.jsonl"), split="train")
@@ -68,7 +82,7 @@ def main(job_dir):
                 return {"text": t}
             ds = ds.map(as_text, remove_columns=ds.column_names)
             trainer = SFTTrainer(model=model, processing_class=tokenizer, train_dataset=ds, callbacks=callbacks,
-                                 args=SFTConfig(max_seq_length=rc["max_seq_length"], dataset_text_field="text",
+                                 args=SFTConfig(max_seq_length=seq, dataset_text_field="text",
                                                 dataset_num_proc=1, **common))
         stats = trainer.train()
         secs = time.time() - t0

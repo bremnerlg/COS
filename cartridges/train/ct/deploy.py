@@ -53,8 +53,9 @@ def save_json(path, doc):
 
 
 def deploy(jid, name, switch=True):
-    """Deploy a job's adapter as a tuned assistant. Refuses when the gate did not pass or the slot's model is no longer
-    the one the adapter was trained on. Returns the new entry."""
+    """Deploy a job's adapter as a tuned assistant. Refuses when the gate did not pass, the slot's model is no longer
+    the one the adapter was trained on, or the name is deployed already (for any slot: the profile is named after it).
+    Returns the new entry."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name or ""): raise ValueError("the name is 1-31 lower-case letters, digits or dashes")
     job = jobs.load(jid)
     try:
@@ -71,8 +72,9 @@ def deploy(jid, name, switch=True):
     doc = read()
     base_id = evalgate.model_id(slot)
     entry_id = f"{base_id}-tuned-{name}"
-    if any(e["id"] == entry_id for e in doc["entries"]): raise ValueError(f"{name} is already deployed")
-    profile = f"tuned-{name}"
+    profile = f"tuned-{name}"                                     # one profile per name, whatever the slot
+    if any(e["id"] == entry_id or e["profile"] == profile for e in doc["entries"]):
+        raise ValueError(f"{name} is already deployed")
     server.write_profile(profile, slot, job["adapter"])
 
     models = load_json(agent_file("models.json"), None)

@@ -47,6 +47,16 @@ class Deploy(TrainCase):
         self.assertIn("only fits the model it was trained on", str(c.exception))
         with self.assertRaises(ValueError): deploy.deploy("job-1", "Bad Name")
 
+    def test_a_name_deployed_for_one_assistant_is_refused_for_another(self):
+        self.trained_job()
+        deploy.deploy("job-1", "terse", switch=False)
+        os.makedirs(f"{paths.JOBS}/job-2"); adapter = f"{paths.ADAPTERS}/job-2.gguf"; open(adapter, "wb").write(b"lora core")
+        jobs.save({"id": "job-2", "slot": "core", "status": "evaluated", "adapter": adapter, "base_identity": server.base_identity("core")})
+        json.dump({"passed": True, "reasons": []}, open(f"{paths.EVALS}/job-2.json", "w"))
+        with self.assertRaises(ValueError) as c: deploy.deploy("job-2", "terse", switch=False)   # tuned-terse is abl's
+        self.assertIn("already deployed", str(c.exception))
+        self.assertTrue(open(f"{paths.PROFILES}/tuned-terse.conf").read().rstrip().endswith("lora " + f"{paths.ADAPTERS}/job-1.gguf"))
+
     def test_check_reports_a_deployment_whose_model_changed(self):
         self.trained_job()
         deploy.deploy("job-1", "terse", switch=False)

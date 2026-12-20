@@ -41,6 +41,7 @@ Item {
   property var confirmation: null         // {id, title, message} while COS waits for a yes or no
   property var history: []                // the earlier exchanges shown above the current one
   property string session: ""             // the conversation's file, for Ctrl+T
+  property bool rateable: false           // the result shown is an answer from COS's conversation (Ctrl+G / Ctrl+X)
   property string note: ""                // a one-line notice under the answer (copied, stopped)
   property bool gotFinal: false
   property string resultText: ""
@@ -114,6 +115,7 @@ Item {
     if (!text && !root.attach) { root.dismiss(); return }
     root.asked = text || strings.t(root.attachName === "screen" ? "explainScreen" : "explainSelection")
     root.streamText = ""; root.toolNote = ""; root.note = ""; root.gotFinal = false; root.confirmation = null
+    root.rateable = false
     root.phase = "working"
     var cmd = [root.cosDesktop, "ask", "--stream"]
     if (root.attach) cmd = cmd.concat(["--attach", root.attach, "--attach-name", root.attachName])
@@ -130,7 +132,9 @@ Item {
     else if (r.kind === "tool") root.toolNote = r.name
     else if (r.kind === "confirm") root.confirmation = { id: r.id, title: r.title, message: r.message }
     else if (r.kind === "notice") root.note = r.text
-    else if (r.kind === "final") { root.gotFinal = true; root.session = r.session || root.session; root.show(r) }
+    else if (r.kind === "final") {
+      root.gotFinal = true; root.session = r.session || root.session; root.rateable = r.session !== ""; root.show(r)
+    }
   }
 
   function show(r) {
@@ -163,11 +167,13 @@ Item {
   }
 
   // Ctrl+G / Ctrl+X: the answer was good or not, recorded in the conversation it came from (cos-train learns from it);
-  // only an answer from COS's conversation can be rated, not a desktop command's result
+  // only an answer from COS's conversation can be rated, not a desktop command's result, and the note says whether
+  // the conversation noted it
   function rate(good) {
-    if (root.phase !== "result" || !root.session || root.busy) return
-    run([root.cosDesktop, "feedback", good ? "good" : "bad"])
-    root.note = strings.t(good ? "ratedGood" : "ratedBad")
+    if (root.phase !== "result" || !root.rateable || root.busy || rateProc.running) return
+    rateProc.good = good; rateProc.out = ""
+    rateProc.command = [root.cosDesktop, "feedback", good ? "good" : "bad"]
+    rateProc.running = true
   }
 
   // the conversation moves to a terminal: cos-chat starts a new one, so only the terminal writes to its file
@@ -202,6 +208,18 @@ Item {
     onExited: function(exitCode) {
       if (root.startPending) { root.startPending = false; askProc.running = true; return }
       if (root.phase === "working" && !root.gotFinal) root.show(Model.answer("", exitCode))
+    }
+  }
+
+  Process {
+    id: rateProc                           // cos-desktop feedback: its JSON result says whether the rating was noted
+    property bool good: true
+    property string out: ""
+    stdout: SplitParser { onRead: function(line) { rateProc.out = line } }
+    onExited: function(exitCode) {
+      if (root.phase !== "result") return                       // a new question was asked meanwhile
+      var a = Model.answer(rateProc.out, exitCode)
+      root.note = a.ok ? strings.t(rateProc.good ? "ratedGood" : "ratedBad") : strings.t("notRated").arg(a.text)
     }
   }
 
