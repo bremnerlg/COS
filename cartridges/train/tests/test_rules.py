@@ -66,16 +66,17 @@ class Rules(TrainCase):
         finally:
             server.judge = saved
 
-    def test_the_quick_eval_baseline_is_kept_per_profile_and_active_rules(self):
+    def test_the_quick_eval_allows_one_lost_answer_reruns_a_shortfall_and_keeps_its_baseline(self):
         from ct import cos_run
-        runs = []
+        runs, scores = [], iter([11, 10, 9, 13])
         saved = cos_run.cart_eval_quick
         try:
-            cos_run.cart_eval_quick = lambda env=None: runs.append(env or {}) or ((12, 16, "") if not env else (11, 16, ""))
-            r = rules.quick_eval_with("rule-9")
-            self.assertEqual(r, {"ok": False, "with": 11, "without": 12, "total": 16})
-            rules.quick_eval_with("rule-9")
-            self.assertEqual(runs, [{}, {"COS_TRAIN_TRY": "rule-9"}, {"COS_TRAIN_TRY": "rule-9"}])   # baseline run once
-            self.assertTrue(os.path.exists(os.path.join(paths.EVALS, [f for f in os.listdir(paths.EVALS) if f.startswith("quick-abl-")][0])))
+            cos_run.cart_eval_quick = lambda env=None: runs.append(env or {}) or ((12, 16, "") if not env else (next(scores), 16, ""))
+            self.assertEqual(rules.quick_eval_with("rule-9"), {"ok": True, "with": 11, "without": 12, "total": 16, "runs": [11]})
+            self.assertEqual(rules.quick_eval_with("rule-9"), {"ok": False, "with": 10, "without": 12, "total": 16, "runs": [10, 9]})
+            self.assertEqual(rules.quick_eval_with("rule-9")["runs"], [13])
+            self.assertEqual(runs[0], {})                                  # the run without the rule, once
+            self.assertEqual(runs[1:], [{"COS_TRAIN_TRY": "rule-9"}] * 4)
+            self.assertTrue([f for f in os.listdir(paths.EVALS) if f.startswith("quick-abl-")])
         finally:
             cos_run.cart_eval_quick = saved

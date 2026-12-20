@@ -42,8 +42,10 @@ mode tests it first: `/train test rule-1`.
    - by the rule's own regex, when it has one (`must` / `must_not`);
    - otherwise the model judges with a yes or no.
 3. At least 80% of the answers must pass.
-4. Then cart-eval's quick set runs with the rule and must pass at least as many questions as it does without the rule.
-   The run without the rule is kept for each profile and set of active rules, so it runs only once.
+4. Then cart-eval's quick set runs with the rule. It may pass at most one question fewer than without the rule:
+   identical runs of its 16 questions differ by one or two (measured: 12, 13 and 12 of 16 on Skynet). A rule that falls
+   further short runs once more, and the better run counts. The run without the rule is kept for each profile and set of
+   active rules, so it runs only once.
 
 Only a rule that passed can be activated (`cos-train rules activate rule-1`, or in the train mode, which asks you).
 

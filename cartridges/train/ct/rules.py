@@ -10,6 +10,7 @@ import hashlib, json, os, re
 from . import cos_run, paths, server, store
 
 PASS_SHARE = 0.8          # share of the test prompts a rule's check must pass
+EVAL_TOLERANCE = 1        # answers of the quick set a rule may lose: identical runs differ by one or two
 NOTE_HEAD = "Rules the user asked for. Follow every one in each answer:"
 
 
@@ -104,13 +105,18 @@ def test(rid, quick_eval=True, ask=cos_run.ask, eval_runner=None):
 
 def quick_eval_with(rid):
     """cart-eval's quick set with the rule added to COS's note, against the same set with the active rules alone:
-    {"ok", "with": passes, "without": passes, "total"}. The rule fails when it loses an answer COS got without it. The
-    run without it is kept per assistant and set of active rules, so it is made once."""
+    {"ok", "with": passes, "without": passes, "total", "runs"}. The rule fails when it loses more than EVAL_TOLERANCE
+    answers. One run of 16 questions varies by an answer or two, so a rule that falls short runs once more and the
+    better run counts. The run without it is kept per assistant and set of active rules, so it is made once."""
     without, total, err = baseline_quick(server.running_profile() or "unknown")
     if without is None: return {"ok": False, "error": err}
-    with_rule, total, err = cos_run.cart_eval_quick({"COS_TRAIN_TRY": rid})
-    if with_rule is None: return {"ok": False, "error": err}
-    return {"ok": with_rule >= without, "with": with_rule, "without": without, "total": total}
+    runs = []
+    for _ in range(2):
+        passes, total, err = cos_run.cart_eval_quick({"COS_TRAIN_TRY": rid})
+        if passes is None: return {"ok": False, "error": err}
+        runs.append(passes)
+        if passes >= without - EVAL_TOLERANCE: break
+    return {"ok": max(runs) >= without - EVAL_TOLERANCE, "with": max(runs), "without": without, "total": total, "runs": runs}
 
 
 def baseline_quick(profile):

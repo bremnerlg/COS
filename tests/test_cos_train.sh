@@ -22,7 +22,7 @@ SH
   cat >"$HOME/.local/share/cartridges/bin/cart-eval" <<'SH'
 #!/usr/bin/env bash
 echo "cart-eval $* try=${COS_TRAIN_TRY:-}" >>"$TRAIN_LOG"
-if [ -n "${COS_TRAIN_TRY:-}" ]; then echo "ALL           12/16    75.0%"; else echo "ALL           13/16    81.2%"; fi
+if [ -n "${COS_TRAIN_TRY:-}" ]; then echo "ALL           11/16    68.8%"; else echo "ALL           13/16    81.2%"; fi
 SH
   printf '#!/usr/bin/env bash\necho "qwen-server $*" >>"$TRAIN_LOG"\n' >"$HOME/.local/bin/qwen-server"
   chmod +x "$HOME/.local/bin/cos" "$HOME/.local/share/cartridges/bin/cart-eval" "$HOME/.local/bin/qwen-server"
@@ -50,12 +50,13 @@ t_cos_train_fails_a_rule_that_costs_quick_eval_answers() {
   local out code=0
   out=$("$CT" rules test rule-1) || code=$?
   eq "$code" 1
-  has "$out" "quick eval: 12/16 with the rule, 13 without"
+  has "$out" "quick eval: 11/16 with the rule, 13 without"
   has "$out" "rule-1: FAILED"
   fails "$CT" rules activate rule-1                                        # a failed rule is not activated
-  # the run without the rule is kept for this profile and these active rules: a second test runs cart-eval once more
-  "$CT" rules test rule-1 >/dev/null || true
+  # two answers lost: the rule ran twice; the run without it is kept, so a second test adds only the rule's two runs
   eq "$(grep -c '^cart-eval' "$TRAIN_LOG")" 3
+  "$CT" rules test rule-1 >/dev/null || true
+  eq "$(grep -c '^cart-eval' "$TRAIN_LOG")" 5
 }
 
 t_cos_train_asks_before_stopping_the_server_or_deploying() {

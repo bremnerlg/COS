@@ -20,14 +20,14 @@ def main():
     expect = maths.orthogonalize_rows_out(w.tolist(), r.tolist())
     results.append(("re_ablate matches the maths", torch.allclose(writer.weight, torch.tensor(expect), atol=1e-5)))
     x = torch.randn(4)
-    results.append(("an ablated writer cannot write along r", abs(float(r @ writer(x))) < 1e-5))
+    results.append(("an ablated writer cannot write along r", abs(float(r @ writer(x).detach())) < 1e-5))
 
     # one optimiser step that pushes along r, then project_updates restores r̂ᵀW = 0
     opt = torch.optim.SGD(writer.parameters(), lr=0.5)
     (-(r @ writer(x))).backward(); opt.step()
-    drifted = abs(float(r @ writer(x)))
+    drifted = abs(float(r @ writer(x).detach()))
     hooks.project_updates(torch.nn.ModuleDict({"o_proj": writer}), r)
-    results.append(("a step drifts along r, project_updates removes it", drifted > 1e-3 and abs(float(r @ writer(x))) < 1e-5))
+    results.append(("a step drifts along r, project_updates removes it", drifted > 1e-3 and abs(float(r @ writer(x).detach())) < 1e-5))
 
     layer = torch.nn.Linear(d, d)
     handle = hooks.ablate_forward(layer, r)
