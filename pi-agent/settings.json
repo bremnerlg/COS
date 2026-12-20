@@ -8,5 +8,6 @@
     "+ls"
   ],
   "lastChangelogVersion": "1.6.0",
-  "httpIdleTimeoutMs": 600000
+  "httpIdleTimeoutMs": 600000,
+  "quietStartup": "header"
 }
