@@ -10,7 +10,9 @@ was found. Every MISSING or BROKEN line is followed by the command that fixes it
     downloads lying outside the archive folder;
   - the tools that check answers: gcc, ESP-IDF v6.1 with its QEMU, ngspice, nasm, cppcheck, the RISC-V 64 tools,
     and access to serial ports for ESP32 boards;
-  - voice and desktop control, when they were chosen in the installer.
+  - voice and desktop control, when they were chosen in the installer;
+  - training: feedback and rules, the trainer's environment (made on first use) and each deployed tuned assistant,
+    whose adapter must still fit the model its slot serves.
 --online also checks that the web search tools can reach their service (a TLS handshake, no query is sent).
 Exit code: the number of MISSING and BROKEN checks. Only the standard library is used.
 """
@@ -321,6 +323,25 @@ def check_features(answers):
         add("OFF", "desktop", "not chosen in the installer")
 
 
+def check_training():
+    """cos-train's state: feedback and rules, the trainer's environment (OFF until the first local job makes it) and
+    each deployed tuned assistant (BROKEN when its slot's model changed or its adapter or profile is gone)."""
+    exe = os.path.join(LOCAL_BIN, "cos-train")
+    if not os.access(exe, os.X_OK):
+        add("MISSING", "training", "cos-train is not installed", "run ./install.sh from the COS folder"); return
+    code, out = run([exe, "--json", "status"], timeout=120)
+    try:
+        s = json.loads(out)
+    except ValueError:
+        add("BROKEN", "training", (out.splitlines() or [f"exit {code}"])[-1][:120], "cos-train status (details)"); return
+    add("OK", "training", f"{s['feedback']} feedback records, {s['rules_active']} active rules, {s['rules_proposed']} proposed")
+    if s["venv"]: add("OK", "trainer", "environment ready (PyTorch, Unsloth)")
+    else: add("OFF", "trainer", "environment not made (the first local training job asks to make it)")
+    for d in s["deployed"]:
+        if d["ok"]: add("OK", "tuned", d["name"])
+        else: add("BROKEN", "tuned", f"{d['name']}: {d['why']}", "cos-train rollback (then train it again on the new model)")
+
+
 def check_web():
     """Whether the web search service is reachable: a TLS handshake with the host the web tools use."""
     if os.environ.get("SEARXNG_URL"): host = urlparse(os.environ["SEARXNG_URL"]).hostname or ""
@@ -348,6 +369,7 @@ def main(argv):
     check_library(env)
     check_tools()
     check_features(answers)
+    check_training()
     if "--online" in argv: check_web()
     else: add("OFF", "web", "not checked (cos-doctor --online checks it)")
     width = max(len(r[1]) for r in rows)

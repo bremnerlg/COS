@@ -1,0 +1,148 @@
+"""Deploying a tuned assistant, and rolling it back.
+
+A deployment is a new profile, tuned-NAME (the slot's profile plus 'lora ADAPTER'), and a picker entry such as
+"COS (tuned: NAME)" with the id qwen3.5-4b-abl-tuned-NAME. deployed.json is the record every reader shares:
+  {"entries": [{"id", "name", "profile", "slot", "adapter", "base_identity", "job", "time"}],
+   "history": [{"action": "deploy"|"rollback", "id", "previous_default", "previous_profile", "time"}]}
+The cartridges extension maps each entry's id to its profile (so /model switches the server to it), and install.sh
+keeps the entries in models.json. Rollback undoes the newest deployment: its entry and profile go, the default model and
+the server's profile return to what they were before it.
+"""
+import json, os, re
+
+from . import evalgate, jobs, paths, server, store
+
+
+def read():
+    """deployed.json ({"entries": [], "history": []} when there is none)."""
+    try:
+        with open(paths.DEPLOYED, encoding="utf8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        doc = {}
+    return {"entries": doc.get("entries") or [], "history": doc.get("history") or []}
+
+
+def write(doc):
+    """Write deployed.json at once."""
+    os.makedirs(paths.STATE, mode=0o700, exist_ok=True)
+    with open(paths.DEPLOYED + ".tmp", "w", encoding="utf8") as f:
+        json.dump(doc, f, indent=1)
+    os.replace(paths.DEPLOYED + ".tmp", paths.DEPLOYED)
+
+
+def agent_file(name):
+    """A file in COS's Pi folder (models.json, settings.json)."""
+    return os.path.join(paths.AGENT_DIR, name)
+
+
+def load_json(path, default):
+    """A JSON file, or the default when it is missing or broken."""
+    try:
+        with open(path, encoding="utf8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, doc):
+    """Write a JSON file (indented, with a final newline) at once."""
+    with open(path + ".tmp", "w", encoding="utf8") as f:
+        json.dump(doc, f, indent=2, ensure_ascii=False); f.write("\n")
+    os.replace(path + ".tmp", path)
+
+
+def deploy(jid, name, switch=True):
+    """Deploy a job's adapter as a tuned assistant. Refuses when the gate did not pass or the slot's model is no longer
+    the one the adapter was trained on. Returns the new entry."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name or ""): raise ValueError("the name is 1-31 lower-case letters, digits or dashes")
+    job = jobs.load(jid)
+    try:
+        with open(os.path.join(paths.EVALS, f"{jid}.json"), encoding="utf8") as f:
+            report = json.load(f)
+    except (OSError, ValueError):
+        raise ValueError(f"{jid} has not been evaluated: cos-train eval {jid}")
+    if not report.get("passed"): raise ValueError(f"{jid} failed its evaluation: " + "; ".join(report.get("reasons", [])))
+    slot = job["slot"]
+    identity = server.base_identity(slot)
+    if identity["sha256"] != job["base_identity"]["sha256"]:
+        raise ValueError(f"{jid} was trained on {os.path.basename(job['base_identity']['model'])}, but {slot} now serves "
+                         f"{os.path.basename(identity['model'])}: the adapter only fits the model it was trained on")
+    doc = read()
+    base_id = evalgate.model_id(slot)
+    entry_id = f"{base_id}-tuned-{name}"
+    if any(e["id"] == entry_id for e in doc["entries"]): raise ValueError(f"{name} is already deployed")
+    profile = f"tuned-{name}"
+    server.write_profile(profile, slot, job["adapter"])
+
+    models = load_json(agent_file("models.json"), None)
+    if models is None: raise FileNotFoundError(f"no {agent_file('models.json')}")
+    local = models["providers"]["local"]["models"]
+    base = next((m for m in local if m["id"] == base_id), None)
+    if base is None: raise ValueError(f"{paths.SLOTS[slot]} ({base_id}) is not in the model picker")
+    assistant = base["name"].split(" (")[0]
+    entry = {"id": entry_id, "name": f"{assistant} (tuned: {name})", "profile": profile, "slot": slot,
+             "adapter": job["adapter"], "base_identity": identity, "job": jid, "time": store.now()}
+    local.append({**base, "id": entry_id, "name": entry["name"]})
+    save_json(agent_file("models.json"), models)
+
+    settings = load_json(agent_file("settings.json"), {})
+    previous_default = settings.get("defaultModel", "")
+    if settings.get("defaultProvider") == "local":
+        settings["defaultModel"] = entry_id
+        over = settings.setdefault("compaction", {}).setdefault("modelOverrides", {})
+        if f"local/{base_id}" in over: over[f"local/{entry_id}"] = over[f"local/{base_id}"]
+        save_json(agent_file("settings.json"), settings)
+    previous_profile = server.running_profile()
+    doc["entries"].append(entry)
+    doc["history"].append({"action": "deploy", "id": entry_id, "previous_default": previous_default,
+                           "previous_profile": previous_profile, "time": store.now()})
+    write(doc)
+    if switch and server.healthy() and previous_profile in (slot, *(e["profile"] for e in doc["entries"])):
+        server.qwen("switch", profile)
+    job.update(status="deployed", deployed_as=entry_id)
+    jobs.save(job)
+    return entry
+
+
+def rollback(switch=True):
+    """Undo the newest deployment. Returns the entry that was removed (ValueError when nothing is deployed)."""
+    doc = read()
+    if not doc["entries"]: raise ValueError("nothing is deployed")
+    entry = doc["entries"].pop()
+    last = next((h for h in reversed(doc["history"]) if h["action"] == "deploy" and h["id"] == entry["id"]), {})
+    models = load_json(agent_file("models.json"), None)
+    if models is not None:
+        models["providers"]["local"]["models"] = [m for m in models["providers"]["local"]["models"] if m["id"] != entry["id"]]
+        save_json(agent_file("models.json"), models)
+    settings = load_json(agent_file("settings.json"), None)
+    if settings is not None:
+        if settings.get("defaultModel") == entry["id"]:
+            settings["defaultModel"] = last.get("previous_default") or evalgate.model_id(entry["slot"])
+        settings.get("compaction", {}).get("modelOverrides", {}).pop(f"local/{entry['id']}", None)
+        save_json(agent_file("settings.json"), settings)
+    if switch and server.running_profile() == entry["profile"]:
+        server.qwen("switch", last.get("previous_profile") or entry["slot"])
+    try:
+        os.unlink(server.profile_path(entry["profile"]))
+    except OSError:
+        pass
+    doc["history"].append({"action": "rollback", "id": entry["id"], "time": store.now()})
+    write(doc)
+    return entry
+
+
+def check():
+    """Each deployed entry with whether its slot still serves the model its adapter was trained on and its adapter and
+    profile exist: [{"id", "name", "ok", "why"}]."""
+    out = []
+    for e in read()["entries"]:
+        why = ""
+        try:
+            if server.base_identity(e["slot"])["sha256"] != e["base_identity"]["sha256"]: why = "the slot's model changed"
+        except (OSError, FileNotFoundError) as ex:
+            why = str(ex)
+        if not why and not os.path.exists(e["adapter"]): why = "its adapter file is missing"
+        if not why and not os.path.exists(server.profile_path(e["profile"])): why = "its profile is missing"
+        out.append({"id": e["id"], "name": e["name"], "ok": not why, "why": why})
+    return out

@@ -1,6 +1,6 @@
 # Modes and packs
 
-Every prompt to COS runs in one of five modes. A mode sets how long the model thinks, how it samples, how much it
+Every prompt to COS runs in one of six modes. A mode sets how long the model thinks, how it samples, how much it
 searches and how it answers. Knowledge about a language or domain comes from **packs**, which load in any mode when
 a prompt needs them. The code is `pi-agent/extensions/cartridges.ts`; the definitions are in `cartridges/`.
 
@@ -13,6 +13,7 @@ a prompt needs them. The code is `pi-agent/extensions/cartridges.ts`; the defini
 | design | creative work: options, names, stories, architectures | 2,048 / 512 / 512 | temperature 1.0, top_p 0.95, presence penalty 1.0 | 10 |
 | math | exact maths, computed with SymPy and checked | 3,072 / 512 / 1,024 | temperature 0.6, top_p 0.95 | 10 |
 | coding | code in any language, verified by running it | 2,048 / off / 512 | temperature 0.6, top_p 0.95 | 10 |
+| train | improving COS from the person's feedback: rules first, adapters last | 1,024 / 256 / 512 | temperature 0.6, top_p 0.95, at most 4,096 output tokens | 4 |
 
 Thinking budgets are halved when `COS_TIER` is `cpu` or `igpu`. Pi's own thinking level "off" always wins.
 `/temperature` sets one temperature for every mode. A request without tools (a compaction summary) runs with thinking
@@ -22,19 +23,23 @@ Each mode's `PROMPT.md` says how to work in it. Quick looks every fact up (`web_
 otherwise `lookup`), answers in at most four sentences and ends with links. Research keeps sub-questions in NOTES.md,
 wants two independent sources per key claim and writes a structured report. Design gives two to four options and a
 recommendation. Math computes with `pyrun` and checks a second way. Coding verifies the code and a test of it.
+Train summarises the feedback, proposes and tests rules, and trains an adapter only when a rule cannot express the
+preference. Its tools (`rule_test`, `job_run`, `eval_run`, `deploy` and others, which run `cos-train`) are offered in
+the train mode only; see [TRAINING.md](TRAINING.md).
 
 ## How a prompt gets its mode
 
-1. A mode pinned with `/mode research` (also `quick`, `design`, `math`, `code`) applies to every prompt until
+1. A mode pinned with `/mode research` (also `quick`, `design`, `math`, `code`, `train`) applies to every prompt until
    `/mode auto`; `COS_MODE=research` in the environment pins it from the start of a session. `/quick PROMPT`,
-   `/research PROMPT`, `/design PROMPT`, `/math PROMPT` and `/code PROMPT` apply to one prompt; the prompt after it is
+   `/research PROMPT`, `/design PROMPT`, `/math PROMPT`, `/code PROMPT` and `/train PROMPT` apply to one prompt; the prompt after it is
    routed afresh. These commands start their prompt after they return, so `cos -p` and `cos --mode json` end before it
    runs: such runs use `COS_MODE` (cos-job does).
 2. Otherwise each mode scores one point per trigger regex its `cartridge.json` lists that matches the prompt. Each
    matching pack adds half a point per match to its own mode (`"mode"` in the pack). "quickly", "briefly", "tl;dr",
    "look up" and the other `explicit` patterns of quick add a point to quick. The highest score wins; a tie goes to
-   research, then design, math, coding, quick.
-3. Research, design, math and coding are sticky: a follow-up that matches nothing, or matches only quick's fact
+   train, then research, design, math, coding, quick. Train's triggers are narrow ("my feedback", "rule-3", "train an
+   adapter", "job-2"): a question about training models in general, or about feedback in a circuit, is not train.
+3. Research, design, math, coding and train are sticky: a follow-up that matches nothing, or matches only quick's fact
    patterns, stays in the mode. Explicit quick words or a desktop command leave it. Quick is not sticky.
 
 `tests/data/mode_routing.tsv` holds labelled prompts; `tests/modes.test.ts` requires 95% of them to get their mode and

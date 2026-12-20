@@ -1,18 +1,20 @@
 /**
- * cartridges: the five modes (quick, research, design, math, coding) and the packs of language and domain notes.
+ * cartridges: the six modes (quick, research, design, math, coding, train) and the packs of language and domain notes.
  *  - Loads ~/.local/share/cartridges/<mode>/{cartridge.json, PROMPT.md} (kind "mode") and
  *    ~/.local/share/cartridges/{packs/<pack>,desktop}/{cartridge.json, PROMPT.md} (kind "pack").
  *  - Each user prompt gets a mode: a pinned one (/mode, or COS_MODE in the environment for the whole session), a
- *    one-shot command (/quick, /research, /design, /math, /code), or the mode whose trigger regexes match best (a
+ *    one-shot command (/quick, /research, /design, /math, /code, /train), or the mode whose trigger regexes match best (a
  *    matching pack counts half towards its own mode). The one-shot commands start their prompt after the command
  *    returns, so a print or json run (cos -p, cos --mode json) ends without it: those runs pin with COS_MODE. Every
  *    mode but quick stays for follow-ups that match nothing else. Packs load in any mode: each whose triggers match
  *    twice, or once when the prompt is in the pack's own mode, at most two.
  *  - The mode sets each request's sampling, output limit and thinking budget (first step, after a tool result, after
- *    a failed tool), and the search cap that loop-guard reads. Every tool is always available, and the system prompt
+ *    a failed tool), and the search cap that loop-guard reads. Every tool is available in every mode (the train mode's
+ *    tools are offered only in it: the training extension), and the system prompt
  *    never changes: a mode's or pack's PROMPT.md is sent once per session as a hidden note (again after
  *    compaction), and a mode change after that as a one-line note. CART_DOCTRINE=0 sends no notes.
- *  - Model picker: /model lists qwen3.5-4b (core), -fast, -abl, -uabl; picking one switches qwen-server.
+ *  - Model picker: /model lists qwen3.5-4b (core), -fast, -abl, -uabl and the tuned ones cos-train deployed
+ *    (deployed.json); picking one switches qwen-server. COS_KEEP_PROFILE=1 never switches (cos-train's evaluation).
  *  - Gates before a run settles (max 2 forced continuations): unverified files, hardware addresses in the
  *    answer that no tool returned.
  *  - Folds old tool output in large chunks when the context is filling up (keeps the cached prefix stable).
@@ -59,8 +61,8 @@ const TIER_SCALE = /^(cpu|igpu)$/.test(process.env.COS_TIER ?? "") ? 0.5 : 1;
 const REQUEST_LOG = process.env.COS_REQUEST_LOG === "0" ? ""
   : process.env.COS_REQUEST_LOG || join(homedir(), ".local/state/cos/requests.jsonl");
 const REQUEST_LOG_MAX = 4_000_000;                                  // bytes; the log is then moved to requests.jsonl.1
-export const MODE_EVENT = "cos:mode";                               // pi.events: { mode, searchCap } for loop-guard
-export const MODES = ["quick", "research", "design", "math", "coding"] as const;
+export const MODE_EVENT = "cos:mode";                               // pi.events: { mode, searchCap, packs } (loop-guard, training)
+export const MODES = ["quick", "research", "design", "math", "coding", "train"] as const;
 const MODE_NAMES: Record<string, string> = { code: "coding", maths: "math", mathematics: "math" };
 
 /** the mode a name or alias stands for ("code" -> "coding"), or "" when it is none */
@@ -76,9 +78,22 @@ const DOCTRINE = process.env.CART_DOCTRINE !== "0";   // V1 (AGENTS.md only) los
 const PROFILE_OF: Record<string, string> = {
   "qwen3.5-4b": "core", "qwen3.5-4b-fast": "fast", "qwen3.5-4b-abl": "abl", "qwen3.5-4b-uabl": "uabl",
 };
+const DEPLOYED_FILE = join(process.env.COS_TRAIN_HOME || join(homedir(), ".local/share/cos/training"), "deployed.json");
+
+/** The profile of a model id: one of the four assistants, or a tuned one cos-train deployed (deployed.json maps its id
+ *  to its tuned-NAME profile). "" when the id is neither. */
+export function profileFor(modelId: string, deployedFile = DEPLOYED_FILE): string {
+  if (PROFILE_OF[modelId]) return PROFILE_OF[modelId];
+  try {
+    const doc = JSON.parse(readFileSync(deployedFile, "utf8")) as { entries?: Array<{ id?: string; profile?: string }> };
+    return doc.entries?.find((e) => e.id === modelId)?.profile ?? "";
+  } catch {
+    return "";
+  }
+}
 const PROFILE_FILE = join(homedir(), ".local/state/qwen-server/profile");
 // tie-break: the stated intent (research, design) before the domain, quick last
-const ORDER = ["research", "design", "math", "coding", "quick"];
+const ORDER = ["train", "research", "design", "math", "coding", "quick"];
 const MAX_PACKS = 2;
 
 type Thinking = { first: number; afterTool: number; afterError: number };
@@ -227,8 +242,9 @@ export default function (pi: ExtensionAPI) {
   // calls are chained on one promise so session_start and model_select never run two switches at once
   let switching: Promise<void> = Promise.resolve();
   const doSwitch = async (modelId: string | undefined, ctx: any) => {
-    const want = modelId ? PROFILE_OF[modelId] : undefined;
-    if (!want) return;
+    const want = modelId ? profileFor(modelId) : "";
+    // COS_KEEP_PROFILE: cos-train evaluates a candidate profile the server runs, which no model id names
+    if (!want || process.env.COS_KEEP_PROFILE === "1") return;
     if (currentProfile() === want) { showProfile(want, ctx); return; }
     try { ctx.ui.notify(`switching the model server to ${want} ...`, "info"); } catch { /* no UI */ }
     let ok = false;
@@ -281,7 +297,7 @@ export default function (pi: ExtensionAPI) {
     lastToolFailed = false;
     showMode(ctx);
     const mode = modeOf(current.mode);
-    pi.events?.emit(MODE_EVENT, { mode: current.mode, searchCap: mode?.searchCap });
+    pi.events?.emit(MODE_EVENT, { mode: current.mode, searchCap: mode?.searchCap, packs: current.packs });
     if (!DOCTRINE || !mode) return undefined;
     // notes not yet in the conversation; a mode whose note was sent before gets a one-line reminder on a change
     const notes: string[] = [];
@@ -294,7 +310,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("mode", {
-    description: "Pin a mode for this session, or let each prompt choose: /mode quick|research|design|math|code|auto",
+    description: "Pin a mode for this session, or let each prompt choose: /mode quick|research|design|math|code|train|auto",
     getArgumentCompletions: (prefix: string) =>
       [...MODES, "auto"].filter((m) => m.startsWith(prefix.trim())).map((m) => ({ value: m === "coding" ? "code" : m, label: m })),
     handler: async (args: string, ctx: any) => {
@@ -302,7 +318,7 @@ export default function (pi: ExtensionAPI) {
       const m = MODE_NAMES[a] ?? a;
       if (a === "auto") pinned = "";
       else if (a && !(MODES as readonly string[]).includes(m)) {
-        ctx.ui.notify("mode: quick, research, design, math, code or auto", "warning"); return;
+        ctx.ui.notify("mode: quick, research, design, math, code, train or auto", "warning"); return;
       } else if (a) pinned = m;
       if (pinned && current) current = { mode: pinned, packs: current.mode === pinned ? current.packs : [] };
       showMode(ctx);
@@ -312,7 +328,8 @@ export default function (pi: ExtensionAPI) {
   });
   for (const [cmd, mode, what] of [["quick", "quick", "a fast answer, looked up, with links"],
     ["research", "research", "a slow, thorough and cited answer"], ["design", "design", "creative options and a recommendation"],
-    ["math", "math", "exact maths, computed and checked"], ["code", "coding", "code, verified by running it"]] as const)
+    ["math", "math", "exact maths, computed and checked"], ["code", "coding", "code, verified by running it"],
+    ["train", "train", "improving COS from your feedback: rules first, adapters last"]] as const)
     pi.registerCommand(cmd, {
       description: `Answer this one prompt in ${mode} mode, ${what}: /${cmd} PROMPT`,
       handler: async (args: string, ctx: any) => {

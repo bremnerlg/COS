@@ -29,11 +29,12 @@ COS runs as a Pi of its own: the `cos` command starts COS's own Pi on its own co
 | `cartridges/` | Domain modules, tools, the lookup engine (C++/Python), evals, benchmarks, harness |
 | `pi-agent/` | Pi config: AGENTS.md, extensions, models.json, settings |
 | `templates/` | llama-server profiles for each model |
-| `bin/` | `cos`, `qwen-server`, `cos-index`, `books-index`, `book-search`, `ccheck`, `cos-voice`, `cos-doctor`, `cos-chat`, `cos-job` |
+| `bin/` | `cos`, `qwen-server`, `cos-index`, `books-index`, `book-search`, `ccheck`, `cos-voice`, `cos-doctor`, `cos-chat`, `cos-job`, `cos-train` |
 | `lib/`, `manifests/` | the installer's steps, and the models, archives and packages it installs |
-| `docs/` | installing, voice and porting |
+| `docs/` | installing, modes, desktop control, voice, training and porting |
 
-Large or personal data never goes in the repo: models, ZIMs, indexes, books, sessions, casebooks and eval runs.
+Large or personal data never goes in the repo: models, ZIMs, indexes, books, sessions, casebooks, eval runs, feedback,
+datasets and trained adapters.
 
 ## Getting started
 These steps assume no programming experience. Everything you type goes into a **terminal**: the text window
@@ -123,6 +124,10 @@ Type a question and press Enter. COS answers from its offline library when the q
 | See the notes COS kept from its searches | `/notebook` |
 | Check that every part of COS works, with the fix for anything that does not | `/doctor`, or `cos-doctor` in a terminal |
 | Make it remember something | `/remember the fact` |
+| Say the last answer was good or not (**Ctrl+G** / **Ctrl+X** in the panel) | `/good`, `/bad why` |
+| Show the answer you wanted instead | `/better the reply you wanted` |
+| Give COS a rule for every answer | `/pref Give units with every number` |
+| Turn your feedback into tested rules, or train COS on it | `/train what does my feedback show?` |
 | Quit | **Ctrl+D**, or **Ctrl+C** twice |
 | Carry on the last conversation later | `cos -c` |
 
@@ -164,6 +169,8 @@ COS installs a Pi of its own, so a Pi you already use keeps its settings and con
 - [docs/VOICE.md](docs/VOICE.md): dictation, the wake word, voices and voice commands.
 - [docs/DESKTOP.md](docs/DESKTOP.md): desktop control on Omarchy (apps, media, volume, brightness, reminders, video and
   web searches), checked after every action.
+- [docs/TRAINING.md](docs/TRAINING.md): teaching COS your preferences: feedback, tested rules, and adapters trained on
+  your graphics card, checked so the assistants answer as well and refuse no more before they are used.
 - [docs/PORTING.md](docs/PORTING.md): other systems and hardware.
 - Developers: `tests/run.sh` runs the test suite.
 

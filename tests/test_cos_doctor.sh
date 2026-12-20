@@ -17,7 +17,8 @@ PY
 }
 
 # doctor_setup: an installed COS on the CPU with one archive (Electronics SE) and its matching index, voice and
-# desktop not chosen, the model server running, kb with one book and no ESP-IDF docs
+# desktop not chosen, the model server running, kb with one book and no ESP-IDF docs, and cos-train with no feedback
+# (its status is $TMP/train-status.json)
 doctor_setup() {
   local u=00112233445566778899aabbccddeeff
   unset XDG_STATE_HOME SEARXNG_URL
@@ -38,7 +39,9 @@ echo "book [] A book"
 echo "card [c99] card:c99/x"
 echo "idf  [embedded,c99] ESP-IDF v6.1 docs: ${KB_IDF:-0} documents (always searched)"
 SH
-  chmod +x "$HOME/.local/bin/qwen-server" "$HOME/.local/share/cartridges/bin/kb"
+  echo '{"feedback": 0, "rules_active": 0, "rules_proposed": 0, "venv": false, "jobs": {}, "deployed": []}' >"$TMP/train-status.json"
+  printf '#!/usr/bin/env bash\necho "$(<"%s")"\n' "$TMP/train-status.json" >"$HOME/.local/bin/cos-train"   # PATH has no cat
+  chmod +x "$HOME/.local/bin/qwen-server" "$HOME/.local/share/cartridges/bin/kb" "$HOME/.local/bin/cos-train"
   doctor_zim "$TMP/kiwix/electronics.stackexchange.com_en_all_2026-10.zim" "$u"
   echo "$u" >"$TMP/index/ee/zim.uuid"; : >"$TMP/index/ee/vec1.bin"
   ln -sf "$(command -v bash)" "$TMP/bin/bash"
@@ -172,4 +175,23 @@ t_cos_doctor_checks_the_server_key() {
   echo "$server" >"$HOME/.local/state/qwen-server/pid"
   doctor_run; has "$out" "MISSING server key       the running model server was started without it"
   kill "$server"
+}
+
+t_cos_doctor_reports_training_and_a_tuned_assistant_that_no_longer_fits() {
+  doctor_setup
+  doctor_run
+  has "$out" "OK      training"; has "$out" "0 feedback records, 0 active rules"
+  has "$out" "OFF     trainer"                                             # made on the first local job, not a problem
+  echo '{"feedback": 7, "rules_active": 2, "rules_proposed": 1, "venv": true, "jobs": {"trained": 1},
+    "deployed": [{"id": "a", "name": "COS (tuned: terse)", "ok": true, "why": ""},
+                 {"id": "b", "name": "COS (tuned: old)", "ok": false, "why": "the slot'"'"'s model changed"}]}' >"$TMP/train-status.json"
+  doctor_run
+  has "$out" "7 feedback records, 2 active rules, 1 proposed"
+  has "$out" "OK      trainer"
+  has "$out" "COS (tuned: terse)"
+  has "$out" "COS (tuned: old): the slot's model changed"
+  has "$out" "fix: cos-train rollback"
+  eq "$code" "$(doctor_problem_lines)"
+  rm "$HOME/.local/bin/cos-train"; doctor_run
+  has "$out" "cos-train is not installed"
 }

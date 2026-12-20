@@ -634,8 +634,9 @@ step_models() {
 }
 
 # pi_models: Pi's /model picker lists only the assistants that have a model, each with its profile's context size, and
-# its default is the first of them. Each also gets compaction budgets sized to its window (see pi_budget). Leaves Pi's
-# files alone until a profile exists.
+# its default is the first of them. Each also gets compaction budgets sized to its window (see pi_budget). The tuned
+# assistants cos-train deployed (deployed.json in the training folder) are kept, each beside the assistant it was
+# trained for. Leaves Pi's files alone until a profile exists.
 pi_models() {
   local md slot pairs=() ctx dir; dir=$(cos_agent_dir)
   md=$(models_dir)
@@ -647,7 +648,8 @@ pi_models() {
   [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] Pi models: ${pairs[*]}"; return 0; }
   [ -f "$dir/models.json" ] || return 0
   have python3 || { warn "python3 is missing, so Pi lists every assistant, even ones without a model"; return 0; }
-  COS_AGENT_FILE="$ENCY_HOME/.config/cos/agent.json" python3 - "$ENCY_REPO/pi-agent/models.json" "$dir/models.json" "$dir/settings.json" "$PI_PROMPT_TOKENS" "${pairs[@]}" <<'PY'
+  COS_AGENT_FILE="$ENCY_HOME/.config/cos/agent.json" COS_DEPLOYED_FILE="$ENCY_HOME/.local/share/cos/training/deployed.json" \
+    python3 - "$ENCY_REPO/pi-agent/models.json" "$dir/models.json" "$dir/settings.json" "$PI_PROMPT_TOKENS" "${pairs[@]}" <<'PY'
 import json, os, sys
 src, out, settings, prompt, *pairs = sys.argv[1:]
 ids = {"core": "qwen3.5-4b", "fast": "qwen3.5-4b-fast", "abl": "qwen3.5-4b-abl", "uabl": "qwen3.5-4b-uabl"}
@@ -664,6 +666,15 @@ for m in local["models"]:
     m["maxTokens"] = min(m.get("maxTokens", 8192), want[m["id"]] // 2)
     if isinstance(names.get(m["id"]), str) and names[m["id"]].strip() and " (" in m["name"]:
         m["name"] = names[m["id"]].strip() + m["name"][m["name"].index(" ("):]
+try:                                              # tuned assistants deployed by cos-train
+    deployed = json.load(open(os.environ.get("COS_DEPLOYED_FILE", ""))).get("entries") or []
+except (OSError, ValueError, AttributeError):
+    deployed = []
+for e in deployed:
+    base = next((m for m in local["models"] if m["id"] == ids.get(e.get("slot"))), None)
+    if base and isinstance(e.get("id"), str) and e["id"] not in want:
+        local["models"].append({**base, "id": e["id"], "name": e.get("name") or e["id"]})
+        want[e["id"]] = want[base["id"]]
 json.dump(doc, open(out, "w"), indent=2, ensure_ascii=False); open(out, "a").write("\n")
 
 def budget(ctx):

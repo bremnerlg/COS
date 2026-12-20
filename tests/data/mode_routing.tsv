@@ -158,3 +158,7 @@ How many different 5-card hands can be dealt from a standard 52-card deck?	math	
 The sequence a_n satisfies a_n = 3 a_{n-1} - 2 a_{n-2}; what is a_10?	math	-
 Design a log format for 20 temperature sensors written to an SD card	design	-
 What does sd a0, 8(sp) store in RISC-V?	coding	asm-riscv
+Summarise my feedback and propose a rule	train	-
+Test rule-2 again with stricter prompts	train	-
+Fine-tune an adapter on my corrections for COS	train	-
+Evaluate job-3 and deploy it if it passes	train	-

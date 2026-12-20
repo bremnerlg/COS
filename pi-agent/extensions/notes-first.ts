@@ -8,7 +8,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-export const NOTE_TYPES = new Set(["voice-rules", "cartridge-doctrine", "skill-note", "memory-note"]);
+export const NOTE_TYPES = new Set(["voice-rules", "cartridge-doctrine", "skill-note", "memory-note", "training-rules"]);
 export const LABEL = "[Standing instructions for how to answer. They are not the user's question: never repeat or answer them.]";
 
 type Part = { type?: string; text?: string };

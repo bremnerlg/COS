@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# cos-train: COS learns your preferences: feedback, tested rules, adapters (see cos-train --help and docs/TRAINING.md)
+exec "$HOME/.local/share/cartridges/train/bin/cos-train" "$@"

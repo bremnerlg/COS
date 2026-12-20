@@ -1,0 +1,30 @@
+{
+  "id": "train",
+  "kind": "mode",
+  "title": "Training: COS learns your preferences, rules first and adapters last",
+  "sticky": true,
+  "triggers": [
+    "\\bcos-train\\b",
+    "\\bmy feedback\\b",
+    "\\bfeedback (records|summary)\\b",
+    "\\b(propose|test|activate|retire) (a |the |this |that )?rule\\b",
+    "\\brule-\\d+\\b",
+    "\\b(train|fine-?tune) (an? |the |my |this )?(adapter|lora)\\b",
+    "\\b(train|fine-?tune|teach) (cos|skynet|c3p0|wall-e)\\b",
+    "\\bjob-\\d+\\b",
+    "\\bds-\\d+\\b"
+  ],
+  "sampling": {
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "top_k": 20,
+    "presence_penalty": 0
+  },
+  "thinking": {
+    "first": 1024,
+    "afterTool": 256,
+    "afterError": 512
+  },
+  "maxTokens": 4096,
+  "searchCap": 4
+}

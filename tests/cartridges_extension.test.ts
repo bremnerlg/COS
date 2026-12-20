@@ -194,12 +194,12 @@ test("COS_MODE pins a mode for the session (cos-job's json runs); an unknown nam
   delete process.env.COS_MODE;
 });
 
-test("each prompt tells loop-guard the mode's search cap", async () => {
+test("each prompt tells loop-guard and training the mode, its search cap and packs", async () => {
   await emit("session_start", {}, undefined);
   await ask("Who was Ada Lovelace?");
-  assert.deepEqual(emitted.at(-1), { name: "cos:mode", data: { mode: "quick", searchCap: 2 } });
+  assert.deepEqual(emitted.at(-1), { name: "cos:mode", data: { mode: "quick", searchCap: 2, packs: [] } });
   await ask("Research the history of the transistor in depth, with sources");
-  assert.deepEqual(emitted.at(-1), { name: "cos:mode", data: { mode: "research", searchCap: 30 } });
+  assert.deepEqual(emitted.at(-1), { name: "cos:mode", data: { mode: "research", searchCap: 30, packs: ["electronics"] } });
 });
 
 test("every request is logged with its purpose, mode and a hash of tools and system message", async () => {

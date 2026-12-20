@@ -149,6 +149,7 @@ later gets the same software:
 | Node | `NODE_VERSION` in `manifests/versions.env` | `NODE_SHA256_X64`, `NODE_SHA256_ARM64` |
 | Pi and every package it needs | `manifests/pi/package-lock.json` (`npm ci`) | sha512 of each package |
 | The cartridges' Python packages | `manifests/requirements.txt` (`pip --require-hashes`) | sha256 of each file on PyPI |
+| The trainer's packages (PyTorch, Unsloth), made on first use, not by the installer | `cartridges/train/requirements.txt` (`uv pip --require-hashes`, Python 3.12 from uv) | sha256 of each file on PyPI |
 | Models, the lookup's models, speech models | `manifests/models.tsv`, `manifests/lookup-models.tsv`, `manifests/voice-models.tsv` | sha256 of each file |
 | ESP-IDF (Developer tools) | `IDF_VERSION`, installed by Espressif's installer `EIM_VERSION`, in `manifests/versions.env` | `EIM_SHA256_X64`, `EIM_SHA256_ARM64` for the installer |
 
@@ -210,9 +211,13 @@ Everything installs into your home folder:
 - `~/.local/share/cartridges`: the cartridges, the lookup and their Python environment
 - `~/.local/share/cos/pi`: COS's own Pi, the version COS is tested with
 - `~/.local/share/cos/agent`: COS's own Pi folder (rules, extensions, models, settings, sessions)
-- `~/.local/bin`: `cos`, `qwen-server`, `cos-voice`, `cos-doctor`, `cos-chat`, `cos-job` and the indexing commands
+- `~/.local/bin`: `cos`, `qwen-server`, `cos-voice`, `cos-doctor`, `cos-chat`, `cos-job`, `cos-train` and the indexing
+  commands
 - `~/.local/share/llm-models`: models and server profiles
 - `~/.local/opt/llama.cpp-<tag>`, `~/.local/opt/node-v<version>-linux-<arch>`
+- `~/.local/share/cos/training`: your feedback, rules, datasets, training jobs, adapters and evaluations. No step makes
+  it: the first `/good` or `/pref` does, and the trainer's environment (`venv`, several GB) is made there when the
+  first local training job asks for it (see [TRAINING.md](TRAINING.md)).
 
 Machine-specific paths are in `~/.config/cos/env`, which `cos`, `qwen-server` and the lookup read.
 The lookup's reranker and query embedder run on the same llama.cpp build and device as the assistant (`LLAMA_DIR`,

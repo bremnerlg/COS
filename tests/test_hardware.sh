@@ -113,6 +113,18 @@ t_pi_models_lists_only_chosen_assistants() { setup_cfg; local a="$HOME/.local/sh
   printf 'ctx-size 24576\n' >"$p/core.conf"; pi_models; eq "$(pi_json "$a/settings.json" 'd["defaultModel"]')" qwen3.5-4b-fast
   hide python3; has "$(pi_models 2>&1)" "python3 is missing"; }
 
+t_pi_models_keeps_deployed_tuned_assistants() { setup_cfg; local a="$HOME/.local/share/cos/agent" p t="$HOME/.local/share/cos/training"; p=$(models_dir)/profiles
+  mkdir -p "$a" "$p" "$t"; cp "$ENCY_REPO/pi-agent/models.json" "$ENCY_REPO/pi-agent/settings.json" "$a/"
+  printf 'model y\nctx-size 24576\n' >"$p/abl.conf"
+  printf '{"entries": [{"id": "qwen3.5-4b-abl-tuned-terse", "name": "COS (tuned: terse)", "slot": "abl"},
+                       {"id": "qwen3.5-4b-tuned-gone", "name": "C3P0 (tuned: gone)", "slot": "core"}]}\n' >"$t/deployed.json"
+  python3 -c 'import json,sys; f=sys.argv[1]; d=json.load(open(f)); d["defaultProvider"]="local"; d["defaultModel"]="qwen3.5-4b-abl-tuned-terse"; json.dump(d,open(f,"w"))' "$a/settings.json"
+  pi_models   # a reinstall keeps the tuned COS beside its base (C3P0 has no model here, so its tuned one is left out)
+  eq "$(pi_json "$a/models.json" '" ".join("%s:%s:%s" % (m["id"], m["name"], m["contextWindow"]) for m in d["providers"]["local"]["models"])')" \
+     "qwen3.5-4b-abl:COS (Abliterated):24576 qwen3.5-4b-abl-tuned-terse:COS (tuned: terse):24576"
+  eq "$(pi_json "$a/settings.json" 'd["defaultModel"]')" qwen3.5-4b-abl-tuned-terse
+  eq "$(pi_json "$a/settings.json" '"local/qwen3.5-4b-abl-tuned-terse" in d["compaction"]["modelOverrides"]')" True; }
+
 t_hw_report_lists_devices_best_first() { laptop; out=$(hw_report); has "$out" "System: debian"; has "$out" "8 cores"
   has "$out" "1. NVIDIA Test GPU: 4.0 GB VRAM, CUDA 13"; has "$out" "2. Intel Corporation UHD Graphics: built in, shares RAM, Vulkan"
   rm -rf "$ENCY_ROOT/sys"; has "$(hw_report)" "none found: the model runs on the CPU"; }

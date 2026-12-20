@@ -162,6 +162,14 @@ Item {
     root.note = strings.t("copied")
   }
 
+  // Ctrl+G / Ctrl+X: the answer was good or not, recorded in the conversation it came from (cos-train learns from it);
+  // only an answer from COS's conversation can be rated, not a desktop command's result
+  function rate(good) {
+    if (root.phase !== "result" || !root.session || root.busy) return
+    run([root.cosDesktop, "feedback", good ? "good" : "bad"])
+    root.note = strings.t(good ? "ratedGood" : "ratedBad")
+  }
+
   // the conversation moves to a terminal: cos-chat starts a new one, so only the terminal writes to its file
   function continueInTerminal() {
     if (!root.session || root.busy) return
@@ -242,6 +250,8 @@ Item {
             root.copyAnswer()
           } else if (ctrl && event.key === Qt.Key_T) {
             root.continueInTerminal()
+          } else if (ctrl && (event.key === Qt.Key_G || event.key === Qt.Key_X)) {
+            root.rate(event.key === Qt.Key_G)
           } else if (ctrl && event.key === Qt.Key_B) {
             if (root.phase === "input") root.background()
           } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# cos-train: COS learns your preferences (see cos-train --help and docs/TRAINING.md)
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+cd "$ROOT" && exec python3 -B -m ct.cli "$@"

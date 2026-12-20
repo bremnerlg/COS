@@ -11,6 +11,8 @@
                                       instructions: selected text or text read off the screen
   cos-desktop reply ID yes|no         answer a confirmation a streamed ask printed
   cos-desktop new | abort             start a new conversation; stop the answer being written
+  cos-desktop feedback good|bad       rate the warm conversation's last answer (/good or /bad in it; the panel's
+                                      Ctrl+G and Ctrl+X)
   cos-desktop grab selection|screen   open the panel with the selected text, or the text read off a screen region the
                                       user drags, attached (the panel's SUPER + ALT + E and SUPER + ALT + R)
   cos-desktop open TARGET             an installed app or web app, by name (never a web address or a file)
@@ -156,6 +158,18 @@ def chat_command(cmd, a):
                                error="" if ok else (r.get("error") or err.strip() or f"exit {code}")))
 
 
+def feedback(a):
+    """Rate the last answer of the warm conversation: /good or /bad sent to cos-chat, where that answer is."""
+    if a not in (["good"], ["bad"]): return usage("feedback takes good or bad")
+    if not os.access(conf.COS_CHAT, os.X_OK):
+        return emit(actions.result("feedback", a[0], error="cos-chat is not installed"))
+    r, _ = ask_chat(f"/{a[0]}", None, "attachment", False)
+    if r is None: return emit(actions.result("feedback", a[0], error="the panel's conversation is not running"))
+    ok = r.get("ok", False)
+    return emit(actions.result("feedback", a[0], ok=ok, verified=ok, observation="noted" if ok else "",
+                               error="" if ok else r.get("error", "")))
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         if argv: print(__doc__); return 0
@@ -184,6 +198,8 @@ def main(argv):
         print(json.dumps(route.cues())); return 0
     if cmd in ("reply", "new", "abort"):
         return chat_command(cmd, a)
+    if cmd == "feedback":
+        return feedback(a)
     if cmd == "grab":
         if a not in (["selection"], ["screen"]): return usage("grab takes selection or screen")
         from . import grab

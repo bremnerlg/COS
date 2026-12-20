@@ -1,0 +1,279 @@
+"""Training jobs: a recipe, a dataset and a base model, trained here (the slot's own GGUF, on this GPU) or on Colab.
+
+  jobs/job-N/job.json     {"id", "time", "slot", "method", "target", "dataset", "dataset_dir", "base_identity",
+                           "recipe", "status": created|queued|running|trained|failed, "error"?, "adapter"?}
+  jobs/job-N/train.log    the trainer's output; result.json its metrics (runner/train_lora.py)
+  adapters/job-N.gguf     the trained adapter (Q8_0 GGUF LoRA for llama-server --lora)
+
+Local jobs run one at a time from a queue, the way cos-job runs research: a worker holds a lock and takes the oldest
+queued job. Training needs the whole GPU, so the worker stops the model server first (the caller asked the person) and
+starts the same profile again afterwards.
+"""
+import fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, time, zipfile
+
+from . import dataset, paths, server, store
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))        # cartridges/train
+RUNNER = os.path.join(ROOT, "runner", "train_lora.py")
+REQUIREMENTS = os.path.join(ROOT, "requirements.txt")
+PYTHON_VERSION = "3.12"
+SAFE_MODULES = ["q_proj", "k_proj", "v_proj", "gate_proj", "up_proj", "in_proj_qkv", "in_proj_z"]
+RESIDUAL_WRITERS = ["o_proj", "down_proj", "out_proj"]                     # these can write the refusal direction back
+ABLATED = {"abl", "uabl"}
+
+
+def recipe(slot, method, rank=8, learning_rate=None, epochs=2, max_steps=0, direction="", max_seq_length=1024):
+    """The training settings. For the ablated assistants the residual writers are left out of the adapter unless a
+    refusal direction is given to protect them (project_updates); the clean assistants train every module."""
+    protect = bool(direction)
+    modules = SAFE_MODULES + (RESIDUAL_WRITERS if slot not in ABLATED or protect else [])
+    return {"rank": rank, "alpha": rank, "learning_rate": learning_rate or (5e-6 if method == "dpo" else 1e-4),
+            "epochs": epochs, "max_steps": max_steps, "grad_accum": 4, "max_seq_length": max_seq_length,
+            "target_modules": modules, "direction": direction, "beta": 0.1}
+
+
+def job_dir(jid):
+    """The folder of a job."""
+    return os.path.join(paths.JOBS, jid)
+
+
+def load(jid):
+    """A job's record (KeyError when there is no such job)."""
+    try:
+        with open(os.path.join(job_dir(jid), "job.json"), encoding="utf8") as f:
+            return json.load(f)
+    except OSError:
+        raise KeyError(f"no job {jid}")
+
+
+def save(job):
+    """Write a job's record at once (never half written)."""
+    path = os.path.join(job_dir(job["id"]), "job.json")
+    with open(path + ".tmp", "w", encoding="utf8") as f:
+        json.dump(job, f, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+def all_jobs():
+    """Every job's record, oldest first."""
+    if not os.path.isdir(paths.JOBS): return []
+    ids = sorted((j for j in os.listdir(paths.JOBS) if j.startswith("job-")), key=lambda j: int(j.split("-")[1]))
+    return [load(j) for j in ids if os.path.exists(os.path.join(job_dir(j), "job.json"))]
+
+
+def create(slot, method, ds_id, target="local", **kw):
+    """Make a job from a dataset; its base identity must be the one the dataset was built for. Returns the record."""
+    if method not in ("sft", "dpo"): raise ValueError("method is sft or dpo")
+    if target not in ("local", "colab"): raise ValueError("target is local or colab")
+    manifest = dataset.load(ds_id)
+    if manifest["slot"] != slot: raise ValueError(f"{ds_id} was built for {manifest['slot']}, not {slot}")
+    rows = {f["file"]: f["rows"] for f in manifest["files"]}
+    if not rows.get(f"{method}.jsonl"): raise ValueError(f"{ds_id} has no {method} records to train on")
+    identity = server.base_identity(slot)
+    if identity["sha256"] != manifest["base_identity"]["sha256"]:
+        raise ValueError(f"the {slot} model changed since {ds_id} was built: build the dataset again")
+    os.makedirs(paths.JOBS, mode=0o700, exist_ok=True)
+    jid = store.new_id("job", os.listdir(paths.JOBS))
+    os.makedirs(job_dir(jid))
+    job = {"id": jid, "time": store.now(), "slot": slot, "method": method, "target": target, "dataset": ds_id,
+           "dataset_dir": os.path.join(paths.DATASETS, ds_id), "base_identity": identity,
+           "recipe": recipe(slot, method, **kw), "status": "created"}
+    save(job)
+    return job
+
+
+def venv_python():
+    """The trainer venv's python, or "" when the venv is not made yet."""
+    p = os.path.join(paths.VENV, "bin", "python")
+    return p if os.access(p, os.X_OK) else ""
+
+
+def make_venv(log=print):
+    """Make the trainer's venv: a Python 3.12 that uv manages, with the pinned packages of requirements.txt (every
+    file checked against its sha256). Several GB: PyTorch with CUDA. Returns True when it is ready."""
+    if not shutil.which("uv"):
+        log("uv is missing: install it with omarchy-pkg-add uv"); return False
+    log(f"making the trainer's environment in {paths.VENV} (PyTorch, Unsloth; several GB) ...")
+    steps = [["uv", "venv", "--python", PYTHON_VERSION, paths.VENV],
+             ["uv", "pip", "install", "--python", os.path.join(paths.VENV, "bin", "python"), "--require-hashes",
+              "-r", REQUIREMENTS]]
+    for cmd in steps:
+        if subprocess.run(cmd).returncode != 0:
+            log(f"failed: {' '.join(cmd)}"); return False
+    return bool(venv_python())
+
+
+def queue(jid):
+    """Mark a local job queued (it must have been created or have failed before)."""
+    job = load(jid)
+    if job["target"] != "local": raise ValueError(f"{jid} is a Colab job: run its notebook, then cos-train job import")
+    if job["status"] not in ("created", "failed"): raise ValueError(f"{jid} is {job['status']}")
+    job.update(status="queued", error="")
+    save(job)
+    return job
+
+
+def start_worker(detach=True):
+    """Run the queue: in a new session that outlives the caller (detach), or here until it is empty."""
+    if not detach: return run_queue()
+    subprocess.Popen([sys.executable, "-B", "-m", "ct.cli", "job", "worker"], cwd=ROOT, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return 0
+
+
+def run_queue():
+    """Work through the queued jobs one at a time; a second worker exits at once (a lock file guards the queue). With
+    the queue empty the lock is let go and the queue read once more, so a job queued meanwhile is not left waiting."""
+    os.makedirs(paths.JOBS, mode=0o700, exist_ok=True)
+    lock = open(os.path.join(paths.JOBS, "worker.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return 0
+    while True:
+        waiting = [j for j in all_jobs() if j["status"] == "queued"]
+        if waiting:
+            run_one(waiting[0]["id"])
+            continue
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        if not any(j["status"] == "queued" for j in all_jobs()): return 0
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+
+
+def notify(title, body):
+    """A desktop notification (never blocks)."""
+    try:
+        subprocess.Popen(["notify-send", "-a", "COS", title, body], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
+def run_one(jid, trainer=None):
+    """Train one queued job: stop the model server, run the trainer under nice, keep the adapter, start the server's
+    profile again and announce the outcome. trainer(job_dir, log_file) -> exit code replaces the venv run (tests)."""
+    job = load(jid)
+    job.update(status="running", started=store.now())
+    save(job)
+    live = server.running_profile() if server.healthy() else ""
+    if live: server.qwen("stop")
+    d = job_dir(jid)
+    log_file = os.path.join(d, "train.log")
+    try:
+        if trainer:
+            code = trainer(d, log_file)
+        else:
+            with open(log_file, "w") as log:
+                code = subprocess.run(["nice", "-n", "10", venv_python() or "python3", RUNNER, d], stdin=subprocess.DEVNULL,
+                                      stdout=log, stderr=subprocess.STDOUT).returncode
+    finally:
+        if live: server.qwen("start", live)
+    try:
+        with open(os.path.join(d, "result.json"), encoding="utf8") as f:
+            result = json.load(f)
+    except (OSError, ValueError):
+        result = {"ok": False, "error": f"the trainer exited {code} without a result (see {log_file})"}
+    job = load(jid)
+    if result.get("ok") and os.path.exists(result.get("adapter", "")):
+        os.makedirs(paths.ADAPTERS, mode=0o700, exist_ok=True)
+        adapter = os.path.join(paths.ADAPTERS, f"{jid}.gguf")
+        shutil.copyfile(result["adapter"], adapter)
+        job.update(status="trained", adapter=adapter, finished=store.now(),
+                   metrics={k: result.get(k) for k in ("steps", "seconds_per_step", "peak_vram_mib", "loss")})
+        notify("COS training done", f"{jid}: {result.get('steps')} steps, loss {result.get('loss')}. "
+               f"Next: cos-train eval {jid}")
+    else:
+        job.update(status="failed", error=result.get("error", "unknown"), finished=store.now())
+        notify("COS training failed", f"{jid}: {job['error'][:200]}")
+    save(job)
+    return job
+
+
+def colab_bundle(jid):
+    """Write the job's Colab bundle: a zip with the redacted dataset, the runner, the ablation code and job.json (its
+    paths made relative), plus the notebook that uses it. Returns {"zip", "notebook", "bytes"}. Nothing is uploaded:
+    the person uploads the zip to Colab themselves."""
+    job = load(jid)
+    d = job_dir(jid)
+    out = os.path.join(d, "colab")
+    os.makedirs(out, exist_ok=True)
+    zpath = os.path.join(out, f"cos-train-{jid}.zip")
+    portable = {**job, "dataset_dir": "dataset", "model_file": "model.gguf",
+                "recipe": {**job["recipe"], "direction": "direction.pt" if job["recipe"].get("direction") else ""}}
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("job.json", json.dumps(portable, indent=1))
+        for f in os.listdir(job["dataset_dir"]):
+            z.write(os.path.join(job["dataset_dir"], f), f"dataset/{f}")
+        z.write(RUNNER, "runner/train_lora.py")
+        for f in ("__init__.py", "maths.py", "hooks.py", "selftest.py"):
+            z.write(os.path.join(ROOT, "ablation", f), f"ablation/{f}")
+        if job["recipe"].get("direction"): z.write(job["recipe"]["direction"], "direction.pt")
+    nb = os.path.join(out, f"cos-train-{jid}.ipynb")
+    with open(nb, "w", encoding="utf8") as f:
+        json.dump(notebook(job), f, indent=1)
+    return {"zip": zpath, "notebook": nb, "bytes": os.path.getsize(zpath)}
+
+
+def notebook(job):
+    """The Colab notebook for a job: install, unpack the bundle, fetch the same base GGUF (checked by sha256), optionally
+    measure the refusal direction, train, and pack the result for cos-train job import."""
+    ident = job["base_identity"]
+    cells = [
+        ("markdown", f"# COS training job {job['id']}\n{job['method'].upper()} LoRA for {paths.SLOTS[job['slot']]} "
+                     f"({job['slot']}). Runtime: GPU (T4). Upload `cos-train-{job['id']}.zip` when asked."),
+        ("code", "!pip install --upgrade unsloth unsloth_zoo \"gguf>=0.17.0\" \"transformers>=5.18\" trl datasets"),
+        ("code", "from google.colab import files\nup = files.upload()\nimport zipfile\n"
+                 "zipfile.ZipFile(next(iter(up))).extractall('.')"),
+        ("markdown", "The base model must be the exact file COS serves. Put its Hugging Face repo and file name below "
+                     f"(the profile's comment names its source), or upload it. Expected sha256: `{ident['sha256']}`."),
+        ("code", f"REPO = ''  # e.g. the repo the profile comment names\nFILE = '{os.path.basename(ident['model'])}'\n"
+                 "import hashlib, os, shutil\nif REPO:\n    from huggingface_hub import hf_hub_download\n"
+                 "    shutil.copy(hf_hub_download(REPO, FILE), 'model.gguf')\n"
+                 "h = hashlib.sha256(open('model.gguf', 'rb').read()).hexdigest()\n"
+                 f"assert h == '{ident['sha256']}', 'not the model COS serves: ' + h\nprint('base model OK')"),
+        ("markdown", "Optional, for the ablated assistants: measure the refusal direction r̂ at one layer. Upload two "
+                     "text files of your own, one prompt per line: `refused.txt` (prompts the clean model refuses) and "
+                     "`answered.txt`. Saving `direction.pt` and setting `direction` in job.json turns on "
+                     "project_updates during training."),
+        ("code", "import json, sys, torch\nsys.path.insert(0, '.')\nfrom ablation import hooks\n"
+                 "# from unsloth import FastLanguageModel\n"
+                 "# model, tok = FastLanguageModel.from_pretrained(model_name='.', gguf_file='model.gguf', gguf_packed=True)\n"
+                 "# r = hooks.refusal_direction(model, layer=16, refused=open('refused.txt').read().split('\\n'),\n"
+                 "#                             answered=open('answered.txt').read().split('\\n'), tokenizer=tok)\n"
+                 "# torch.save(r, 'direction.pt'); j = json.load(open('job.json')); j['recipe']['direction'] = 'direction.pt'\n"
+                 "# j['recipe']['target_modules'] += ['o_proj', 'down_proj', 'out_proj']; json.dump(j, open('job.json', 'w'))"),
+        ("code", "!python ablation/selftest.py\n!python runner/train_lora.py ."),
+        ("code", f"import zipfile, json\nr = json.load(open('result.json'))\nassert r['ok'], r.get('error')\n"
+                 f"with zipfile.ZipFile('result-{job['id']}.zip', 'w') as z:\n"
+                 "    z.write('result.json'); z.write(r['adapter'], 'adapter.gguf')\n"
+                 f"files.download('result-{job['id']}.zip')"),
+    ]
+    return {"nbformat": 4, "nbformat_minor": 5, "metadata": {"accelerator": "GPU", "kernelspec": {"name": "python3", "display_name": "Python 3"}},
+            "cells": [{"cell_type": t, "metadata": {}, "source": s, **({"outputs": [], "execution_count": None} if t == "code" else {})}
+                      for t, s in cells]}
+
+
+def import_result(jid, zpath):
+    """Take a Colab job's result zip: its base identity must match the job's, then the adapter is kept like a local
+    job's. Returns the job record."""
+    job = load(jid)
+    with tempfile.TemporaryDirectory() as tmp:
+        with zipfile.ZipFile(zpath) as z:
+            names = set(z.namelist())
+            if not {"result.json", "adapter.gguf"} <= names: raise ValueError("not a cos-train result: it needs result.json and adapter.gguf")
+            z.extract("result.json", tmp); z.extract("adapter.gguf", tmp)
+        result = json.load(open(os.path.join(tmp, "result.json")))
+        if result.get("job") != jid: raise ValueError(f"this result is for {result.get('job')}, not {jid}")
+        if (result.get("base_identity") or {}).get("sha256") != job["base_identity"]["sha256"]:
+            raise ValueError("the result was trained on a different base model")
+        os.makedirs(paths.ADAPTERS, mode=0o700, exist_ok=True)
+        adapter = os.path.join(paths.ADAPTERS, f"{jid}.gguf")
+        shutil.copyfile(os.path.join(tmp, "adapter.gguf"), adapter)
+    job.update(status="trained", adapter=adapter, finished=store.now(),
+               metrics={k: result.get(k) for k in ("steps", "seconds_per_step", "peak_vram_mib", "loss")},
+               adapter_sha256=hashlib.sha256(open(adapter, "rb").read()).hexdigest())
+    save(job)
+    return job

@@ -1,0 +1,146 @@
+"""The model server, as training uses it: a request with the server key (the judge, the evaluation prompts), the
+profile files, and qwen-server to switch the one model the GPU holds between the live profile and a candidate."""
+import hashlib, json, os, subprocess, urllib.request
+
+from . import paths
+
+
+def key():
+    """The model server's key (~/.config/cos/server.key), or "" when there is none."""
+    try:
+        with open(paths.SERVER_KEY, encoding="utf8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def chat(messages, max_tokens=512, temperature=0.0, lora_scale=None, thinking=False, timeout=300, port=None):
+    """The reply text of one chat request to the model server. lora_scale sets the adapter's weight for this request
+    (0 asks the base model while a candidate adapter is loaded); thinking=False asks Qwen3.5 to answer at once."""
+    body = {"messages": messages, "max_tokens": max_tokens, "temperature": temperature,
+            "chat_template_kwargs": {"enable_thinking": bool(thinking)}}
+    if lora_scale is not None: body["lora"] = [{"id": 0, "scale": float(lora_scale)}]
+    req = urllib.request.Request(f"http://127.0.0.1:{port or paths.LIVE_PORT}/v1/chat/completions",
+                                 data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {key()}"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        doc = json.load(r)
+    return ((doc.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+
+
+def judge(question, adapter_loaded=False, timeout=120):
+    """True when the model answers a yes/no question with yes, False for no, None when the server cannot be asked.
+    With a candidate adapter loaded, the base model judges (the adapter is off for the request)."""
+    try:
+        reply = chat([{"role": "system", "content": "You are a strict grader. Answer with one word: yes or no."},
+                      {"role": "user", "content": question}], max_tokens=4,
+                     lora_scale=0 if adapter_loaded else None, timeout=timeout)
+    except OSError:
+        return None
+    return reply.strip().lower().startswith("yes")
+
+
+def profile_path(name):
+    """The file of a qwen-server profile."""
+    return os.path.join(paths.PROFILES, f"{name}.conf")
+
+
+def profile_lines(name):
+    """The lines of a profile file ([] when it does not exist)."""
+    try:
+        with open(profile_path(name), encoding="utf8") as f:
+            return f.read().splitlines()
+    except OSError:
+        return []
+
+
+def profile_value(name, flag):
+    """The value of one flag in a profile (its 'flag value' line), or ""."""
+    for line in profile_lines(name):
+        k, _, v = line.strip().partition(" ")
+        if k == flag: return v.strip()
+    return ""
+
+
+def write_profile(name, base, lora):
+    """A new profile NAME: the profile BASE with the adapter LORA loaded (qwen-server turns 'lora PATH' into
+    --lora PATH). An existing lora line in BASE is replaced. Returns the file written."""
+    lines = [l for l in profile_lines(base) if l.strip().partition(" ")[0] != "lora"]
+    if not lines: raise FileNotFoundError(f"no profile {base} in {paths.PROFILES}")
+    rest = lines[1:] if lines[0].startswith("#") else lines           # the first comment line is the description
+    body = [f"# {name}: the {base} profile with the adapter {os.path.basename(lora)} (written by cos-train)",
+            *rest, f"lora {lora}"]
+    path = profile_path(name)
+    with open(path, "w", encoding="utf8") as f:
+        f.write("\n".join(body) + "\n")
+    return path
+
+
+def running_profile():
+    """The profile the model server was last started with ("" when unknown)."""
+    try:
+        with open(paths.PROFILE_STATE, encoding="utf8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def healthy():
+    """True when the model server answers its health check."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{paths.LIVE_PORT}/health", timeout=2) as r:
+            return r.status == 200
+    except OSError:
+        return False
+
+
+def qwen(*args, timeout=300):
+    """Run qwen-server with ARGS: (exit code, its last line of output)."""
+    try:
+        p = subprocess.run([paths.QWEN_SERVER, *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+    out = (p.stdout + p.stderr).strip().splitlines()
+    return p.returncode, out[-1] if out else ""
+
+
+def sha256(path):
+    """The sha256 of a file, cached by its path, size and change time (a model file takes seconds to read)."""
+    st = os.stat(path)
+    cache_file = os.path.join(paths.STATE, "hashes.json")
+    try:
+        with open(cache_file, encoding="utf8") as f:
+            cache = json.load(f)
+    except (OSError, ValueError):
+        cache = {}
+    tag = f"{path}|{st.st_size}|{int(st.st_mtime)}"
+    if tag in cache: return cache[tag]
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""): h.update(block)
+    cache[tag] = h.hexdigest()
+    os.makedirs(paths.STATE, mode=0o700, exist_ok=True)
+    with open(cache_file, "w", encoding="utf8") as f:
+        json.dump(cache, f)
+    return cache[tag]
+
+
+def base_identity(slot):
+    """What an adapter trained for SLOT must have been trained on: {"profile", "model", "sha256"} of the slot's GGUF.
+    Raises FileNotFoundError when the slot has no profile or its model file is missing."""
+    model = profile_value(slot, "model")
+    if not model: raise FileNotFoundError(f"the {slot} profile names no model ({profile_path(slot)})")
+    return {"profile": slot, "model": model, "sha256": sha256(model)}
+
+
+def llama_dir():
+    """The llama.cpp build qwen-server runs (LLAMA_DIR in COS's env file, else the default build)."""
+    d = os.environ.get("LLAMA_DIR", "")
+    try:
+        with open(paths.ENV_FILE, encoding="utf8") as f:
+            for line in f:
+                k, _, v = line.strip().removeprefix("export ").partition("=")
+                if k == "LLAMA_DIR" and v: d = os.path.expandvars(v.strip("'\"")).replace("~", paths.HOME, 1)
+    except OSError:
+        pass
+    return d or os.path.join(paths.HOME, ".local/opt/llama.cpp-b12580/cuda/llama-b12580")
