@@ -35,12 +35,14 @@ def ab_judge(reference, a, b, chat=server.chat):
 def preference(ds_dir, chat=server.chat):
     """Win rate of the candidate over the base on the holdout: each prompt judged in both orders, a tie counts half.
     {"n", "wins", "win_rate"}, with "failed" and "error" when holdout requests fail (the gate then fails it)."""
-    rows = []
+    rows, seen = [], set()
     for name in ("dpo-holdout.jsonl", "sft-holdout.jsonl"):
         for r in store.read(os.path.join(ds_dir, name)):
             prompt = (r.get("prompt") or r.get("messages"))[0]["content"]
             ref = (r.get("chosen") or r.get("messages")[1:])[0]["content"]
-            if prompt not in {p for p, _ in rows}: rows.append((prompt, ref))
+            if prompt not in seen:
+                seen.add(prompt)
+                rows.append((prompt, ref))
     score, failed, first_error = 0.0, 0, ""
     for prompt, ref in rows:
         msgs = [{"role": "user", "content": prompt}]

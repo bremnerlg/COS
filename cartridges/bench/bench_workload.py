@@ -96,7 +96,7 @@ def turn(messages, slots):
 
 def one(layout, conf, conv_tokens):
     """The workload against one layout; runs in its own process so the lookup helpers use this layout's backend."""
-    argv, llama, device = layout_argv(layout, conf)
+    argv, llama, _ = layout_argv(layout, conf)
     slots = int(layout.split(":")[2])
     from lk import engine, svc
     svc.stop_all()                                             # helpers restart on this layout's backend

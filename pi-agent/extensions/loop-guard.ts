@@ -27,7 +27,7 @@
  *    any other result to MAX_RESULT (head and tail kept).
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -171,9 +171,30 @@ const READ_MAX_LINES = 250; // larger files must be read with offset/limit
 const READ_MAX_LIMIT = 200; // clamp for explicit limits
 const MUTATING_BASH = /(sed\s+-i|\bmv\s|\brm\s|\bcp\s|\btee\b|>|cargo\s+(new|init|add|remove|fix|fmt)|git\s+(clone|checkout|apply|reset))/;
 
-// line count without reading huge files into memory (> 2 MB: estimate from the size)
-const lineCount = (path: string, size: number) =>
-  size > 2_000_000 ? Math.round(size / 40) : readFileSync(path, "utf8").split("\n").length;
+// line count without reading huge files into memory (> 2 MB: estimate from the size). Small files are counted in
+// 64 KB chunks and cached by path size+mtime, so repeated reads of the same file do no I/O.
+const lineCounts = new Map<string, { size: number; mtimeMs: number; lines: number }>();
+const LINE_CACHE_MAX = 64;
+function lineCount(path: string, st: { size: number; mtimeMs: number }): number {
+  if (st.size > 2_000_000) return Math.round(st.size / 40);
+  const hit = lineCounts.get(path);
+  if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.lines;
+  let lines = 1, fd = -1;
+  try {
+    fd = openSync(path, "r");
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    let n: number;
+    while ((n = readSync(fd, buf, 0, buf.length, null)) > 0)
+      for (let i = 0; i < n; i++) if (buf[i] === 10) lines++;
+  } catch {
+    return readFileSync(path, "utf8").split("\n").length;
+  } finally {
+    if (fd >= 0) try { closeSync(fd); } catch { /* ignore */ }
+  }
+  if (lineCounts.size >= LINE_CACHE_MAX) lineCounts.delete(lineCounts.keys().next().value!);
+  lineCounts.set(path, { size: st.size, mtimeMs: st.mtimeMs, lines });
+  return lines;
+}
 
 export default function (pi: ExtensionAPI) {
   let epoch = 0; // bumps whenever the workspace may have changed
@@ -316,7 +337,7 @@ export default function (pi: ExtensionAPI) {
       try {
         const st = statSync(full);
         if (st.isFile() && st.size > 12_000) {
-          const lines = lineCount(full, st.size);
+          const lines = lineCount(full, st);
           if (lines > READ_MAX_LINES) {
             if (!limit) {
               const hint = /\/register\/soc\/\w+_reg\.h$/.test(full)
@@ -346,7 +367,7 @@ export default function (pi: ExtensionAPI) {
         try {
           const st = statSync(full);
           if (st.isFile() && st.size > 12_000) {
-            const lines = lineCount(full, st.size);
+            const lines = lineCount(full, st);
             if (lines > READ_MAX_LINES) {
               return block(
                 `loop-guard: ${p} has ${lines} lines, too big to print. Use \`grep -n 'NAME' ${p} | head -20\` and then ` +

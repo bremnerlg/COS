@@ -37,15 +37,24 @@ def sink():
     return out.strip() if code == 0 else ""
 
 
+def volume_level(sink_name=None):
+    """The loudest channel's volume percent of the output (sink() when not given), or None. Used while settling a
+    volume change, where mute state is not needed and a second pactl call would only add latency."""
+    s = sink_name or sink()
+    if not s: return None
+    code, out, _ = sh.run([conf.PACTL, "get-sink-volume", s], env=C_LOCALE)
+    levels = [int(p) for p in re.findall(r"(\d+)%", out.split("\n")[0])] if code == 0 else []
+    return max(levels) if levels else None
+
+
 def volume(sink_name=None):
     """(percent, muted) of the output (sink() when not given), or None. The percent is the loudest channel's, as in
     omarchy-audio-output-volume."""
     s = sink_name or sink()
     if not s: return None
-    code, out, _ = sh.run([conf.PACTL, "get-sink-volume", s], env=C_LOCALE)
-    levels = [int(p) for p in re.findall(r"(\d+)%", out.split("\n")[0])] if code == 0 else []
+    level = volume_level(s)
     code, mute, _ = sh.run([conf.PACTL, "get-sink-mute", s], env=C_LOCALE)
-    return (max(levels), "yes" in mute.lower()) if levels and code == 0 else None
+    return (level, "yes" in mute.lower()) if level is not None and code == 0 else None
 
 
 def brightness():

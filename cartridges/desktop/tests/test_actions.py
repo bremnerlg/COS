@@ -117,6 +117,7 @@ class SystemControls(FakeDesktop):
         self.assertTrue(r["ok"] and r["verified"])
         self.assertIn(["omarchy-audio-output-volume", "-20"], self.calls())
         self.assertEqual(self.state()["volume"], 20)
+        self.assertEqual(sum(1 for c in self.calls() if c[:2] == ["pactl", "get-sink-mute"]), 1)  # polling reads only level
 
     def test_volume_up_down_mute_and_unmute(self):
         self.set_state({"volume": 40})

@@ -9,7 +9,7 @@ Checks, on the session file and the server:
   - the server's own memory stays under its cache-ram + 1 GiB, and at least 100 MiB of VRAM stay free (the
     server grows by ~230 MiB of buffers after loading)
 Usage: tests/context_live.py [--model local/qwen3.5-4b-uabl] [--pi PI] [--keep DIR]   (DIR: where the session file is kept)"""
-import glob, json, os, re, shutil, subprocess, sys, tempfile, time, uuid
+import glob, json, os, shutil, subprocess, sys, tempfile, time, uuid
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROMPTS = [

@@ -34,6 +34,16 @@ def redact(text):
     return t.replace(paths.HOME + "/", "~/").replace(paths.HOME, "~")
 
 
+def session_key(session):
+    """An opaque session id safe to store and share: a session file path is replaced by a short hash, and plain ids
+    are redacted. The same path always maps to the same key, so session grouping and the holdout split still work."""
+    s = str(session or "")
+    if not s or s.startswith(SELF_SESSION): return s
+    if "/" in s or "\\" in s or s.startswith("~"):
+        return "s-" + hashlib.sha256(s.encode("utf8")).hexdigest()[:16]
+    return redact(s)
+
+
 def holdout(session):
     """True when a session belongs to the holdout (a fixed one in HOLDOUT_EVERY, by its hash)."""
     return int(hashlib.sha256((session or "").encode()).hexdigest(), 16) % HOLDOUT_EVERY == 0
@@ -58,7 +68,7 @@ def records_from_feedback(slot):
             dropped.append({"source": r.get("id"), "why": "duplicate"})
             continue
         seen.add(key)
-        base = {"session": r.get("session") or r.get("id", ""), "source": r.get("id", "")}
+        base = {"session": session_key(r.get("session") or r.get("id", "")), "source": r.get("id", "")}
         sft.append({"messages": [{"role": "user", "content": prompt}, {"role": "assistant", "content": chosen}], **base})
         if r["rating"] == "better" and reply and reply != chosen:
             dpo.append({"prompt": [{"role": "user", "content": prompt}], "chosen": [{"role": "assistant", "content": chosen}],
@@ -83,12 +93,15 @@ def self_written(n, chat=server.chat):
 
 
 def write_jsonl(path, rows):
-    """Write rows as JSON lines and return {"file", "rows", "bytes", "sha256"}."""
-    with open(path, "w", encoding="utf8") as f:
-        for r in rows: f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    with open(path, "rb") as f:
-        data = f.read()
-    return {"file": os.path.basename(path), "rows": len(rows), "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    """Write rows as JSON lines and return {"file", "rows", "bytes", "sha256"} (hashed while writing)."""
+    h, size = hashlib.sha256(), 0
+    with open(path, "wb") as f:
+        for r in rows:
+            line = (json.dumps(r, ensure_ascii=False) + "\n").encode("utf8")
+            f.write(line)
+            h.update(line)
+            size += len(line)
+    return {"file": os.path.basename(path), "rows": len(rows), "bytes": size, "sha256": h.hexdigest()}
 
 
 def build(slot, replay=0, preserve=0, chat=None, identity=None):

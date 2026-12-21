@@ -45,6 +45,7 @@ const request = (messages = userTurn, extra: Record<string, unknown> = {}) =>
 
 before(async () => {
   process.env.HOME = home;
+  process.env.XDG_STATE_HOME = join(home, ".local/state");
   process.env.CART_ROOT = join(import.meta.dirname, "..", "cartridges");
   process.env.CART_NO_CASEBOOK = "1";
   process.env.COS_REQUEST_LOG = requestLog;
@@ -66,6 +67,31 @@ test("other providers are left alone, and a summary request runs with thinking o
   assert.equal(summary.chat_template_kwargs.enable_thinking, false);
   assert.equal(summary.chat_template_kwargs.preserve_thinking, true);
   assert.equal(summary.max_tokens, 25);
+});
+
+test("tuned model requests disable prompt caching, including summaries", async () => {
+  const stateDir = join(home, ".local/state/qwen-server");
+  const deployedFile = join(home, ".local/share/cos/training/deployed.json");
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(join(home, ".local/share/cos/training"), { recursive: true });
+  writeFileSync(join(stateDir, "profile"), "abl\n");
+  writeFileSync(deployedFile, JSON.stringify({ entries: [{ id: "qwen3.5-4b-abl-tuned-terse", profile: "tuned-terse" }] }));
+  try {
+    const payload = (extra: Record<string, unknown>) =>
+      emit("before_provider_request", { payload: { model: "qwen3.5-4b-abl-tuned-terse", max_tokens: 25,
+        tools, messages: userTurn, chat_template_kwargs: kwargs, ...extra } });
+    assert.equal((await payload({})).cache_prompt, false);
+    const summary = await emit("before_provider_request", { payload: { model: "qwen3.5-4b-abl-tuned-terse", max_tokens: 25, chat_template_kwargs: kwargs } });
+    assert.equal(summary.cache_prompt, false);
+    const bareSummary = await emit("before_provider_request", { payload: { model: "qwen3.5-4b-abl-tuned-terse", max_tokens: 25 } });
+    assert.equal(bareSummary.cache_prompt, false);
+    assert.equal((await request()).cache_prompt, undefined);          // base profiles still use the prompt cache
+    writeFileSync(join(stateDir, "profile"), "tuned-candidate\n");    // COS_KEEP_PROFILE evaluation of a candidate
+    assert.equal((await request()).cache_prompt, false);
+  } finally {
+    rmSync(join(stateDir, "profile"), { force: true });
+    rmSync(deployedFile, { force: true });
+  }
 });
 
 test("quick mode: no thinking on any step, focused sampling, short replies", async () => {
@@ -292,8 +318,39 @@ test("/temperature sets one temperature for every answer, kept across sessions, 
   await t.handler("default", c);
   assert.equal(mod.chosenTemperature(file), undefined);
   assert.equal(await temperature(), undefined);
+  writeFileSync(file, JSON.stringify({ temperature: 0.7 }) + "\n");
+  assert.equal(mod.chosenTemperature(file), 0.7);                    // external edits invalidate the stat cache
+  assert.equal(await temperature(), 0.7);
   assert.deepEqual(t.getArgumentCompletions("0.").map((x: any) => x.value), ["0.2", "0.6"]);
   delete process.env.COS_SAMPLING_FILE;
+});
+
+test("the model profile state follows XDG_STATE_HOME, so a matching profile needs no server switch", async () => {
+  const state = join(home, "xdg-state");
+  mkdirSync(join(state, "qwen-server"), { recursive: true });
+  writeFileSync(join(state, "qwen-server", "profile"), "abl\n");
+  process.env.XDG_STATE_HOME = state;
+  try {
+    const mod = await import("../pi-agent/extensions/cartridges.ts?xdgstate");
+    const handlers3 = new Map<string, Handler[]>();
+    const calls: string[][] = [];
+    const fake = {
+      ...pi,
+      on: (e: string, h: Handler) => handlers3.set(e, [...(handlers3.get(e) ?? []), h]),
+      registerCommand: () => {},
+      events: { emit: () => {}, on: () => {} },
+      exec: async (cmd: string, args: string[] = []) => { calls.push([cmd, ...args]); return { code: 0, stdout: "", stderr: "" }; },
+    };
+    (mod.default as any)(fake);
+    for (const h of handlers3.get("session_start") ?? [])
+      await h({ type: "session_start" }, ctx({ id: "qwen3.5-4b-abl" }));
+    assert.ok(!calls.some((c) => c.join(" ").includes("qwen-server")));             // profile abl already matches
+    for (const h of handlers3.get("model_select") ?? [])
+      await h({ type: "model_select", model: { id: "qwen3.5-4b" } }, ctx({ id: "qwen3.5-4b" }));
+    assert.ok(calls.some((c) => c.join(" ").includes("qwen-server switch core")));
+  } finally {
+    delete process.env.XDG_STATE_HOME;
+  }
 });
 
 test("an answer that cites a link after a lookup becomes a notebook note; others do not", async () => {

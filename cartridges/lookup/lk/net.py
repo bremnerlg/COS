@@ -1,5 +1,5 @@
 """Clients: lookupd (Unix socket) and the local model servers (HTTP)."""
-import json, socket, threading, urllib.error, urllib.request
+import json, os, socket, threading, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from . import conf
@@ -15,6 +15,8 @@ class Lookupd:
             f = getattr(self._local, "f", None)
             try:
                 if f is None:
+                    if os.path.dirname(conf.SOCK) == conf.RUN:
+                        conf.ensure_runtime_dir()
                     s = socket.socket(socket.AF_UNIX)
                     s.settimeout(120)
                     s.connect(conf.SOCK)
@@ -37,13 +39,27 @@ d = Lookupd()
 pool = ThreadPoolExecutor(6)
 
 
+_AUTH = {"key": None, "value": {}}   # (path, mtime_ns, size) -> header, avoiding a file read per HTTP request
+
+
 def auth():
     """The header the model server wants (its key, from qwen-server's key file); empty before the file exists.
-    The reranker and embedder have no key and ignore it."""
+    The reranker and embedder have no key and ignore it. Cached per key file stat (picked up when the key changes)."""
     try:
-        return {"Authorization": "Bearer " + open(conf.SERVER_KEY).read().strip()}
+        st = os.stat(conf.SERVER_KEY)
+        stamp = (conf.SERVER_KEY, st.st_mtime_ns, st.st_size)
     except OSError:
+        _AUTH.update(key=None, value={})
         return {}
+    if _AUTH["key"] == stamp:
+        return _AUTH["value"]
+    try:
+        with open(conf.SERVER_KEY, encoding="utf8") as f:
+            value = {"Authorization": "Bearer " + f.read().strip()}
+    except OSError:
+        value = {}
+    _AUTH.update(key=stamp if value else None, value=value)
+    return value
 
 
 def get(port, path, timeout=5):
@@ -52,8 +68,10 @@ def get(port, path, timeout=5):
 
 
 def post(port, path, body, timeout=300):
-    r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body).encode(),
-                               headers={"Content-Type": "application/json", **auth()})
+    headers = {"Content-Type": "application/json"}
+    if port == conf.LLM:
+        headers.update(auth())              # only the main model server needs the key
+    r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body).encode(), headers=headers)
     try:
         return json.load(urllib.request.urlopen(r, timeout=timeout))
     except urllib.error.HTTPError as e:

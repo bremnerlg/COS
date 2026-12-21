@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """cos-doctor: check every part of COS and say how to fix what is missing or broken.
 
-  cos-doctor [--online]
+  cos-doctor [--online] [--json]
 
 Prints one line per check: OK, OFF (a part not chosen in the installer), MISSING or BROKEN, then the part and what
-was found. Every MISSING or BROKEN line is followed by the command that fixes it. The checks cover:
+was found. Every MISSING or BROKEN line is followed by the command that fixes it. Unchosen optional parts (Developer
+tools, voice, desktop control, Kiwix archives and books) are OFF rather than problems. --json prints one JSON object
+instead: {"ok", "problems", "rows": [{"status", "part", "detail", "fix", "required"}]}. The checks cover:
   - the model server: whether it runs, the llama.cpp build and the graphics card it uses, the active profile, and its key;
   - the library: each Kiwix archive and its lookup index, the books, kb's sources, and archives or unfinished
     downloads lying outside the archive folder;
@@ -153,13 +155,19 @@ def newest_archive(zims, prefix):
     return hits[-1] if hits else None
 
 
-def check_library(env):
-    """Each archive and its lookup index, the books index, kb's sources, and archives outside the archive folder."""
+def check_library(env, answers):
+    """Each archive and its lookup index, the books index, kb's sources, and archives outside the archive folder.
+    Archives and books are optional when they were not chosen in the installer."""
     zims, index = env.get("LOOKUP_ZIMS", ""), env.get("LOOKUP_INDEX", "")
     sources = os.path.join(CART, "lookup/sources.tsv")
+    kiwix_chosen = bool((answers.get("KIWIX") or "").strip() or (answers.get("KIWIX_DIR") or "").strip())
+    books_chosen = bool((answers.get("BOOKS_DIR") or "").strip())
     if not zims or not os.path.isdir(zims):
-        add("MISSING", "archives", f"no archive folder ({zims or 'LOOKUP_ZIMS not set'})",
-            "run ./install.sh from the COS folder and choose the Kiwix downloads")
+        if kiwix_chosen:
+            add("MISSING", "archives", f"no archive folder ({zims or 'LOOKUP_ZIMS not set'})",
+                "run ./install.sh from the COS folder and choose the Kiwix downloads")
+        else:
+            add("OFF", "archives", "no Kiwix archives chosen in the installer")
     elif os.path.exists(sources):
         found = 0
         for line in open(sources, errors="replace"):
@@ -186,35 +194,44 @@ def check_library(env):
             else:
                 add("OK", f"index {key}", f"{label}: {name}")
         if not found:
-            add("MISSING", "archives", f"no Kiwix archives in {zims}",
-                "run ./install.sh from the COS folder and choose the Kiwix downloads")
+            if kiwix_chosen:
+                add("MISSING", "archives", f"no Kiwix archives in {zims}",
+                    "run ./install.sh from the COS folder and choose the Kiwix downloads")
+            else:
+                add("OFF", "archives", f"no Kiwix archives chosen (folder {zims} is empty)")
     bk = os.path.join(index, "bk") if index else ""
     if bk and os.path.exists(os.path.join(bk, "books.xapian")) and os.path.exists(os.path.join(bk, "vec1.bin")):
         add("OK", "index bk", "books: lookup index built")
     elif bk and os.path.exists(os.path.join(bk, "books.xapian")):
         add("MISSING", "index bk", "books: no vectors (meaning search is off; words still work)", "cos-index archives bk")
     elif env.get("LOOKUP_BOOKS"):
-        add("MISSING", "index bk", "books: no lookup index", "cos-index archives bk")
-    check_books(env.get("LOOKUP_BOOKS", ""))
-    check_kb()
+        if books_chosen:
+            add("MISSING", "index bk", "books: no lookup index", "cos-index archives bk")
+        else:
+            add("OFF", "index bk", "no books chosen in the installer")
+    check_books(env.get("LOOKUP_BOOKS", ""), books_chosen)
+    check_kb(answers.get("DEVTOOLS") == "yes", books_chosen)
     check_stray_archives(zims)
 
 
-def check_books(books):
+def check_books(books, chosen=False):
     """The books folder: that it exists, and that every book books-index read is still there (a moved or deleted
     book keeps its old text in the index until cos-index books runs)."""
     if not books:
         return
     short = books.replace(HOME, "~", 1)
-    if not os.path.isdir(books):
-        add("BROKEN", "books folder", f"{short} does not exist (LOOKUP_BOOKS in ~/.config/cos/env)",
-            "set LOOKUP_BOOKS to the folder that holds the books, then run cos-index books")
-        return
     try:
         rows_ = [l.rstrip("\n").split("\t") for l in open(BOOK_SOURCES, errors="replace") if l.strip()]
     except OSError:
         rows_ = []
     paths = [r[1] for r in rows_ if len(r) > 1]
+    if not os.path.isdir(books):
+        if chosen or paths:
+            add("BROKEN", "books folder", f"{short} does not exist (LOOKUP_BOOKS in ~/.config/cos/env)",
+                "set LOOKUP_BOOKS to the folder that holds the books, then run cos-index books")
+        else:
+            add("OFF", "books folder", "no books chosen in the installer")
+        return
     inside = sum(1 for p in paths if p.startswith(books.rstrip("/") + "/"))
     gone = sum(1 for p in paths if not os.path.exists(p))
     if gone:
@@ -224,7 +241,7 @@ def check_books(books):
         add("OK", "books folder", f"{short}: {inside} of {len(paths)} indexed books read from here")
 
 
-def check_kb():
+def check_kb(devtools=False, books_chosen=False):
     """kb's sources: how many books and cards it searches, and the ESP-IDF docs (absent without ESP-IDF)."""
     code, out = run([os.path.join(CART, "bin/kb"), "books"], timeout=60)
     if code == 127:
@@ -234,14 +251,21 @@ def check_kb():
     lines = out.splitlines()
     books = sum(1 for l in lines if l.startswith("book"))
     cards = sum(1 for l in lines if l.startswith("card"))
-    add("OK" if books else "MISSING", "kb books", f"{books} books, {cards} reference cards",
-        "" if books else "copy books into the books folder, then run cos-index books")
+    if books:
+        add("OK", "kb books", f"{books} books, {cards} reference cards")
+    elif books_chosen:
+        add("MISSING", "kb books", f"0 books, {cards} reference cards",
+            "copy books into the books folder, then run cos-index books")
+    else:
+        add("OFF", "kb books", f"no books chosen in the installer ({cards} reference cards)")
     idf = next((l for l in lines if l.startswith("idf")), "")
     m = re.search(r"(\d+) documents", idf)
     if m and m.group(1) != "0":
         add("OK", "kb ESP-IDF docs", f"{m.group(1)} documents")
-    else:
+    elif devtools:
         add("MISSING", "kb ESP-IDF docs", "0 documents (ESP-IDF v6.1 is not installed)", DEVTOOLS_FIX)
+    else:
+        add("OFF", "kb ESP-IDF docs", "ESP-IDF v6.1 is not installed (Developer tools not chosen)")
 
 
 def check_stray_archives(zims):
@@ -271,38 +295,57 @@ def check_stray_archives(zims):
                     f"rm '{p}' (the installer downloads it again when it is chosen)")
 
 
-def check_tools():
-    """The programs that check answers, and access to serial ports for ESP32 boards."""
+def check_tools(devtools=False):
+    """The programs that check answers, and access to serial ports for ESP32 boards. When Developer tools were not
+    chosen in the installer, absent tools are OFF rather than problems."""
     for name, why in (("gcc", "C checks"), ("ngspice", "circuit simulation"), ("nasm", "NASM-syntax x86 assembly"),
                       ("cppcheck", "C static analysis")):
         path = shutil.which(name)
-        add("OK" if path else "MISSING", name, path or f"not installed ({why})", "" if path else DEVTOOLS_FIX)
+        if path: add("OK", name, path)
+        elif devtools: add("MISSING", name, f"not installed ({why})", DEVTOOLS_FIX)
+        else: add("OFF", name, f"not chosen in the installer ({why})")
     rv64 = [n for n in ("riscv64-linux-gnu-gcc", "qemu-riscv64") if not shutil.which(n)]
-    add("MISSING" if rv64 else "OK", "RISC-V 64", ("missing " + ", ".join(rv64)) if rv64 else "cross gcc and qemu-user",
-        DEVTOOLS_FIX if rv64 else "")
+    if not rv64:
+        add("OK", "RISC-V 64", "cross gcc and qemu-user")
+    elif devtools:
+        add("MISSING", "RISC-V 64", "missing " + ", ".join(rv64), DEVTOOLS_FIX)
+    else:
+        add("OFF", "RISC-V 64", "not chosen in the installer (missing " + ", ".join(rv64) + ")")
     if os.path.isdir(os.path.join(IDF, "components")) and os.path.exists(IDF_ACTIVATE):
         add("OK", "ESP-IDF", IDF.replace(HOME, "~", 1))
-    else:
+    elif devtools:
         add("MISSING", "ESP-IDF", "v6.1 not installed (esp_reg, ESP builds and the ESP-IDF docs need it)", DEVTOOLS_FIX)
+    else:
+        add("OFF", "ESP-IDF", "v6.1 not installed (Developer tools not chosen)")
     qemu = [n for n in ("qemu-xtensa", "qemu-riscv32")
             if not glob.glob(os.path.join(HOME, ".espressif/tools/tools", n, "*/qemu/bin/qemu-system-*"))]   # where asm-run looks
-    add("MISSING" if qemu else "OK", "ESP32 QEMU", ("missing " + ", ".join(qemu)) if qemu else "xtensa and riscv32",
-        DEVTOOLS_FIX if qemu else "")
+    if not qemu:
+        add("OK", "ESP32 QEMU", "xtensa and riscv32")
+    elif devtools:
+        add("MISSING", "ESP32 QEMU", "missing " + ", ".join(qemu), DEVTOOLS_FIX)
+    else:
+        add("OFF", "ESP32 QEMU", "not chosen in the installer (missing " + ", ".join(qemu) + ")")
     ports = glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*")
     group = grp.getgrgid(os.stat(ports[0]).st_gid).gr_name if ports else \
         next((g for g in ("uucp", "dialout") if g in {e.gr_name for e in grp.getgrall()}), "")
-    if not group: return
+    if not group:
+        if not devtools: add("OFF", "serial ports", "Developer tools not chosen in the installer")
+        return
     user = pwd.getpwuid(os.getuid()).pw_name
     active = {grp.getgrgid(g).gr_name for g in os.getgroups()}             # the groups this login has
     listed = {e.gr_name for e in grp.getgrall() if user in e.gr_mem}        # the groups /etc/group gives the user
     if group in active:
         add("OK", "serial ports", f"member of {group}" + (f" ({', '.join(ports)})" if ports else ""))
     elif group in listed:
-        add("MISSING", "serial ports", f"added to {group}, but this login started before that",
-            "log out and back in")
-    else:
+        if devtools:
+            add("MISSING", "serial ports", f"added to {group}, but this login started before that", "log out and back in")
+        else:
+            add("OFF", "serial ports", f"not in the {group} group (Developer tools not chosen)")
+    elif devtools:
         add("MISSING", "serial ports", f"not in the {group} group: ESP32 boards cannot be flashed or monitored",
             f"sudo usermod -aG {group} {user}, then log out and back in")
+    else:
+        add("OFF", "serial ports", f"not in the {group} group (Developer tools not chosen)")
 
 
 def check_features(answers):
@@ -365,25 +408,33 @@ def check_web():
 
 
 def main(argv):
-    """Run every check, print the table and the fixes, and exit with the number of problems."""
+    """Run every check, print the table (or JSON) and the fixes, and exit with the number of problems."""
     if "-h" in argv or "--help" in argv:
         print(__doc__); return 0
     env, answers = read_kv(ENV_FILE), read_kv(ANSWERS_FILE)
     if not env:
         add("MISSING", "COS", f"{ENV_FILE} not found: COS is not installed", "run ./install.sh from the COS folder")
     check_server(env)
-    check_library(env)
-    check_tools()
+    check_library(env, answers)
+    check_tools(answers.get("DEVTOOLS") == "yes")
     check_features(answers)
     check_training()
     if "--online" in argv: check_web()
     else: add("OFF", "web", "not checked (cos-doctor --online checks it)")
-    width = max(len(r[1]) for r in rows)
-    for status, part, detail, fix in rows:
-        print(f"{status:<8}{part:<{width + 2}}{detail}")
-        if fix: print(f"{'':<8}{'':<{width + 2}}fix: {fix}")
     problems = sum(1 for r in rows if r[0] in ("MISSING", "BROKEN"))
-    print(f"\n{problems} problem{'s' if problems != 1 else ''}" if problems else "\nno problems found")
+    if "--json" in argv:
+        print(json.dumps({
+            "ok": problems == 0,
+            "problems": problems,
+            "rows": [{"status": status, "part": part, "detail": detail, "fix": fix,
+                      "required": status in ("MISSING", "BROKEN")} for status, part, detail, fix in rows],
+        }, indent=2))
+    else:
+        width = max(len(r[1]) for r in rows)
+        for status, part, detail, fix in rows:
+            print(f"{status:<8}{part:<{width + 2}}{detail}")
+            if fix: print(f"{'':<8}{'':<{width + 2}}fix: {fix}")
+        print(f"\n{problems} problem{'s' if problems != 1 else ''}" if problems else "\nno problems found")
     return min(problems, 125)
 
 

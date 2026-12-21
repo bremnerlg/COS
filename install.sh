@@ -37,27 +37,35 @@ gpu_memory_label() {
 
 # wizard: ask everything, write the answers file. Five screens: hardware, assistants, library, voice, options.
 wizard() {
-  local saved_backend
+  local saved_backend target="$ENCY_CONFIG" work="$ENCY_CONFIG.new.$$" sidecar="$ENCY_CONFIG.books" work_sidecar="$ENCY_CONFIG.new.$$.books"
   # a run that cannot see the graphics card (driver not loaded, a sandbox) must not quietly turn a GPU setup into a CPU one
-  saved_backend=$(kv_get "$ENCY_CONFIG" BACKEND)
+  saved_backend=$(kv_get "$target" BACKEND)
   if [ -n "$saved_backend" ] && [ "$saved_backend" != cpu ] && [ -z "$(gpu_list)" ] \
-    && ! ui_yesno "No graphics card is visible now, but $ENCY_CONFIG runs the model on it ($saved_backend). Switch to the CPU?" n; then
-    die "no graphics card found; $ENCY_CONFIG is unchanged. Check the graphics driver and run the installer again."
+    && ! ui_yesno "No graphics card is visible now, but $target runs the model on it ($saved_backend). Switch to the CPU?" n; then
+    die "no graphics card found; $target is unchanged. Check the graphics driver and run the installer again."
   fi
-  # the earlier answers (hand-set keys included) are kept, since the wizard starts from an empty file
-  [ ! -s "$ENCY_CONFIG" ] || cp "$ENCY_CONFIG" "$ENCY_CONFIG.bak-$(date +%Y%m%d-%H%M%S)"
-  : >"$ENCY_CONFIG"
+  # Ask against a copy seeded with the earlier answers and hand-set keys; the real config is replaced only after the
+  # final confirmation (cancelling or failing leaves the original file untouched).
+  rm -f "$work" "$work_sidecar"
+  if [ -f "$target" ]; then cp "$target" "$work"; else : >"$work"; fi
+  [ ! -f "$sidecar" ] || cp "$sidecar" "$work_sidecar"
+  ENCY_CONFIG="$work"
   ui_msg "Welcome to COS, the Central Operating System: a local AI assistant with offline Wikipedia, Stack Exchange and checked tools.
 
 $(hw_report)"
-  ask_hardware || return 1
-  ask_models || return 1
-  ask_library || return 1
-  ask_voice || return 1
-  ask_options || return 1
-  ui_yesno "$(answers_summary)
+  if ! { ask_hardware && ask_models && ask_library && ask_voice && ask_options; }; then
+    rm -f "$work" "$work_sidecar"; ENCY_CONFIG="$target"; return 1
+  fi
+  if ! ui_yesno "$(answers_summary)
 
-Answers saved to $ENCY_CONFIG. Install now?" y || { log "not installing; re-run with --config $ENCY_CONFIG"; exit 0; }
+Answers saved to $target. Install now?" y; then
+    rm -f "$work" "$work_sidecar"; ENCY_CONFIG="$target"
+    log "not installing; re-run with --config $target"; exit 0
+  fi
+  if [ -s "$target" ]; then cp "$target" "$target.bak-$(date +%Y%m%d-%H%M%S)"; fi
+  mv -f "$work" "$target"
+  if [ -f "$work_sidecar" ]; then mv -f "$work_sidecar" "$sidecar"; fi
+  ENCY_CONFIG="$target"
 }
 
 # ask_hardware: where the model runs (best device first; see gpu_list for the order). Records GPU, GPU_VENDOR,
@@ -72,7 +80,9 @@ ask_hardware() {
     args+=("$addr" "$name: $(gpu_memory_label "$kind" "$vram"), $(backend_label "$(gpu_backend "$kind" "$cc")")")
   done <<<"$(gpu_list)"
   args+=(cpu "CPU only: $(cpu_cores) cores, $(human "$ram") RAM (slow)")
-  pick=$(ui_radio "Run the AI model on (best first)" "${args[0]}" "${args[@]}") || return 1
+  local previous_gpu; previous_gpu=$(cfg GPU)
+  [ -n "${previous_gpu:-}" ] && [ -n "${by[$previous_gpu]:-}" ] || previous_gpu=${args[0]}
+  pick=$(ui_radio "Run the AI model on (best first)" "$previous_gpu" "${args[@]}") || return 1
   if [ "$pick" != cpu ] && [ -z "${by[$pick]:-}" ]; then warn "unknown choice '$pick'; using the CPU"; pick=cpu; fi
   kv_set "$ENCY_CONFIG" GPU "$pick"
   if [ "$pick" = cpu ]; then
@@ -98,11 +108,14 @@ slot_name() {
 
 # ask_models: tick the assistants for Pi's /model picker; each gets the best model that fits, unless chosen by hand
 ask_models() {
-  local vram ram slot id args=() chosen i margs mid ms mlabel msize mneed fit_m m
+  local vram ram slot id args=() chosen i margs mid ms mlabel msize mneed fit_m m def exact
+  local -A prev=()
   vram=$(cfg VRAM_MIB); ram=$(ram_mib)
   for slot in core fast abl uabl; do
+    prev[$slot]=$(kv_get "$ENCY_CONFIG" "SLOT_$slot")
     id=$(default_for "$slot" "$vram" "$ram"); [ "$id" != skip ] || continue
-    args+=("$slot" "$(slot_name "$slot"): $(cat_field "$id" 3) [$(human "$(cat_field "$id" 4)"), $(fit_label "$(fit "$(cat_field "$id" 4)" "$(cat_field "$id" 5)" "$vram" "$ram")")]" on)
+    args+=("$slot" "$(slot_name "$slot"): $(cat_field "$id" 3) [$(human "$(cat_field "$id" 4)"), $(fit_label "$(fit "$(cat_field "$id" 4)" "$(cat_field "$id" 5)" "$vram" "$ram")")]" \
+      "$([ "${prev[$slot]:-}" = skip ] && echo off || echo on)")
   done
   for i in 1 2 3; do
     chosen=$(ui_checklist "Assistants for Pi's /model picker (each is one model download)" "${args[@]}") || return 1
@@ -111,29 +124,39 @@ ask_models() {
   done
   for slot in core fast abl uabl; do kv_set "$ENCY_CONFIG" "SLOT_$slot" skip; done
   for slot in $chosen; do kv_set "$ENCY_CONFIG" "SLOT_$slot" "$(default_for "$slot" "$vram" "$ram")"; done
-  ui_yesno "Choose the exact model for each assistant? (No = the best fit for this machine)" n || return 0
+  # seed "choose the exact model" from a previous hand-picked model that still fits this machine
+  exact=n
+  for slot in $chosen; do
+    def=${prev[$slot]:-}
+    if [ -n "$def" ] && [ "$def" != auto ] && [ "$def" != skip ] && [ "$def" != "$(cfg "SLOT_$slot")" ] \
+      && [ -n "$(cat_field "$def" 1)" ] && [ "$(fit "$(cat_field "$def" 4)" "$(cat_field "$def" 5)" "$vram" "$ram")" != no ]; then exact=y; fi
+  done
+  ui_yesno "Choose the exact model for each assistant? (No = the best fit for this machine)" "$exact" || return 0
   for slot in $chosen; do
     margs=()
     while IFS=$'\t' read -r mid ms mlabel msize mneed _; do
       fit_m=$(fit "$msize" "$mneed" "$vram" "$ram"); [ "$fit_m" = no ] && continue
       margs+=("$mid" "$mlabel [$(human "$msize"), $(fit_label "$fit_m")]")
     done < <(cat_rows)
-    m=$(ui_menu "Model for $(slot_name "$slot")" "$(cfg "SLOT_$slot")" "${margs[@]}") || return 1
+    def=${prev[$slot]:-}
+    [ -n "$def" ] && [ -n "$(cat_field "$def" 1)" ] && [ "$(fit "$(cat_field "$def" 4)" "$(cat_field "$def" 5)" "$vram" "$ram")" != no ] || def=$(cfg "SLOT_$slot")
+    m=$(ui_menu "Model for $(slot_name "$slot")" "$def" "${margs[@]}") || return 1
     kv_set "$ENCY_CONFIG" "SLOT_$slot" "$m"
   done
 }
 
 # ask_library: the data folder, an existing Kiwix folder and books to index, then the Kiwix downloads
 ask_library() {
-  local data kiwix_dir books_dir books_def reuse rk rp k _ label def src kiwix_args=() picked
-  kiwix_dir=$(pick_dir "Folder that already has Kiwix ZIM files (empty = download from kiwix.org)" "") || return 1
+  local data kiwix_dir books_dir books_def reuse rk rp k _ label def src kiwix_args=() picked old_data
+  kiwix_dir=$(pick_dir "Folder that already has Kiwix ZIM files (empty = download from kiwix.org)" "$(cfg KIWIX_DIR)") || return 1
   kv_set "$ENCY_CONFIG" KIWIX_DIR "$kiwix_dir"
-  books_def=""
-  if [ "$(ui_mode)" != auto ]; then books_def=$(guess_books_dir "$kiwix_dir"); fi
+  books_def="$(cfg BOOKS_DIR)"
+  if [ -z "$books_def" ] && [ "$(ui_mode)" != auto ]; then books_def=$(guess_books_dir "$kiwix_dir") || books_def=""; fi
   books_dir=$(pick_dir "Folder with your books to index (PDF/EPUB/Markdown; empty = skip)" "$books_def") || return 1
   kv_set "$ENCY_CONFIG" BOOKS_DIR "$books_dir"
   if [ -n "$books_dir" ]; then pick_books "$books_dir" "$ENCY_CONFIG.books" || return 1; fi
-  data=$(ui_input "Folder for downloads and search indexes (needs lots of space)" "${ENCY_DATA_DEFAULT:-$HOME/cos-data}")
+  old_data=$(cfg DATA_DIR)
+  data=$(ui_input "Folder for downloads and search indexes (needs lots of space)" "${ENCY_DATA_DEFAULT:-${old_data:-$HOME/cos-data}}")
   kv_set "$ENCY_CONFIG" DATA_DIR "$(abspath "$data")"
 
   reuse=$(zim_found "$kiwix_dir")
@@ -159,8 +182,9 @@ $(while IFS=$'\t' read -r rk rp; do printf '  %s: %s\n' "$rk" "$(basename "$rp")
 # a few espeak-ng settings); the dictation subjects and the speech model keep their defaults, which an answers file
 # can still set (VOICE_DOMAINS, VOICE_MODEL, VOICE_DICTATION, VOICE_SPEAK). Superwhisper is offered when installed.
 ask_voice() {
-  local args=() n desc def stt=auto
-  if ! ui_yesno "Voice? Talk to the assistant (alt+v, or say its name) and hear its replies. It runs on the CPU, so the GPU stays free for the model." n; then
+  local args=() n desc def stt=auto vdef=n
+  [ "$(kv_get "$ENCY_CONFIG" VOICE)" = yes ] && vdef=y
+  if ! ui_yesno "Voice? Talk to the assistant (alt+v, or say its name) and hear its replies. It runs on the CPU, so the GPU stays free for the model." "$vdef"; then
     kv_set "$ENCY_CONFIG" VOICE no; return 0
   fi
   kv_set "$ENCY_CONFIG" VOICE yes
@@ -171,19 +195,22 @@ ask_voice() {
   def=$(ui_radio "Default voice (/voice in Pi changes it)" "$(voice_default_preset)" "${args[@]}") || return 1
   kv_set "$ENCY_CONFIG" VOICE_PRESET "$def"
   [ -n "$(cfg VOICE_MODEL)" ] || kv_set "$ENCY_CONFIG" VOICE_MODEL "$(voice_default_model)"
-  if have superwhisper && ui_yesno "Superwhisper is installed. Use it for dictation instead of whisper.cpp?" n; then stt=superwhisper; fi
+  local swdef=n; [ "$(kv_get "$ENCY_CONFIG" VOICE_STT)" = superwhisper ] && swdef=y
+  if have superwhisper && ui_yesno "Superwhisper is installed. Use it for dictation instead of whisper.cpp?" "$swdef"; then stt=superwhisper; fi
   kv_set "$ENCY_CONFIG" VOICE_STT "$stt"
 }
 
 # ask_options: building the search indexes now, and desktop control (ticked by default on an Omarchy desktop)
 ask_options() {
-  local o
+  local o idx=off desk dev
+  local prev_desk; prev_desk=$(kv_get "$ENCY_CONFIG" DESKTOP)
+  case "$prev_desk" in yes) desk=on ;; no) desk=off ;; *) desk=$(on_omarchy && echo on || echo off) ;; esac
+  [ "$(kv_get "$ENCY_CONFIG" LOOKUP_BUILD)" = yes ] && idx=on
+  dev=$([ "$(cfg DEVTOOLS)" = yes ] && echo on || echo off)
   o=$(ui_checklist "Options" \
-    index "Build the search indexes now (Wikipedia can take hours; can run later)" off \
-    desktop "Desktop control on Omarchy: open apps, media, volume, brightness, reminders, video and web searches" \
-    "$(on_omarchy && echo on || echo off)" \
-    devtools "Developer tools: ESP-IDF v$IDF_VERSION for ESP32 boards, QEMU, ngspice, nasm, cppcheck, RISC-V tools (~4 GB; adds you to the serial-port group)" \
-    "$([ "$(cfg DEVTOOLS)" = yes ] && echo on || echo off)") || return 1
+    index "Build the search indexes now (Wikipedia can take hours; can run later)" "$idx" \
+    desktop "Desktop control on Omarchy: open apps, media, volume, brightness, reminders, video and web searches" "$desk" \
+    devtools "Developer tools: ESP-IDF v$IDF_VERSION for ESP32 boards, QEMU, ngspice, nasm, cppcheck, RISC-V tools (~4 GB; adds you to the serial-port group)" "$dev") || return 1
   kv_set "$ENCY_CONFIG" LOOKUP_BUILD "$(ticked "$o" index && echo yes || echo no)"
   kv_set "$ENCY_CONFIG" DESKTOP "$(ticked "$o" desktop && echo yes || echo no)"
   kv_set "$ENCY_CONFIG" DEVTOOLS "$(ticked "$o" devtools && echo yes || echo no)"

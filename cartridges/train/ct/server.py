@@ -17,7 +17,7 @@ def key():
 def chat(messages, max_tokens=512, temperature=0.0, lora_scale=None, thinking=False, timeout=300, port=None):
     """The reply text of one chat request to the model server. lora_scale sets the adapter's weight for this request
     (0 asks the base model while a candidate adapter is loaded); thinking=False asks Qwen3.5 to answer at once."""
-    body = {"messages": messages, "max_tokens": max_tokens, "temperature": temperature,
+    body = {"messages": messages, "max_tokens": max_tokens, "temperature": temperature, "cache_prompt": False,
             "chat_template_kwargs": {"enable_thinking": bool(thinking)}}
     if lora_scale is not None: body["lora"] = [{"id": 0, "scale": float(lora_scale)}]
     req = urllib.request.Request(f"http://127.0.0.1:{port or paths.LIVE_PORT}/v1/chat/completions",
@@ -66,11 +66,18 @@ TUNED_CTX = 32768       # tuned profiles leave VRAM headroom for the adapter and
 TUNED_UBATCH = 128
 
 
+CACHE_KEYS = ("cache-prompt", "no-cache-prompt", "cache-ram")     # prompt-cache switches replaced in a tuned profile
+
+
 def write_profile(name, base, lora):
     """A new profile NAME: the profile BASE with the adapter LORA loaded (qwen-server turns 'lora PATH' into
-    --lora PATH). An existing lora line in BASE is replaced; ctx-size and ubatch-size are capped (TUNED_CTX, TUNED_UBATCH)
-    so the extra adapter memory still fits on a small card. Returns the file written."""
-    lines = [l for l in profile_lines(base) if l.strip().partition(" ")[0] != "lora"]
+    --lora PATH). Existing lora and prompt-cache lines in BASE are replaced; ctx-size and ubatch-size are capped
+    (TUNED_CTX, TUNED_UBATCH) so the extra adapter memory still fits on a small card. Prompt caching is always off:
+    llama.cpp can reuse a mismatched cached prefix with a LoRA adapter and repeat an earlier answer. Returns the
+    file written."""
+    lines = [l for l in profile_lines(base)
+             if not l.strip() or l.strip().startswith("#")
+             or l.strip().split(None, 1)[0] not in ("lora", *CACHE_KEYS)]
     if not lines: raise FileNotFoundError(f"no profile {base} in {paths.PROFILES}")
     rest = lines[1:] if lines[0].startswith("#") else lines           # the first comment line is the description
 
@@ -82,7 +89,9 @@ def write_profile(name, base, lora):
         except ValueError: return line
     rest = [cap(cap(l, "ctx-size", TUNED_CTX), "ubatch-size", TUNED_UBATCH) for l in rest]
     body = [f"# {name}: the {base} profile with the adapter {os.path.basename(lora)} (written by cos-train)",
-            *rest, f"lora {lora}"]
+            *rest,
+            "# prompt caching stays off with a LoRA adapter: a reused cached prefix can repeat an earlier answer",
+            "no-cache-prompt", "cache-ram 0", f"lora {lora}"]
     path = profile_path(name)
     with open(path, "w", encoding="utf8") as f:
         f.write("\n".join(body) + "\n")

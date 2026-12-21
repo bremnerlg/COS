@@ -24,7 +24,7 @@ class OneStep(unittest.TestCase):
         self.assertIn("decompose", r["trace"]["stages"])
 
     def test_one_step_with_arithmetic_is_still_combined(self):
-        r, asked = self.run_research({"steps": [{"id": 1, "question": "q"}], "final": "multiply by 3"},
+        _, asked = self.run_research({"steps": [{"id": 1, "question": "q"}], "final": "multiply by 3"},
                                      {"answer": "RESULT", "expression": ""})
         self.assertEqual(asked, [hops.DSYS, hops.FSYS])
 

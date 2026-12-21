@@ -181,7 +181,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   // Final check: numbers the model states after a lookup must come from a card, a source it read, or the user's prompt.
-  pi.on("agent_before_settle", async (event, ctx) => {
+  pi.on("agent_before_settle", async (event) => {
     if (event.outcome !== "completed" || gated || cards.length === 0) return undefined;
     const msgs = (event.context?.messages ?? []) as Array<{ role?: string; content?: unknown }>;
     const last = [...msgs].reverse().find((m) => m.role === "assistant");

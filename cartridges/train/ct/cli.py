@@ -24,7 +24,7 @@ State: ~/.local/share/cos/training (COS_TRAIN_HOME moves it). See docs/TRAINING.
 """
 import argparse, json, os, subprocess, sys
 
-from . import dataset, deploy, evalgate, feedback, jobs, paths, rules, server
+from . import dataset, deploy, evalgate, feedback, jobs, paths, rules
 
 
 def confirm(question, yes):
@@ -137,11 +137,12 @@ def main(argv=None):
                 m = dataset.load(a.id); emit(m, js, json.dumps(m, indent=1))
         elif a.cmd == "job":
             if a.action == "create":
-                j = jobs.create(a.slot, a.method, a.dataset, a.target, rank=a.rank, learning_rate=a.lr, epochs=a.epochs,
-                                max_steps=a.max_steps, direction=a.direction)
+                manifest = dataset.load(a.dataset) if a.target == "colab" else None
+                j = jobs.create(a.slot, a.method, a.dataset, a.target, manifest=manifest, rank=a.rank, learning_rate=a.lr,
+                                epochs=a.epochs, max_steps=a.max_steps, direction=a.direction)
                 text = f"{j['id']} created ({j['method']} for {paths.SLOTS[j['slot']]}, {j['target']})."
                 if a.target == "colab":
-                    size = sum(f["bytes"] for f in dataset.load(a.dataset)["files"])
+                    size = sum(f["bytes"] for f in manifest["files"])
                     if not confirm(f"The Colab bundle holds {size} bytes of your conversations (redacted). You upload it "
                                    "to Google Colab yourself. Write it?", a.yes):
                         emit({"id": j["id"], "bundle": None}, js, text + " No bundle written."); return 1

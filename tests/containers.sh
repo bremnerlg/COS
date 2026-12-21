@@ -15,11 +15,12 @@ ce=$(command -v podman || command -v docker) || { echo "needs podman or docker";
 # mounted repo (owned by another user inside the container, hence safe.directory)
 prep() {
   case "${1##*/}" in
-    debian*|ubuntu*) echo "apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 procps curl ca-certificates xz-utils make g++ git >/dev/null" ;;
-    fedora*|rocky*) echo "dnf install -y -q python3 procps-ng util-linux tar xz findutils diffutils make gawk gcc-c++ git >/dev/null" ;;
-    arch*) echo "pacman -Sy --noconfirm --needed python procps-ng curl diffutils make gcc git >/dev/null" ;;
-    opensuse*|tumbleweed*|leap*) echo "zypper -n -q install python3 procps curl tar xz gzip util-linux findutils diffutils make gawk gcc-c++ git >/dev/null" ;;
-    alpine*) echo "apk add -q bash python3 procps util-linux curl tar xz findutils coreutils grep sed diffutils make g++ git" ;;
+    debian*|ubuntu*) echo "apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 procps curl ca-certificates xz-utils make g++ git libzim-dev libxapian-dev >/dev/null" ;;
+    fedora*) echo "dnf install -y -q python3 procps-ng util-linux tar xz findutils diffutils make gawk gcc-c++ git libzim-devel xapian-core-devel >/dev/null" ;;
+    rocky*) echo "dnf install -y -q python3 procps-ng util-linux tar xz findutils diffutils make gawk gcc-c++ git xapian-core-devel >/dev/null" ;;
+    arch*) echo "pacman -Sy --noconfirm --needed python procps-ng curl diffutils make gcc git libzim xapian-core >/dev/null" ;;
+    opensuse*|tumbleweed*|leap*) echo "zypper -n -q install python3 procps curl tar xz gzip util-linux findutils diffutils make gawk gcc-c++ git libzim-devel libxapian-devel >/dev/null" ;;
+    alpine*) echo "apk add -q bash python3 procps util-linux curl tar xz findutils coreutils grep sed diffutils make g++ git libzim-dev xapian-core-dev" ;;
   esac
 }
 

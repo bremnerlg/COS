@@ -76,7 +76,7 @@ struct AliasRow { uint64_t hash; uint32_t target, count; };
 constexpr int DIM = 384, WORDS = DIM / 64, BYTES = DIM / 8;
 
 struct Source {
-    std::string key, kind, file, uuid, lang;
+    std::string key, kind, file, uuid, lang, date;
     std::unique_ptr<zim::Archive> zim;
     uint64_t ft_off = 0, title_off = 0;
     Map meta, alias, inlinks, vec, ids, bonus;
@@ -135,6 +135,7 @@ void load(const std::string& line, const std::string& zim_dir, const std::string
     s->file = newest(zim_dir, f[2]);
     if (s->file.empty()) { std::cerr << "source " << s->key << ": no archive matching " << f[2] << "*.zim\n"; return; }
     s->zim = std::make_unique<zim::Archive>(s->file);
+    try { s->date = s->zim->getMetadata("Date"); } catch (...) {}
     {
         ZimRaw z(s->file);
         s->uuid = z.uuid();
@@ -302,6 +303,7 @@ std::string book_search(Source& s, const std::vector<std::string>& f) {
     Xapian::Database* db = h.get(s, false);
     Xapian::Stem stem(stem_name(lang));
     std::string pre = lang_prefix(lang);
+    std::map<std::string, unsigned> tf;
     std::vector<Xapian::Query> must;
     for (size_t a = 0; (a = text.find('"', a)) != std::string::npos;) {                // "exact phrase"
         size_t e = text.find('"', a + 1);
@@ -309,10 +311,10 @@ std::string book_search(Source& s, const std::vector<std::string>& f) {
         std::vector<std::string> ph;
         for (auto& w : words(sv(text).substr(a + 1, e - a - 1))) ph.push_back(pre + stem(w));
         if (ph.size() > 1) must.push_back(Xapian::Query(Xapian::Query::OP_PHRASE, ph.begin(), ph.end(), unsigned(ph.size())));
+        else if (ph.size() == 1) tf[ph[0]] += 2;                                      // a one-word quoted term still searches
         text[a] = text[e] = ' ';
         a = e + 1;
     }
-    std::map<std::string, unsigned> tf;
     for (auto& w : words(text)) {
         if (lang == "en" && h.stop(w)) continue;
         if (is_identifier(w)) { tf["R" + w] += 2; for (auto& p : parts_of(w)) tf[pre + stem(p)]++; }
@@ -413,9 +415,10 @@ TermSet book_terms(Source& s, sv q) {
     Xapian::Database* db = h.get(s, false);
     TermSet t;
     double n = std::max<double>(1, db->get_doccount());
+    auto qwords = words(q);
     for (auto lang : {"en", "es", "de", "fr", "pt"}) {
         Xapian::Stem stem(stem_name(lang));
-        for (auto& w : words(q)) {
+        for (auto& w : qwords) {
             if (h.stop(w)) continue;
             auto add = [&](const std::string& x) { std::string st = stem(x); auto df = db->get_termfreq(lang_prefix(lang) + st); if (df) { double v = std::log(n / df); auto& r = t.idf[st]; r = std::max(r, v); } };
             add(w);
@@ -855,9 +858,7 @@ std::string op_status() {
         o += "{\"key\":"; js(o, s.key); o += ",\"kind\":"; js(o, s.kind); o += ",\"lang\":"; js(o, s.lang);
         size_t sl = s.file.rfind('/');
         o += ",\"file\":"; js(o, s.file.substr(sl + 1)); o += ",\"uuid\":"; js(o, s.uuid);
-        std::string date;
-        if (s.zim) try { date = s.zim->getMetadata("Date"); } catch (...) {}
-        o += ",\"date\":"; js(o, date);
+        o += ",\"date\":"; js(o, s.date);
         if (s.bk()) o += ",\"docs\":" + std::to_string(s.docs.size());
         o += ",\"fulltext\":" + std::string(s.ft_off || s.bk() ? "true" : "false") + ",\"vectors\":" + std::to_string(s.rows());
         o += ",\"meta\":" + std::to_string(s.meta.n / sizeof(SeMeta)) + ",\"aliases\":" + std::to_string(s.alias.n / sizeof(AliasRow));

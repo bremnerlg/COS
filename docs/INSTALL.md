@@ -12,7 +12,9 @@ git clone <this repo> cos && cd cos
 
 ## What the wizard asks
 The wizard has five steps of whiptail screens. On a terminal without whiptail it first offers to
-install it (`whiptail`, `newt` or `libnewt`); answer no to get plain questions instead.
+install it (`whiptail`, `newt` or `libnewt`); answer no to get plain questions instead. Re-running it seeds the
+previous answers and keeps hand-set keys; the answers file (and the books selection next to it) is replaced only
+after the final confirmation, so cancelling or failing leaves the original file untouched.
 
 1. **Hardware:** where the model runs. Every graphics device is listed, best first, with its memory and llama.cpp
    build, and "CPU only" is always the last choice. The order is:
@@ -56,7 +58,7 @@ install it (`whiptail`, `newt` or `libnewt`); answer no to get plain questions i
    3. **Data folder** for downloads and search indexes (it can be on another disk).
    4. **Kiwix downloads:** 82 archives (`manifests/kiwix.tsv`): Wikipedia maxi, nopic or mini and its topic
       selections (medicine, physics, chemistry, mathematics, computing, history, geography); Wiktionary, Wikibooks,
-      Wikiversity, Wikisource, Wikiquote and Wikivoyage; 49 Stack Exchange sites; and, marked experimental in the
+      Wikiversity, Wikisource, Wikiquote and Wikivoyage; 50 Stack Exchange sites; and, marked experimental in the
       lookup, DevDocs, LibreTexts and iFixit. The lookup searches whichever are installed. The newest dump is found
       automatically, and anything already in the Kiwix folder is not offered.
       Each download is checked against the sha256 that Kiwix publishes next to it. Wikipedia nopic holds the same
@@ -199,7 +201,11 @@ The steps run in this order: `packages files llama models node_pi python devtool
 - `packages` runs again when the package lists in `manifests/` change.
 - `lookup` checks first that its tools compile against libzim and Xapian, and installs those libraries when they
   are missing. It runs again until all of its tools are built, and whenever their sources change.
-- When voice is on, `verify` also runs `cos-voice selftest`.
+- `verify` starts the model server and checks its health endpoint; if either fails, the step fails and is not marked
+  done. When voice is on, `verify` also runs `cos-voice selftest`. `cos --version` and `cos --help` do not start the
+  model server, and a startup failure is printed instead of hidden.
+- `cos-doctor` reports unchosen optional parts (Developer tools, voice, desktop control, Kiwix archives, books) as
+  `OFF`, not as problems; `--json` prints machine-readable rows and the problem count.
 - Every run ends with a lookup report: the archives the lookup can search, and a warning when the search tools or a
   Wikipedia archive are missing.
 - Finished steps are recorded in `~/.local/state/cos/state`, so re-running `install.sh` resumes after a
@@ -211,8 +217,8 @@ Everything installs into your home folder:
 - `~/.local/share/cartridges`: the cartridges, the lookup and their Python environment
 - `~/.local/share/cos/pi`: COS's own Pi, the version COS is tested with
 - `~/.local/share/cos/agent`: COS's own Pi folder (rules, extensions, models, settings, sessions)
-- `~/.local/bin`: `cos`, `qwen-server`, `cos-voice`, `cos-doctor`, `cos-chat`, `cos-job`, `cos-train` and the indexing
-  commands
+- `~/.local/bin`: `cos`, `qwen-server`, `cos-tour`, `cos-desktop`, `cos-voice`, `cos-doctor`, `cos-chat`, `cos-job`,
+  `cos-train` and the indexing commands
 - `~/.local/share/llm-models`: models and server profiles
 - `~/.local/opt/llama.cpp-<tag>`, `~/.local/opt/node-v<version>-linux-<arch>`
 - `~/.local/share/cos/training`: your feedback, rules, datasets, training jobs, adapters and evaluations. No step makes
@@ -274,6 +280,8 @@ then run `./install.sh --config FILE`. The installer writes them to `~/.config/c
 - Every profile bounds the server's host memory: `cache-ram` (llama.cpp's default prompt cache is 8 GiB) and
   `ctx-checkpoints` (each checkpoint of Qwen3.5-4B's recurrent state is about 50 MiB), with `checkpoint-min-step 512`
   so the short one-off prompts of lookups and votes keep no checkpoint and the conversation stays in the cache.
+  Tuned profiles (any profile with a `lora` line) always disable prompt caching (`no-cache-prompt`, `cache-ram 0`):
+  reusing a cached prefix with a LoRA adapter can repeat an earlier answer.
 - After loading, the server takes about 230 MiB more VRAM for buffers it allocates while working; on a 4 GB card the
   tuned profiles leave about 140 MiB free in use, measured without slowdown.
 - Tune the result in `~/.local/share/llm-models/profiles/<slot>.conf`. `cartridges/bench/bench_ctx.py` measures

@@ -86,12 +86,56 @@ t_cos_doctor_reports_working_parts_as_ok() {
 
 t_cos_doctor_missing_tools_point_to_developer_tools() {
   doctor_setup
+  printf 'DEVTOOLS=yes\n' >>"$HOME/.config/cos/answers.env"
   doctor_run
   printf '%s\n' "$out" | grep -qE '^MISSING +ngspice ' && printf '%s\n' "$out" | grep -qE '^MISSING +ESP-IDF '
   printf '%s\n' "$out" | grep -qE '^MISSING +kb ESP-IDF docs '
   has "$out" "fix: run ./install.sh from the COS folder and tick Developer tools on the Options screen"
   [ "$code" -ge 6 ] || { echo "exit $code"; return 1; }
   eq "$code" "$(doctor_problem_lines)"
+}
+
+t_cos_doctor_reports_unchosen_optional_parts_as_off_not_problems() {
+  doctor_setup
+  printf 'LOOKUP_BOOKS="%s"\n' "$TMP/nobooks" >>"$HOME/.config/cos/env"
+  rm -rf "$TMP/kiwix"
+  cat >"$HOME/.local/share/cartridges/bin/kb" <<'SH'
+#!/usr/bin/env bash
+echo "card [c99] card:c99/x"
+echo "idf  [embedded,c99] ESP-IDF v6.1 docs: 0 documents (always searched)"
+SH
+  chmod +x "$HOME/.local/share/cartridges/bin/kb"
+  doctor_run
+  eq "$code" 0
+  eq "$(doctor_problem_lines)" 0
+  for part in gcc ngspice nasm cppcheck "RISC-V 64" ESP-IDF "ESP32 QEMU" "kb ESP-IDF docs" archives "index bk" \
+              "kb books" "books folder"; do
+    printf '%s\n' "$out" | grep -qE "^OFF +$part " || { echo "$part is not OFF"; echo "$out"; return 1; }
+  done
+}
+
+t_cos_doctor_json_output_reports_rows_and_only_required_problems() {
+  doctor_setup
+  doctor_run --json
+  python3 - "$code" "$out" <<'PY'
+import json, sys
+code, raw = int(sys.argv[1]), sys.argv[2]
+r = json.loads(raw)
+assert r["ok"] is True and r["problems"] == 0 and code == 0, r
+assert any(x["status"] == "OFF" and x["part"] == "voice" and x["required"] is False for x in r["rows"]), r
+assert all(x["required"] == (x["status"] in ("MISSING", "BROKEN")) for x in r["rows"]), r
+PY
+  rm "$TMP/index/ee/zim.uuid"
+  doctor_run --json
+  python3 - "$code" "$out" <<'PY'
+import json, sys
+code, raw = int(sys.argv[1]), sys.argv[2]
+r = json.loads(raw)
+assert r["ok"] is False and r["problems"] == 1 and code == 1, r
+bad = [x for x in r["rows"] if x["required"]]
+assert len(bad) == 1 and bad[0]["part"] == "index ee" and bad[0]["status"] == "MISSING", bad
+assert bad[0]["fix"] == "cos-index archives ee", bad
+PY
 }
 
 t_cos_doctor_index_for_another_archive_is_broken() {

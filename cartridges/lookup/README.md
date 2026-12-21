@@ -59,9 +59,9 @@ open the source: `lookup open wp:Lake_Baikal#11` or the `lookup_open` tool.
 |---|---|
 | Indexes (shared, read-only) | `<source>/` with `manifest.json` in `LOOKUP_INDEX` (`~/.config/cos/env`; by default `index/` in the books folder) |
 | Kiwix archives | `LOOKUP_ZIMS` (by default `kiwix/` in the books folder) |
-| Code | `~/.local/share/cartridges/lookup/` (`lk/` Python, `src/` C++, `pi/index.ts`, `bin/`) |
-| Pi extension | `~/.local/share/cos/agent/extensions/lookup/index.ts` (copy of `pi/index.ts`) |
-| Models | `~/.local/share/llm-models/lookup/` (pinned in `SHA256SUMS`) |
+| Code | `~/.local/share/cartridges/lookup/` (`lk/` Python, `src/` C++, `bin/`) |
+| Pi extension | `pi-agent/extensions/lookup/index.ts` in the repo, installed at `~/.local/share/cos/agent/extensions/lookup/index.ts` |
+| Models | `~/.local/share/llm-models/lookup/` (pinned in `manifests/lookup-models.tsv`, checked by `install.sh`) |
 | Local state: logs, traces, scratch | `~/.local/state/lookup/` |
 | Book classes (what counts as evidence) | `books-classes.tsv` |
 
@@ -72,10 +72,10 @@ them. If an archive is replaced, its index is refused until rebuilt.
 
 ```
 lookup-build status                 what is current
-lookup-build all                    everything that is missing or out of date
+lookup-build all [KEY...]           everything missing or out of date; resumes embeddings from scratch text without redoing the pass
 lookup-build pass KEY               one full pass over an archive (minutes)
 lookup-build embed KEY              1-bit vectors on the GPU, resumable (hours for so and wp)
-lookup-build publish KEY            move finished files into the shared index directory
+lookup-build publish KEY            move finished files into the shared index directory (removes stale vectors on a keyword-only publish)
 lookup-build pass bk && lookup-build publish bk && lookup-build embed bk && lookup-build publish bk   after adding books
 lookup-build clean KEY              delete scratch files once KEY is published
 ```

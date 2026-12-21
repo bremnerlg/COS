@@ -102,6 +102,32 @@ t_cos_chat_marks_attachments_as_data() {
   python3 "$CC" ask --attach "$TMP/long.txt" "summarise it" >/dev/null
   has "$(tail -n 3 "$CHAT_LOG")" "[... 1000 more characters; the whole text is in $XDG_RUNTIME_DIR/cos/attach-"
   ls "$XDG_RUNTIME_DIR"/cos/attach-*.txt >/dev/null
+  eq "$(stat -c %a "$XDG_RUNTIME_DIR/cos")" 700
+  eq "$(stat -c %a "$XDG_RUNTIME_DIR"/cos/attach-*.txt | head -n1)" 600
+}
+
+t_cos_chat_refuses_an_unsafe_runtime_folder() {
+  mkdir -p "$TMP/bad/cos"; chmod 755 "$TMP/bad/cos"
+  out=$(XDG_RUNTIME_DIR="$TMP/bad" python3 "$CC" state 2>&1) && { echo "chat accepted a public runtime folder"; return 1; }
+  has "$out" "unsafe runtime folder"
+  out=$(python3 - "$CC" <<'PY' 2>&1
+import importlib.machinery, importlib.util, os, shutil, stat, sys, tempfile
+from unittest import mock
+with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}, clear=False):
+    os.environ.pop("XDG_RUNTIME_DIR", None)
+    loader = importlib.machinery.SourceFileLoader("cos_chat", sys.argv[1])
+    spec = importlib.util.spec_from_loader("cos_chat", loader); m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+    base = os.path.join(tmp, "cos-fallback"); m._RUN_BASE = base; m.RUN = os.path.join(base, "cos")
+    assert m.ensure_run_dir() == m.RUN
+    assert stat.S_IMODE(os.stat(m.RUN).st_mode) == 0o700
+    assert stat.S_IMODE(os.stat(base).st_mode) == 0o700
+    os.chmod(m.RUN, 0o755)
+    try: m.ensure_run_dir(); raise AssertionError("an open runtime folder was accepted")
+    except RuntimeError: pass
+print("ok")
+PY
+) || { echo "$out"; return 1; }
+  eq "$out" "ok"
 }
 
 t_cos_chat_passes_confirmations_to_the_client() {

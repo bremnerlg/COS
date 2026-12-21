@@ -29,6 +29,11 @@ class Index(FakeDesktop):
     def test_an_unknown_name_returns_nothing(self):
         self.assertEqual(apps.resolve("the flux capacitor"), (None, []))
 
+    def test_aliases_are_cached_and_include_the_id_and_program_name(self):
+        app = next(a for a in apps.index() if a.name == "Files")
+        self.assertIn("nautilus", app.aliases)
+        self.assertIs(app.aliases, app.aliases)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -63,7 +63,7 @@ Your own folders join them with `cos-index add DIR`, and answers found by search
 
 ## Checking that everything works
     cart-selftest                         # every verifier accepts good and rejects bad samples
-    cart-eval --quick                     # 39 scored questions through the full agent (~1.5 h on a 4 GB GPU)
+    cart-eval --quick                     # 43 scored questions through the full agent (~2 h on a 4 GB GPU)
     cart-eval --quick --set holdout       # 22 questions not covered by the cards
     cart-eval --quick --snapshot DIR      # evaluate a configuration folder (AGENTS.md, extensions/, cartridges/)
     cart-eval --quick --agent-dir DIR     # run on another Pi folder, to compare two configurations

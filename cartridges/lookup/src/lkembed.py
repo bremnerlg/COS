@@ -77,7 +77,7 @@ def main():
         done = os.path.getsize(vec) // (DIM // 8) if os.path.exists(vec) else 0
         with open(vec, "ab") as out:
             out.truncate(done * (DIM // 8))
-            t0, start, buf, pend = time.time(), done, [], []
+            t0, start, buf = time.time(), done, []
             it = rows(src, kind)
             for _ in range(done): next(it)
 

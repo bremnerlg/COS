@@ -20,7 +20,6 @@ PROMPT = re.compile(r"prompt eval time =\s*([\d.]+) ms /\s*(\d+) tokens")
 EVAL = re.compile(r"^\S+ I slot print_timing:.*\|\s+eval time =\s*([\d.]+) ms /\s*(\d+) tokens")
 RELEASE = re.compile(r"stop processing: n_tokens = (\d+)")
 DRAFT = re.compile(r"draft acceptance = [\d.]+ \(\s*(\d+) accepted /\s*(\d+) generated\)")
-CKPT_SAVE = re.compile(r"save_slot_ch:.*appended (\d+) context checkpoint")
 CKPT_ERASE = "erasing old context checkpoint"
 
 

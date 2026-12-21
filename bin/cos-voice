@@ -38,21 +38,22 @@
 #   VOICE_PROMPT   a fixed whisper prompt instead of the built one ("none" = no prompt)
 set -euo pipefail
 
-# the env file gives the installed settings; VOICE_* set by the caller win over it
+# the env file gives the installed settings; VOICE_* set by the caller win over it (no subprocess needed)
 if [ -f "$HOME/.config/cos/env" ]; then
-  _given=$(env | grep '^VOICE_' || true)
+  _given=()
+  for _name in ${!VOICE_@}; do _given+=("$_name=${!_name}"); done
   . "$HOME/.config/cos/env"
-  while IFS= read -r _kv; do [ -z "$_kv" ] || export "${_kv?}"; done <<<"$_given"
+  for _kv in ${_given[@]+"${_given[@]}"}; do export "$_kv"; done
 fi
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/cos-voice"
-REPO_MANIFESTS="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)/manifests"
+REPO_MANIFESTS=""
 VOICE_DATA="${VOICE_DATA:-$HOME/.local/share/cos-voice}"
 VOICE_STT="${VOICE_STT:-auto}"; VOICE_PRESET="${VOICE_PRESET:-robot}"; VOICE_EARCONS="${VOICE_EARCONS:-1}"
 VOICE_STOP="${VOICE_STOP:-pause}"; VOICE_PAUSE="${VOICE_PAUSE:-2}"; VOICE_SEGMENT="${VOICE_SEGMENT:-0.8}"; VOICE_LEVEL="${VOICE_LEVEL:-1%}"
 VOICE_ONSET="${VOICE_ONSET:-0.02}"
 VOICE_MAX_SEG="${VOICE_MAX_SEG:-10}"
 SELFTEST_TEXT="the quick brown fox jumps over the lazy dog"
-mkdir -p "$STATE"
+[ -d "$STATE" ] || mkdir -p "$STATE"
 
 have() { command -v "$1" >/dev/null 2>&1; }
 err()  { printf 'cos-voice: %s\n' "$*" >&2; }
@@ -60,10 +61,12 @@ alive() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
 # drop_pid FILE PID: remove a pid file only while it still names PID (a newer recording may have written its own)
 drop_pid() { [ "$(cat "$1" 2>/dev/null)" != "$2" ] || rm -f "$1"; }
 
-# data_file NAME: installed copy first, then the repo manifest (voices.tsv; vocab -> the voice-vocab folder)
+# data_file NAME: installed copy first, then the repo manifest (voices.tsv; vocab -> the voice-vocab folder).
+# The manifest location is resolved only when the installed copy is absent.
 data_file() {
-  if [ -e "$VOICE_DATA/$1" ]; then echo "$VOICE_DATA/$1"
-  elif [ "$1" = vocab ]; then echo "$REPO_MANIFESTS/voice-vocab"
+  if [ -e "$VOICE_DATA/$1" ]; then echo "$VOICE_DATA/$1"; return 0; fi
+  [ -n "$REPO_MANIFESTS" ] || REPO_MANIFESTS="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)/manifests"
+  if [ "$1" = vocab ]; then echo "$REPO_MANIFESTS/voice-vocab"
   else echo "$REPO_MANIFESTS/$1"; fi
 }
 
@@ -114,9 +117,12 @@ build_prompt() {
 
 # preset NAME: "voice<TAB>speed<TAB>pitch<TAB>fx" from voices.tsv (fx "-" = none); fails for an unknown name
 preset() {
-  local row; row=$(awk -F'\t' -v n="$1" '!/^#/ && $1 == n { print $2 "\t" $3 "\t" $4 "\t" $5; exit }' "$(data_file voices.tsv)")
-  [ -n "$row" ] || { err "unknown preset '$1' (see: cos-voice presets)"; return 1; }
-  printf '%s\n' "$row"
+  local p voice speed pitch fx desc
+  while IFS=$'\t' read -r p voice speed pitch fx desc || [ -n "$p" ]; do
+    case "$p" in ''|\#*) continue ;; esac
+    if [ "$p" = "$1" ]; then printf '%s\t%s\t%s\t%s\n' "$voice" "$speed" "$pitch" "$fx"; return 0; fi
+  done <"$(data_file voices.tsv)"
+  err "unknown preset '$1' (see: cos-voice presets)"; return 1
 }
 
 whisper_cli() { local d="${VOICE_WHISPER_DIR:-}"; [ -n "$d" ] && [ -x "$d/whisper-cli" ] && echo "$d/whisper-cli" || { have whisper-cli && command -v whisper-cli; } || true; }
@@ -383,7 +389,7 @@ say() {
   echo $$ >"$STATE/say.pid"
   # killed directly (not through stop): take espeak-ng and play down too, or the sentence plays on
   trap 'rm -f "$STATE/say.pid"; for c in $(pgrep -P $$); do kill_tree "$c"; done; exit 143' TERM INT HUP
-  printf '%s\t%s\n' "$(date +%T)" "$text" >>"$STATE/said.log"     # kept short: the last 200 lines
+  printf '%(%T)T\t%s\n' -1 "$text" >>"$STATE/said.log"            # kept short: the last 200 lines
   if [ "$(wc -l <"$STATE/said.log")" -gt 400 ]; then tail -n 200 "$STATE/said.log" >"$STATE/said.log.tmp" && mv "$STATE/said.log.tmp" "$STATE/said.log"; fi
   # in the background + wait: bash runs the trap only once a foreground command ends, but it interrupts a wait
   speak_to - "$voice" "$speed" "$pitch" "$fx" "$text" 2>"$STATE/say.err" &

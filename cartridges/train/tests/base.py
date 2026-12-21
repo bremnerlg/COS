@@ -1,7 +1,7 @@
 """TrainCase: every cos-train path in a temporary home: a slot profile with a small fake GGUF, a stub qwen-server that
 logs its arguments and records the profile it was started with, COS's Pi folder with the real models.json, and no
 model server (tests that need replies pass a fake chat)."""
-import json, os, shutil, stat, tempfile, unittest
+import json, os, shutil, tempfile, unittest
 
 from ct import paths, server
 

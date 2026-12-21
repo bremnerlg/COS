@@ -122,7 +122,7 @@ def rollback(switch=True):
             settings["defaultModel"] = last.get("previous_default") or evalgate.model_id(entry["slot"])
         settings.get("compaction", {}).get("modelOverrides", {}).pop(f"local/{entry['id']}", None)
         save_json(agent_file("settings.json"), settings)
-    if switch and server.running_profile() == entry["profile"]:
+    if switch and server.healthy() and server.running_profile() == entry["profile"]:
         server.qwen("switch", last.get("previous_profile") or entry["slot"])
     try:
         os.unlink(server.profile_path(entry["profile"]))

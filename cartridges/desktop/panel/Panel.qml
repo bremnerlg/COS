@@ -77,7 +77,8 @@ Item {
     root.opened = true
     if (!root.busy) {
       root.phase = "input"; root.request = payload.text; root.note = ""; root.rateable = false
-      if (payload.attach) { root.attach = payload.attach; root.attachName = payload.attachName }
+      root.attach = payload.attach || ""
+      root.attachName = payload.attach ? payload.attachName : ""
     }
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
     if (payload.send && (payload.text || root.attach) && !root.busy) root.submit()
@@ -90,6 +91,7 @@ Item {
   function dismiss() {
     if (root.busy) root.abort()
     root.stopSpeaking()
+    root.attach = ""; root.attachName = ""
     root.opened = false
     if (root.shell && typeof root.shell.hide === "function")
       root.shell.hide(root.pluginId)

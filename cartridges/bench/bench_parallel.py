@@ -1,4 +1,4 @@
-import concurrent.futures as cf, json, os, sys, time, urllib.request
+import concurrent.futures as cf, json, os, time, urllib.request
 # qwen-server's key (it makes the file on its first start)
 KEY = open(os.path.expanduser("~/.config/cos/server.key")).read().strip()
 def one(i, n_tok):

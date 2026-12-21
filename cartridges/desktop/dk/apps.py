@@ -33,10 +33,11 @@ class App:
     def keyword_words(self):
         return set(" ".join(norm(k) for k in self.keywords).split())
 
+    @functools.cached_property
     def aliases(self):
         """the names the app also answers to: its id's last part and its program's name"""
         prog = os.path.basename(self.exec.split()[0]) if self.exec else ""
-        return {norm(self.stem.split(".")[-1]), norm(self.stem)} | ({norm(prog)} if prog and not self.webapp else set())
+        return frozenset({norm(self.stem.split(".")[-1]), norm(self.stem)} | ({norm(prog)} if prog and not self.webapp else set()))
 
 
 def norm(s):
@@ -102,7 +103,7 @@ def resolve(name, items=None):
     items = index() if items is None else items
     tiers = (                               # tried lazily: most names stop at the first
         lambda a: a.norm_name == q,
-        lambda a: q in a.aliases(),
+        lambda a: q in a.aliases,
         lambda a: a.norm_name.startswith(q),
         lambda a: all(w in a.keyword_words for w in q.split()),
     )

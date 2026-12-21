@@ -25,7 +25,8 @@ def main(job_dir):
         from unsloth import FastLanguageModel                      # imported first: it patches transformers and TRL
         from datasets import load_dataset
 
-        model_path = job["base_identity"]["model"] if os.path.exists(job["base_identity"]["model"]) else job["model_file"]
+        model_ref = job.get("model_file") or job["base_identity"]["model"]
+        model_path = os.path.abspath(model_ref if os.path.isabs(model_ref) else os.path.join(job_dir, model_ref))
         seq = rc["max_seq_length"]
         while True:                                                # the longest sequence the card has room to train
             try:

@@ -31,6 +31,21 @@ class EnvFile(unittest.TestCase):
                 self.assertEqual(conf.setting("COS_SERVER_KEY", "/default.key"), "/from/file.key")
 
 
+class RuntimeFolder(unittest.TestCase):
+    def test_the_fallback_is_private_and_refuses_links_or_open_folders(self):
+        import stat
+        with tempfile.TemporaryDirectory() as d:
+            run = os.path.join(d, "cos-123")
+            with mock.patch.object(conf, "_XDG", None), mock.patch.object(conf, "RUN", run):
+                self.assertEqual(conf.ensure_runtime_dir(), run)
+                self.assertEqual(stat.S_IMODE(os.stat(run).st_mode), 0o700)
+                os.chmod(run, 0o755)
+                with self.assertRaises(RuntimeError): conf.ensure_runtime_dir()
+                os.rmdir(run); os.mkdir(os.path.join(d, "real"))
+                os.symlink(os.path.join(d, "real"), run)
+                with self.assertRaises(RuntimeError): conf.ensure_runtime_dir()
+
+
 class DataFolders(unittest.TestCase):
     def test_archive_and_index_folders(self):
         with mock.patch.dict(conf._ENV, {"LOOKUP_ZIMS": "/file/zims", "LOOKUP_INDEX": "/file/index"}, clear=True):

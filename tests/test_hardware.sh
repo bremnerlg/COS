@@ -115,13 +115,14 @@ t_pi_models_lists_only_chosen_assistants() { setup_cfg; local a="$HOME/.local/sh
 
 t_pi_models_keeps_deployed_tuned_assistants() { setup_cfg; local a="$HOME/.local/share/cos/agent" p t="$HOME/.local/share/cos/training"; p=$(models_dir)/profiles
   mkdir -p "$a" "$p" "$t"; cp "$ENCY_REPO/pi-agent/models.json" "$ENCY_REPO/pi-agent/settings.json" "$a/"
-  printf 'model y\nctx-size 24576\n' >"$p/abl.conf"
-  printf '{"entries": [{"id": "qwen3.5-4b-abl-tuned-terse", "name": "COS (tuned: terse)", "slot": "abl"},
+  printf 'model y\nctx-size 49152\n' >"$p/abl.conf"
+  printf 'model y\nctx-size 32768\nlora /a.gguf\n' >"$p/tuned-terse.conf"
+  printf '{"entries": [{"id": "qwen3.5-4b-abl-tuned-terse", "name": "COS (tuned: terse)", "slot": "abl", "profile": "tuned-terse"},
                        {"id": "qwen3.5-4b-tuned-gone", "name": "C3P0 (tuned: gone)", "slot": "core"}]}\n' >"$t/deployed.json"
   python3 -c 'import json,sys; f=sys.argv[1]; d=json.load(open(f)); d["defaultProvider"]="local"; d["defaultModel"]="qwen3.5-4b-abl-tuned-terse"; json.dump(d,open(f,"w"))' "$a/settings.json"
   pi_models   # a reinstall keeps the tuned COS beside its base (C3P0 has no model here, so its tuned one is left out)
   eq "$(pi_json "$a/models.json" '" ".join("%s:%s:%s" % (m["id"], m["name"], m["contextWindow"]) for m in d["providers"]["local"]["models"])')" \
-     "qwen3.5-4b-abl:COS (Abliterated):24576 qwen3.5-4b-abl-tuned-terse:COS (tuned: terse):24576"
+     "qwen3.5-4b-abl:COS (Abliterated):49152 qwen3.5-4b-abl-tuned-terse:COS (tuned: terse):32768"
   eq "$(pi_json "$a/settings.json" 'd["defaultModel"]')" qwen3.5-4b-abl-tuned-terse
   eq "$(pi_json "$a/settings.json" '"local/qwen3.5-4b-abl-tuned-terse" in d["compaction"]["modelOverrides"]')" True; }
 

@@ -10,7 +10,8 @@ class Server(TrainCase):
     def test_write_profile_keeps_the_base_and_replaces_an_old_lora_line(self):
         base = server.profile_path("abl")
         with open(base, "w") as f:
-            f.write("# description of abl\nmodel /m/base.gguf\nctx-size 8192\nlora /old.gguf\n")
+            f.write("# description of abl\nmodel /m/base.gguf\nctx-size 8192\ncache-ram 3072\nno-cache-prompt\n"
+                    "cache-prompt\nlora /old.gguf\n")
         out = server.write_profile("tuned-test", "abl", "/adapters/job-1.gguf")
         self.assertEqual(out, server.profile_path("tuned-test"))
         with open(out) as f: lines = f.read().splitlines()
@@ -18,10 +19,14 @@ class Server(TrainCase):
         self.assertIn("model /m/base.gguf", lines)
         self.assertIn("ctx-size 8192", lines)
         self.assertEqual([l for l in lines if l.startswith("lora ")], ["lora /adapters/job-1.gguf"])
+        # prompt caching is off, and old cache lines are replaced rather than duplicated
+        self.assertEqual([l for l in lines if l == "no-cache-prompt"], ["no-cache-prompt"])
+        self.assertEqual([l for l in lines if l == "cache-ram 0"], ["cache-ram 0"])
+        self.assertNotIn("cache-ram 3072", lines); self.assertNotIn("cache-prompt", lines)
         with open(base, "w") as f: f.write("model /m/base.gguf\nctx-size 8192\n")
         server.write_profile("tuned-no-comment", "abl", "/a.gguf")
         with open(server.profile_path("tuned-no-comment")) as f: body = f.read()
-        self.assertIn("# tuned-no-comment:", body)
+        self.assertIn("# tuned-no-comment:", body); self.assertIn("no-cache-prompt\n", body); self.assertIn("cache-ram 0\n", body)
         with self.assertRaises(FileNotFoundError): server.write_profile("tuned-x", "missing", "/a.gguf")
         with open(server.profile_path("empty"), "w") as f: pass
         with self.assertRaises(FileNotFoundError): server.write_profile("tuned-y", "empty", "/a.gguf")
@@ -102,6 +107,7 @@ class Server(TrainCase):
         self.assertEqual((body["max_tokens"], body["temperature"], body["chat_template_kwargs"]["enable_thinking"]),
                          (7, 0.2, True))
         self.assertEqual(body["lora"], [{"id": 0, "scale": 0.5}])
+        self.assertIs(body["cache_prompt"], False)
         with mock.patch.object(server.urllib.request, "urlopen", lambda *a, **k: Response()):
             body_empty = server.chat([{"role": "user", "content": "x"}])
             self.assertEqual(body_empty, "hello")

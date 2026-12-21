@@ -15,5 +15,18 @@ pi=${COS_PI:-$HOME/.local/share/cos/pi/bin/pi}
 [ -x "$pi" ] || { echo "cos: COS's Pi is not installed ($pi): run install.sh" >&2; exit 1; }
 export PI_CODING_AGENT_DIR=${given:-${COS_AGENT_DIR:-$HOME/.local/share/cos/agent}}
 export PATH="$HOME/.local/share/cartridges/bin:${COS_NODE:+$COS_NODE:}$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
-qwen-server start >/dev/null
+# --version/--help only print Pi's banner; do not wait for the model server to load (or fail on it)
+start_server=1
+for arg in "$@"; do
+  case "$arg" in --version|-v|--help|-h) start_server=0 ;; esac
+done
+if [ "$start_server" = 1 ]; then
+  if out=$(qwen-server start 2>&1); then
+    :
+  else
+    rc=$?
+    printf '%s\n' "${out:-cos: qwen-server failed to start (exit $rc)}" >&2
+    exit 1
+  fi
+fi
 exec "$pi" "$@"

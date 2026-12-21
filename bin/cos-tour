@@ -207,14 +207,6 @@ def print_explanation(text):
     paragraph(text)
 
 
-def print_header(title, subtitle=""):
-    """Print a step or section heading."""
-    print()
-    print(dim("  " + "─" * (width() - 2)))
-    print("  " + bold(cyan(title)))
-    if subtitle: paragraph(subtitle)
-
-
 def read_answer(prompt_text):
     """Show PROMPT_TEXT and return one trimmed input line, or None on EOF / Ctrl+C."""
     try:

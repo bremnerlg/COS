@@ -151,6 +151,7 @@ with `cos-train deploy`.
 ```bash
 cos-doctor                      # model server, library, tools, voice, desktop, training
 cos-doctor --online             # also check web-search connectivity
+cos-doctor --json               # machine-readable rows and problem count for smoke gates
 ```
 
 ### `cos-index` — library and book indexes

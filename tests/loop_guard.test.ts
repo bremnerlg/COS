@@ -2,7 +2,9 @@
 // Run: node --test tests/loop_guard.test.ts
 import { before, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 type Handler = (event: any, ctx: any) => any;
 const handlers = new Map<string, Handler[]>();
@@ -70,6 +72,26 @@ test("without a mode the default cap of 10 searches applies", async () => {
     "jazz chord voicings", "desert cactus water"];
   for (const t of topics) assert.equal(await call("kb_search", { query: t }), undefined);
   assert.equal((await call("kb_search", { query: "tidal energy turbines" })).block, true);
+});
+
+test("large-file line counts are cached per file content and a limit clamps reads", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "loop-guard-"));
+  try {
+    const f = join(dir, "big.txt");
+    writeFileSync(f, ("x".repeat(100) + "\n").repeat(300));
+    const first = await call("read", { path: f });
+    assert.equal(first.block, true);
+    assert.match(first.reason, /has 301 lines/);
+    const input: Record<string, unknown> = { path: f, limit: 500 };
+    assert.equal(await call("read", input), undefined);
+    assert.equal(input.limit, 200);                                      // clamped silently
+    writeFileSync(f, ("y".repeat(100) + "\n").repeat(260));
+    const changed = await call("read", { path: f });
+    assert.equal(changed.block, true);
+    assert.match(changed.reason, /has 261 lines/);                       // cache invalidated by size/mtime
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("web_search asks for at most 4 results, and web output is cut to 3,000 characters", async () => {

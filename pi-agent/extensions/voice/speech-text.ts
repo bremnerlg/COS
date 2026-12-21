@@ -121,33 +121,58 @@ export class SentenceChunker {
   private skipped = 0;
   private thinking = false;        // inside <think>...</think> in the answer text
   private tagTail = "";            // a possible tag split across deltas, e.g. "</thi"
+  private searchFrom = 0;          // where scanning this.buf for the next sentence end can resume
 
   private readonly name: string;
 
   constructor(opts: ChunkerOptions = {}) { this.brief = !!opts.brief; this.name = opts.name ?? ""; }
 
   push(delta: string): string[] {
+    const before = this.buf;
     const kept = this.dropThinking(delta);   // may clear this.buf (a lone </think>), so read buf after it
+    if (this.buf !== before) this.searchFrom = 0;
     this.buf += kept;
     const out: string[] = [];
-    let nl: number;
+    let nl: number, hadLine = false;
     while ((nl = this.buf.indexOf("\n")) >= 0) {
       const line = this.buf.slice(0, nl);
       this.buf = this.buf.slice(nl + 1);
       this.line(line, out);
+      hadLine = true;
     }
+    if (hadLine) this.searchFrom = 0;
     // inside a line: speak finished sentences early, unless the line may still become a heading, code or a table
     if (!this.fence && !MAY_BECOME_BLOCK.test(this.buf)) {
-      const { done, rest } = splitSentences(this.buf);
-      if (done.length) { this.buf = rest; for (const s of done) this.say(s, out); }
+      const { done, rest } = this.splitIncremental();
+      if (done.length) { this.buf = rest; this.searchFrom = 0; for (const s of done) this.say(s, out); }
     }
     return out;
+  }
+
+  /** Split finished sentences from the buffered line, scanning only newly appended text since the last push. */
+  private splitIncremental(): { done: string[]; rest: string } {
+    const text = this.buf, done: string[] = [];
+    let start = 0;
+    SENTENCE_END.lastIndex = this.searchFrom;
+    let m: RegExpExecArray | null;
+    while ((m = SENTENCE_END.exec(text))) {
+      const end = m.index + m[0].length;
+      const candidate = text.slice(start, end).trim();
+      if (ABBREVIATION.test(candidate) || LIST_NUMBER.test(candidate) || (INITIAL.test(candidate) && candidate.length > 2)) {
+        SENTENCE_END.lastIndex = m.index + 1;
+        continue;
+      }
+      done.push(candidate);
+      start = SENTENCE_END.lastIndex = end;
+    }
+    this.searchFrom = done.length ? 0 : trailingSentenceStart(text);
+    return { done, rest: text.slice(start) };
   }
 
   flush(): string[] {
     const out: string[] = [];
     if (this.tagTail && !this.thinking) this.buf += this.tagTail;
-    this.tagTail = ""; this.thinking = false;
+    this.tagTail = ""; this.thinking = false; this.searchFrom = 0;
     if (this.buf) { const l = this.buf; this.buf = ""; this.line(l, out); }
     if (this.fence) { this.block(describeCode(this.fence.lang, this.fence.lines), out); this.fence = null; }
     this.endTable(out);
@@ -235,19 +260,30 @@ function partialTag(s: string): string {
   return "";
 }
 
+/** Start of a trailing punctuation/closing-quote run that could still become a sentence end when more text arrives. */
+function trailingSentenceStart(s: string): number {
+  let i = s.length;
+  while (i > 0 && /["')\]]/.test(s[i - 1])) i--;
+  if (i > 0 && /[.!?]/.test(s[i - 1])) {
+    while (i > 0 && /[.!?]/.test(s[i - 1])) i--;
+    return i;
+  }
+  return s.length;
+}
+
 /** Split off sentences that end with . ! ? (or : before a list) followed by a space; keep the unfinished rest. */
 export function splitSentences(text: string): { done: string[]; rest: string } {
   const done: string[] = [];
   let start = 0;
-  const sentenceEnd = new RegExp(SENTENCE_END);
+  SENTENCE_END.lastIndex = 0;
   let m: RegExpExecArray | null;
-  while ((m = sentenceEnd.exec(text))) {
+  while ((m = SENTENCE_END.exec(text))) {
     const end = m.index + m[0].length;
     const candidate = text.slice(start, end).trim();
-    if (ABBREVIATION.test(candidate) || LIST_NUMBER.test(candidate)) continue;
-    if (INITIAL.test(candidate) && candidate.length > 2) continue;
+    if (ABBREVIATION.test(candidate) || LIST_NUMBER.test(candidate)) { SENTENCE_END.lastIndex = m.index + 1; continue; }
+    if (INITIAL.test(candidate) && candidate.length > 2) { SENTENCE_END.lastIndex = m.index + 1; continue; }
     done.push(candidate);
-    start = end;
+    start = SENTENCE_END.lastIndex = end;
   }
   return { done, rest: text.slice(start) };
 }

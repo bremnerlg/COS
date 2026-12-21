@@ -54,7 +54,7 @@ def is_nasm(src):
     nasm = re.search(r"^\s*(section|segment)\s+\.?\w+|^\s*global\s+\w+|^\s*bits\s+(16|32|64)\b|^\s*extern\s+\w+", src, re.M | re.I)
     return bool(nasm and not gnu)
 
-def show_output(text, rc):
+def show_output(text):
     lines = text.splitlines()
     print("--- program output ---")
     print("\n".join(lines[:60]) + (f"\n... ({len(lines)} lines, truncated)" if len(lines) > 60 else ""))
@@ -97,7 +97,7 @@ def native(arch, asm, test, check):
         cmd = [qemu, prog] if qemu else [prog]
         t = time.time()
         rc, out = run([SANDBOX, "-t", "10", w, *cmd], timeout=30)
-        show_output(out, rc)
+        show_output(out)
         if rc in (124, 137): fail("timed out after 10 s (infinite loop?)")
         if rc >= 128 or rc < 0:
             sig = {139: "SIGSEGV (bad memory access)", 132: "SIGILL (illegal instruction)", 136: "SIGFPE (divide error)", 135: "SIGBUS", 134: "SIGABRT"}.get(rc, f"signal {rc - 128}")
@@ -171,7 +171,7 @@ def _harness(arch, asm, test, check, tmp):
         tr = time.time() - t1
     body = text.split("@@START@@", 1)[1] if "@@START@@" in text else text
     body = body.split("@@EXIT", 1)[0].strip("\n")
-    show_output(body, 0)
+    show_output(body)
     if m:
         rc = int(m.group(1))
         print(("PASS" if rc == 0 else "FAIL") + f": exit code {rc} ({arch} on {chip} QEMU; build {tb:.1f} s, run {tr:.1f} s)")

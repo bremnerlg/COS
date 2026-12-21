@@ -23,7 +23,7 @@ def gather(q, pl, trace, dense=True):
     srcs = [s for s in pl["sources"] if s in have] or [s for s in ("wp",) if s in have]
     P, _ = retrieve.nominate(q, pl, srcs, dense)
     trace["pool"] = len(P.c)
-    cands = judge.pages(q, pl, P, trace)
+    cands = judge.pages(q, pl, P)
     trace["top_pages"] = [{"src": c["src"], "p": c["p"], "t": c["t"], "rr": round(c["rr"], 2), "score": round(c["score"], 2), "ch": sorted(c["ch"])[:8]} for c in cands[:14]]
     return cands
 
@@ -74,7 +74,7 @@ def fact(q, pl, ps, trace):
     total = sum(x["weight"] for x in groups)
     share = g["weight"] / total if total else 0
     best = max(g["v"], key=lambda v: (round(v["supp"], 1), v["score"]))
-    headline, extra = consensus(g["v"], pl)
+    headline, extra = consensus(g["v"])
     quotes, seen = [], set()
     for v in sorted(g["v"], key=lambda v: -v["supp"]):
         for s, p in v["cites"][:2]:
@@ -99,7 +99,7 @@ def fact(q, pl, ps, trace):
     return r, votes
 
 
-def consensus(vs, pl):
+def consensus(vs):
     """The answer the members of a group share: for lists, the items most of them state; otherwise the most common wording."""
     if len(vs) == 1: return vs[0]["answer"], []
     key = lambda t: " ".join(norm.tokens(t))

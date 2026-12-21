@@ -4,20 +4,24 @@ t_lookup_cache_unit() {
 }
 
 t_lookupd_page_cache_integration() {
-  local src="$ENCY_REPO/cartridges/lookup/src"
-  make -C "$src" ../bin/lookupd ../bin/lkbooks >/dev/null
+  local src="$ENCY_REPO/cartridges/lookup/src" bin="$TMP/lookup-bin"
+  if ! printf '#include <zim/archive.h>\n#include <xapian.h>\n' | "${CXX:-g++}" -std=c++17 -fsyntax-only -x c++ - >/dev/null 2>&1; then
+    echo "skipped: libzim and Xapian development headers are not installed" >&2; return 0
+  fi
+  mkdir -p "$bin"
+  make -C "$src" BIN="$bin" "$bin/lookupd" "$bin/lkbooks" >/dev/null
 
   local root="$TMP/lookup" build="$TMP/lookup-build"
   mkdir -p "$build" "$root/bk" "$root/zims"
   printf '1\tTest Book\tAuthor\t2020\ten\tpdf\t1\t0\n' > "$build/docs.tsv"
   printf '1\t1\t0\t0\tIntro\tVoltage on GPIO pins is 3.3 V and current is 20 mA.\n1\t1\t1\t1\tDetails\tDo not exceed 3.3 volts. Use a resistor for 20 mA LED current.\n' > "$build/chunks.tsv"
-  "$ENCY_REPO/cartridges/lookup/bin/lkbooks" "$build" >/dev/null 2>&1
+  "$bin/lkbooks" "$build" >/dev/null 2>&1
   # lookupd reads a books source from <index-dir>/<key>/books.xapian next to docs.tsv
   cp "$build/books.xapian" "$build/docs.tsv" "$root/bk/"
   printf 'bk\tbk\t-\tmulti\tBooks\n' > "$root/sources.tsv"
 
   local sock="$TMP/lookupd.sock"
-  "$ENCY_REPO/cartridges/lookup/bin/lookupd" --sources "$root/sources.tsv" --zim-dir "$root/zims" --index-dir "$root" --socket "$sock" --idle 1 >"$TMP/lookupd.out" 2>&1 &
+  "$bin/lookupd" --sources "$root/sources.tsv" --zim-dir "$root/zims" --index-dir "$root" --socket "$sock" --idle 1 >"$TMP/lookupd.out" 2>&1 &
   local pid=$!
   for i in $(seq 1 50); do [ -S "$sock" ] && break; sleep 0.1; done
   [ -S "$sock" ] || { echo "lookupd socket not created"; cat "$TMP/lookupd.out"; return 1; }
@@ -39,6 +43,10 @@ def call(*args):
 st = call('status')
 assert st['sources'][0]['key'] == 'bk'
 assert st['cache']['page']['hits'] == 0
+# a single-word quoted query is a term, not an empty search
+h = call('search','bk','en','10','1.2','0.75','OR','0','"resistor"')
+assert h['hits'], h
+assert h['hits'][0]['p'] == '1/1', h
 
 sn1 = call('snip','bk','voltage gpio 3.3v 20ma','1/1')
 sn2 = call('snip','bk','voltage gpio 3.3v 20ma','1/1')

@@ -8,6 +8,7 @@
  * result can hold text from the person's folders or books). Everything else (rules, datasets, jobs, deployment) is
  * cos-train's, which the tools run with --json.
  */
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -72,6 +73,15 @@ export function readFeedback(file = FEEDBACK_FILE): FeedbackRecord[] {
   });
 }
 
+/** An opaque session id safe to keep and share: a session file path becomes a short hash (matching dataset.py). */
+export function sessionKey(session: string): string {
+  const s = String(session || "");
+  if (!s || s.startsWith("self-")) return s;
+  if (/[\\/]/.test(s) || s.startsWith("~"))
+    return "s-" + createHash("sha256").update(s).digest("hex").slice(0, 16);
+  return s;
+}
+
 /** The record for the last exchange, or why there is none to rate. */
 export function makeRecord(
   rating: FeedbackRecord["rating"], text: string, ex: Exchange,
@@ -84,7 +94,7 @@ export function makeRecord(
     v: 1, id: `fb-${n}`, time: meta.now.toISOString(), rating,
     note: rating === "better" ? "" : text.trim().slice(0, 1000), correction: rating === "better" ? text.trim().slice(0, MAX_TEXT) : "",
     prompt: stripAttachments(ex.prompt).slice(0, MAX_TEXT), reply: ex.reply.slice(0, MAX_TEXT),
-    model: meta.model, profile: profileOf(meta.model), mode: ex.mode, packs: ex.packs, session: meta.session,
+    model: meta.model, profile: profileOf(meta.model), mode: ex.mode, packs: ex.packs, session: sessionKey(meta.session),
     tools: [...new Set(ex.tools)], searched: ex.searched,
   };
 }
@@ -190,6 +200,7 @@ export function wire(pi: any, params: Record<string, unknown>): void {
   let last = freshExchange();
   let current = freshExchange();
   let runFailed = false;
+  let trainToolsApplied: boolean | null = null;
   let note = "";
   let noteSent = false;
   let sentNote: string | null = null;                               // the last training-rules content added to this conversation
@@ -210,6 +221,7 @@ export function wire(pi: any, params: Record<string, unknown>): void {
 
   pi.on("session_start", async () => {
     last = freshExchange(); current = freshExchange(); shownIds = []; runFailed = false; noteSent = false; sentNote = null;
+    trainToolsApplied = null;
     await refreshNote();
   });
   pi.on("session_compact", async () => { noteSent = false; });       // the summary may have dropped the note
@@ -218,9 +230,12 @@ export function wire(pi: any, params: Record<string, unknown>): void {
   pi.events?.on(MODE_EVENT, (data: unknown) => {
     const d = (data ?? {}) as { mode?: string; packs?: string[] };
     current.mode = d.mode ?? ""; current.packs = d.packs ?? [];
+    const wanted = d.mode === "train";
+    if (trainToolsApplied === wanted) return;                       // avoid rewriting the prompt head on every prompt
     try {
       const active = (pi.getActiveTools() as string[]).filter((t) => !TRAIN_TOOLS.includes(t));
-      pi.setActiveTools(d.mode === "train" ? [...active, ...TRAIN_TOOLS] : active);
+      pi.setActiveTools(wanted ? [...active, ...TRAIN_TOOLS] : active);
+      trainToolsApplied = wanted;
     } catch { /* tool API mismatch: the tools stay as they are */ }
   });
 

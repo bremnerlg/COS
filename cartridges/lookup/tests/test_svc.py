@@ -2,7 +2,7 @@
 import os, unittest
 from unittest import mock
 
-from lk import conf, svc
+from lk import conf, net, svc
 
 
 class HelperArgv(unittest.TestCase):
@@ -88,6 +88,69 @@ class ConversationParked(unittest.TestCase):
         def boom(): raise SystemExit(143)
         with self.assertRaises(SystemExit):
             self.run_parked(500, boom)
+
+
+class AuthCache(unittest.TestCase):
+    def test_the_server_key_is_cached_until_it_changes_or_disappears(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            key = os.path.join(d, "server.key")
+            with mock.patch.object(conf, "SERVER_KEY", key):
+                self.assertEqual(net.auth(), {})
+                with open(key, "w") as f: f.write("first-key")
+                self.assertEqual(net.auth(), {"Authorization": "Bearer first-key"})
+                with open(key, "w") as f: f.write("second-longer-key")
+                self.assertEqual(net.auth(), {"Authorization": "Bearer second-longer-key"})
+                os.remove(key)
+                self.assertEqual(net.auth(), {})
+
+
+class PromptCache(unittest.TestCase):
+    def profile_env(self, d, name, conf_text=""):
+        """Temporary home with qwen-server running profile NAME (and its profile file when conf_text is given)."""
+        state = os.path.join(d, ".local/state/qwen-server")
+        profiles = os.path.join(d, ".local/share/llm-models/profiles")
+        os.makedirs(state, exist_ok=True); os.makedirs(profiles, exist_ok=True)
+        with open(os.path.join(state, "profile"), "w") as f: f.write(name + "\n")
+        if conf_text:
+            with open(os.path.join(profiles, f"{name}.conf"), "w") as f: f.write(conf_text)
+
+    def test_lookup_cache_is_off_for_a_tuned_or_lora_profile_and_for_an_unknown_one(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(conf, "HOME", d), \
+             mock.patch.dict(os.environ, {k: v for k, v in os.environ.items() if k != "XDG_STATE_HOME"}, clear=True):
+            svc.PARKED["now"] = True
+            try:
+                self.assertFalse(svc.active_lora())                         # no profile state yet
+                self.profile_env(d, "abl", "model /m.gguf\nctx-size 8192\n")
+                self.assertFalse(svc.active_lora()); self.assertTrue(svc.cache_prompt())
+                self.profile_env(d, "custom", "# comment\nlora /adapter.gguf\n")
+                self.assertTrue(svc.active_lora()); self.assertFalse(svc.cache_prompt())
+                self.profile_env(d, "tuned-terse")
+                self.assertTrue(svc.active_lora()); self.assertFalse(svc.cache_prompt())
+            finally:
+                svc.PARKED["now"] = False
+
+    def test_chat_requests_never_cache_when_a_lora_profile_is_active(self):
+        import tempfile
+        from lk import llm
+        bodies = []
+        def post(port, path, body, timeout=300):
+            bodies.append(body); return {"usage": {}}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(conf, "HOME", d), \
+             mock.patch.dict(os.environ, {k: v for k, v in os.environ.items() if k != "XDG_STATE_HOME"}, clear=True):
+            svc.PARKED["now"] = True
+            try:
+                self.profile_env(d, "abl", "model /m.gguf\n")
+                with mock.patch.object(llm.net, "post", post):
+                    llm._chat([{"role": "user", "content": "q"}], max_tokens=1)
+                self.assertTrue(bodies[-1]["cache_prompt"])
+                self.profile_env(d, "tuned-terse")
+                with mock.patch.object(llm.net, "post", post):
+                    llm._chat([{"role": "user", "content": "q"}], max_tokens=1)
+                self.assertIs(bodies[-1]["cache_prompt"], False)
+            finally:
+                svc.PARKED["now"] = False
 
 
 class RerankBatches(unittest.TestCase):

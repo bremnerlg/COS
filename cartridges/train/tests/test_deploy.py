@@ -147,6 +147,19 @@ class Deploy(TrainCase):
         self.assertFalse(os.path.exists(server.profile_path("tuned-terse")))
         self.assertEqual(self.qwen_calls()[-1], "switch abl")
 
+    def test_rollback_does_not_start_a_stopped_unhealthy_server(self):
+        self.trained_job()
+        deploy.deploy("job-1", "terse")
+        self.assertEqual(self.qwen_calls(), ["switch tuned-terse"])
+        saved = server.healthy
+        try:
+            server.healthy = lambda: False
+            deploy.rollback()
+        finally:
+            server.healthy = saved
+        self.assertEqual(self.qwen_calls(), ["switch tuned-terse"])
+        self.assertFalse(os.path.exists(server.profile_path("tuned-terse")))
+
     def test_deploy_rejects_a_base_profile_without_a_model_and_a_corrupt_picker(self):
         self.trained_job()
         with open(f"{paths.AGENT_DIR}/models.json", "w") as f: f.write("{broken")

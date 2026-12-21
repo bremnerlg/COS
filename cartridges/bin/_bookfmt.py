@@ -16,7 +16,7 @@ so they are cut at chapters, sections or headings, and long stretches every PAGE
 
 Nothing here needs the network.
 """
-import fnmatch, html, os, re, shutil, subprocess, tempfile, zipfile
+import fnmatch, os, re, shutil, subprocess, tempfile, zipfile
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 

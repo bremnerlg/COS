@@ -73,6 +73,29 @@ class Grab(FakeDesktop):
         self.assertEqual(r["error"], "no region chosen")
         self.assertFalse(any(l.startswith(("grim", "tesseract", "omarchy-shell")) for l in self.calls()))
 
+    def test_an_unsafe_runtime_folder_is_refused(self):
+        os.makedirs(os.path.join(self.run, "cos"), exist_ok=True)
+        os.chmod(os.path.join(self.run, "cos"), 0o755)
+        r = grab.grab("selection")
+        self.assertFalse(r["ok"])
+        self.assertIn("unsafe runtime folder", r["error"])
+        self.assertFalse(any(l.startswith("omarchy-shell") for l in self.calls()))
+
+    def test_without_xdg_runtime_dir_a_private_per_uid_folder_is_used(self):
+        import shutil
+        base = os.path.join(self.dir, "fallback")
+        with mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(grab, "fallback_base", return_value=base):
+            os.environ.pop("XDG_RUNTIME_DIR", None)
+            d = grab.run_dir()
+            self.assertEqual(d, os.path.join(base, "cos"))
+            self.assertEqual(stat.S_IMODE(os.stat(base).st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o700)
+        shutil.rmtree(base)
+        os.mkdir(base, 0o755)
+        with mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(grab, "fallback_base", return_value=base):
+            os.environ.pop("XDG_RUNTIME_DIR", None)
+            with self.assertRaises(RuntimeError): grab.run_dir()
+
 
 if __name__ == "__main__":
     unittest.main()

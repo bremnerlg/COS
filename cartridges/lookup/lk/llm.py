@@ -17,8 +17,10 @@ def _chat(messages, **kw):
     """One request; if the server wedges (seen once: a task that never finished), restart it and retry once."""
     # with the conversation parked in a file, calls that share a beginning (the jurors' system prompt and evidence)
     # reuse it from the cache; otherwise these one-off prompts must not fill the server's RAM cache, which then holds
-    # the Pi conversation (it would be pushed out and processed again afterwards)
-    body = {"messages": messages, "temperature": 0, "cache_prompt": svc.PARKED["now"], "chat_template_kwargs": {"enable_thinking": False}, **kw}
+    # the Pi conversation (it would be pushed out and processed again afterwards). With a LoRA profile the cache stays
+    # off entirely: llama.cpp cache reuse with an adapter can repeat an earlier answer.
+    body = {"messages": messages, "temperature": 0, "cache_prompt": svc.cache_prompt(),
+            "chat_template_kwargs": {"enable_thinking": False}, **kw}
     limit = 75 if kw.get("max_tokens", 0) <= 8 else 180
     for attempt in (0, 1):
         t = time.time()

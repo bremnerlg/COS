@@ -17,13 +17,15 @@ def _spawn(argv, log, env=None, name=None):
 
 def lookupd_up():
     try:
+        conf.ensure_runtime_dir()
         s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(conf.SOCK); s.close()
         return True
-    except OSError:
+    except (OSError, RuntimeError):
         return False
 
 
 def start_lookupd():
+    conf.ensure_runtime_dir()
     if lookupd_up(): return
     p = _spawn([f"{conf.ROOT}/bin/lookupd", "--sources", f"{conf.ROOT}/sources.tsv", "--zim-dir", conf.ZIMS, "--index-dir", conf.INDEX,
                 "--socket", conf.SOCK, "--idle", "90"], "lookupd.log")
@@ -154,6 +156,33 @@ def _slot(action, name):
 
 
 PARKED = {"now": False}                                     # the conversation is saved to a file (lookup calls may cache)
+
+
+def active_lora():
+    """True when the profile qwen-server last started with loads a LoRA adapter. Prompt caching must stay off there:
+    llama.cpp can reuse a mismatched cached prefix with a LoRA adapter and repeat an earlier answer."""
+    state = os.environ.get("XDG_STATE_HOME") or f"{conf.HOME}/.local/state"
+    try:
+        with open(f"{state}/qwen-server/profile", encoding="utf8") as f:
+            name = f.read().strip()
+    except OSError:
+        return False
+    if not name: return False
+    if name.startswith("tuned-"): return True
+    try:
+        with open(f"{conf.HOME}/.local/share/llm-models/profiles/{name}.conf", encoding="utf8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and line.split(None, 1)[0] == "lora": return True
+    except OSError:
+        pass
+    return False
+
+
+def cache_prompt():
+    """Whether lookup requests may reuse the prompt cache: only while the conversation is parked and no LoRA profile
+    is active."""
+    return bool(PARKED["now"] and not active_lora())
 
 
 @contextmanager

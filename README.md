@@ -29,7 +29,7 @@ COS runs as a Pi of its own: the `cos` command starts COS's own Pi on its own co
 | `cartridges/` | Domain modules, tools, the lookup engine (C++/Python), evals, benchmarks, harness |
 | `pi-agent/` | Pi config: AGENTS.md, extensions, models.json, settings |
 | `templates/` | llama-server profiles for each model |
-| `bin/` | `cos`, `qwen-server`, `cos-index`, `books-index`, `book-search`, `ccheck`, `cos-voice`, `cos-doctor`, `cos-chat`, `cos-job`, `cos-train` |
+| `bin/` | `cos`, `qwen-server`, `cos-tour`, `cos-desktop`, `cos-index`, `books-index`, `book-search`, `ccheck`, `cos-voice`, `cos-doctor`, `cos-chat`, `cos-job`, `cos-train` |
 | `lib/`, `manifests/` | the installer's steps, and the models, archives and packages it installs |
 | `docs/` | installing, modes, desktop control, voice, training and porting |
 
@@ -83,7 +83,7 @@ It asks, in order:
 1. **Where the assistants run:** your graphics card is listed first when COS can use it.
 2. **Which assistants to install:** all four (C3P0, WALL-E, COS and Skynet) are ticked; untick any you do not want.
 3. **Your library:** a folder for downloads (by default `~/cos-data`, inside your home folder), which offline
-   archives to download (Wikipedia, Wiktionary, 49 Stack Exchange sites and more), and a folder of your own books
+   archives to download (Wikipedia, Wiktionary, 50 Stack Exchange sites and more), and a folder of your own books
    (PDF, EPUB or Markdown) if you have one.
 4. **Voice (optional):** talk to the assistant and hear its replies, and pick its voice.
 5. **Options:** whether to build the search indexes for the archives now (Wikipedia's takes hours, so it is off
@@ -171,6 +171,7 @@ COS installs a Pi of its own, so a Pi you already use keeps its settings and con
 
 ### More
 - [docs/CHEATSHEET.md](docs/CHEATSHEET.md): all COS commands, slash commands, shortcuts and terminal tools at a glance.
+- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): architecture, runtime state, invariants and testing for contributors.
 - [docs/TUTORIAL.md](docs/TUTORIAL.md): the guided tour and a map of COS's features.
 - [docs/INSTALL.md](docs/INSTALL.md): every installer option (`--yes`, `--dry-run`, `--seed`), the models,
   context sizes, and how to copy a setup to another computer.

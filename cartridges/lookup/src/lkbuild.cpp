@@ -208,12 +208,22 @@ private:
 struct AliasRow { uint64_t hash; uint32_t target, count; };   // sorted by (hash, -count); count >= 1<<30: title or redirect
 #pragma pack(pop)
 
+inline int hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
 std::string url_unescape(sv s) {
     std::string o;
+    o.reserve(s.size());
     for (size_t i = 0; i < s.size(); i++) {
-        if (s[i] == '%' && i + 2 < s.size() && isxdigit(static_cast<unsigned char>(s[i + 1])) && isxdigit(static_cast<unsigned char>(s[i + 2]))) {
-            o += char(strtol(std::string(s.substr(i + 1, 2)).c_str(), nullptr, 16)); i += 2;
-        } else o += s[i];
+        if (s[i] == '%' && i + 2 < s.size()) {
+            int hi = hex_digit(s[i + 1]), lo = hex_digit(s[i + 2]);
+            if (hi >= 0 && lo >= 0) { o += char((hi << 4) | lo); i += 2; continue; }
+        }
+        o += s[i];
     }
     return o;
 }

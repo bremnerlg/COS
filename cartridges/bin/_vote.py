@@ -11,7 +11,6 @@ a per-sample timeout and an overall time budget (VOTE_SAMPLE_TIMEOUT, VOTE_BUDGE
 """
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.environ.get("VOTE_SERVER", "http://127.0.0.1:9931")
 MODEL = os.environ.get("VOTE_MODEL", "qwen3.5-4b")

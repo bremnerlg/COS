@@ -2,9 +2,11 @@
 # Live end-to-end training smoke test, separate from the fast tests (tests/run.sh does not run it).
 #
 # Uses the installed trainer venv and the slot's real GGUF model in a temporary COS_TRAIN_HOME, builds a small DPO
-# dataset from preference pairs, actually trains a LoRA adapter for a few steps, checks the exported GGUF adapter, and
-# measures KL divergence from the base model to prove the adapter changes the model's weights/logits. The model server
-# is stopped during training and for the KL measurement, then its original profile is started again.
+# dataset from preference pairs, actually trains a LoRA adapter for a few steps, checks the exported GGUF adapter,
+# measures KL divergence from the base model to prove the adapter changes the model's weights/logits, deploys it in a
+# temporary picker, and checks a multi-turn conversation on the tuned profile answers related, unrelated and tool-result
+# follow-ups instead of repeating the first answer. The model server is stopped during training and for the KL
+# measurement, then its original profile is started again.
 #
 # Usage: tests/train_live.sh
 # Env: COS_TRAIN_LIVE_STEPS (default 2), COS_TRAIN_LIVE_RANK (default 4), COS_TRAIN_LIVE_LR (default 5e-4),
@@ -35,16 +37,24 @@ if [ -z "$MODEL" ] || [ ! -f "$MODEL" ]; then
   echo "skip: no abl model profile/file found ($MODEL)" >&2
   exit 0
 fi
+QS=${COS_LIVE_QWEN_SERVER:-$REPO/bin/qwen-server}
 PROFILE_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/qwen-server/profile"
 ORIG_PROFILE=$(cat "$PROFILE_STATE" 2>/dev/null || true)
 ORIG_RUNNING=0
-if command -v qwen-server >/dev/null 2>&1 && qwen-server status 2>/dev/null | grep -q '^running'; then ORIG_RUNNING=1; fi
+if [ -x "$QS" ] && "$QS" status 2>/dev/null | grep -q '^running'; then ORIG_RUNNING=1; fi
 TMP=$(mktemp -d /tmp/opencode/cos-train-live.XXXXXX)
 STOPPED_FOR_KL=0
+SMOKE_PROFILE=""
 cleanup() {
-  if [ "$STOPPED_FOR_KL" = 1 ] && [ "$ORIG_RUNNING" = 1 ] && [ -n "$ORIG_PROFILE" ]; then
-    qwen-server start "$ORIG_PROFILE" >/dev/null 2>&1 || true
+  if [ "$STOPPED_FOR_KL" = 1 ]; then
+    if [ "$ORIG_RUNNING" = 1 ] && [ -n "$ORIG_PROFILE" ]; then
+      "$QS" start "$ORIG_PROFILE" >/dev/null 2>&1 || true
+    else
+      "$QS" stop >/dev/null 2>&1 || true
+      [ -z "$ORIG_PROFILE" ] || printf '%s\n' "$ORIG_PROFILE" >"$PROFILE_STATE" 2>/dev/null || true
+    fi
   fi
+  [ -z "$SMOKE_PROFILE" ] || rm -f "$HOME/.local/share/llm-models/profiles/$SMOKE_PROFILE.conf"
   if [ "${COS_TRAIN_KEEP:-0}" = 1 ]; then echo "kept $TMP"; else rm -rf "$TMP"; fi
 }
 trap cleanup EXIT
@@ -115,7 +125,7 @@ print(f"trained {jid}: steps={result['steps']} loss={result['loss']} max_seq={re
 PY
 
 # Prove the adapter changes the model's distribution: KL divergence of adapter vs base must be measured and nonzero.
-qwen-server stop >/dev/null 2>&1 || true
+"$QS" stop >/dev/null 2>&1 || true
 STOPPED_FOR_KL=1
 KL_JSON=$(python3 - "$REPO" "$COS_TRAIN_HOME" "$JID" <<'PY'
 import json, os, sys
@@ -132,5 +142,63 @@ import json, sys
 r = json.loads(sys.argv[1])
 assert r.get("kl") is not None and r["kl"] > 0, r
 print("adapter changes the model: mean KL from base =", r["kl"], "same top p =", r.get("same_top"))
+PY
+
+# Deploy the adapter with a temporary picker (the installed models/settings stay untouched), start the tuned profile
+# with qwen-server, and check a multi-turn conversation: a related follow-up, an unrelated question and a tool result
+# must each get their own answer, not repeat the first answer.
+SMOKE_NAME="live-smoke-$$"
+SMOKE_PROFILE="tuned-$SMOKE_NAME"
+DEPLOY_JSON=$(python3 - "$REPO" "$COS_TRAIN_HOME" "$JID" "$SMOKE_NAME" <<'PY'
+import json, os, shutil, sys
+repo, state, jid, name = sys.argv[1:]
+sys.path.insert(0, os.path.join(repo, "cartridges", "train"))
+from ct import deploy, paths
+agent = os.path.join(state, "live-agent")
+os.makedirs(agent, exist_ok=True)
+shutil.copy(os.path.join(repo, "pi-agent", "models.json"), os.path.join(agent, "models.json"))
+with open(os.path.join(agent, "settings.json"), "w") as f:
+    json.dump({"defaultProvider": "local", "defaultModel": "qwen3.5-4b-abl"}, f)
+paths.AGENT_DIR = agent
+print(json.dumps(deploy.deploy(jid, name, switch=False)))
+PY
+)
+python3 - "$DEPLOY_JSON" "$SMOKE_PROFILE" <<'PY'
+import json, sys
+entry, profile = json.loads(sys.argv[1]), sys.argv[2]
+assert entry["profile"] == profile, entry
+print("deployed tuned profile", profile)
+PY
+"$QS" start "$SMOKE_PROFILE" >/dev/null
+python3 - "$REPO" "$SMOKE_PROFILE" <<'PY'
+import os, re, sys
+repo, profile = sys.argv[1:]
+sys.path.insert(0, os.path.join(repo, "cartridges", "train"))
+from ct import server
+assert server.healthy(), "the tuned model server is not healthy"
+assert server.running_profile() == profile, (server.running_profile(), profile)
+msgs = [{"role": "system", "content": "Answer each question briefly and accurately."}]
+def ask(prompt):
+    req = [*msgs, {"role": "user", "content": prompt}]
+    reply = server.chat(req, max_tokens=64, temperature=0).strip()
+    assert reply, f"empty reply to {prompt!r}"
+    msgs[:] = req + [{"role": "assistant", "content": reply}]
+    return reply
+r1 = ask("What is the capital of France? Reply with one word.")
+r2 = ask("What is the capital of Italy? Reply with one word.")
+r3 = ask("What is 7 plus 8? Reply with just the number.")
+assert re.search(r"\bparis\b", r1, re.I), r1
+assert re.search(r"\brome\b", r2, re.I) and r2.lower() != r1.lower(), (r1, r2)
+assert "15" in r3 and r3.lower() != r2.lower(), (r2, r3)
+msgs.extend([
+    {"role": "user", "content": "Use the calculator tool to compute 6 times 7."},
+    {"role": "assistant", "content": "", "tool_calls": [{"id": "call_live_1", "type": "function",
+     "function": {"name": "calculator", "arguments": "{\"expression\": \"6 * 7\"}"}}]},
+    {"role": "tool", "tool_call_id": "call_live_1", "name": "calculator", "content": "42"},
+])
+r4 = server.chat(msgs, max_tokens=64, temperature=0).strip()
+assert "42" in r4 and r4.lower() != r3.lower(), (r3, r4)
+assert len({r1.lower(), r2.lower(), r3.lower(), r4.lower()}) == 4, (r1, r2, r3, r4)
+print(f"tuned conversation ok ({profile}): {r1!r} -> {r2!r} -> {r3!r} -> tool {r4!r}")
 PY
 echo "live training smoke passed"

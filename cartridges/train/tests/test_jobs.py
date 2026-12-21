@@ -1,6 +1,7 @@
 """jobs: creating a job from a dataset, the queue, a run with a fake trainer around a stopped model server, the Colab
 bundle and importing its result."""
-import json, os, zipfile
+import hashlib, json, os, zipfile
+from unittest import mock
 
 from ct import dataset, jobs, paths, server
 from tests.base import TrainCase
@@ -142,6 +143,9 @@ class Jobs(TrainCase):
         self.assertTrue({"job.json", "dataset/dpo.jsonl", "dataset/manifest.json", "runner/train_lora.py", "ablation/hooks.py"} <= names)
         portable = json.loads(zipfile.ZipFile(b["zip"]).read("job.json"))
         self.assertEqual((portable["dataset_dir"], portable["model_file"]), ("dataset", "model.gguf"))
+        self.assertEqual(portable["base_identity"]["model"], "model.gguf")
+        manifest = json.loads(zipfile.ZipFile(b["zip"]).read("dataset/manifest.json"))
+        self.assertEqual(manifest["base_identity"]["model"], "model.gguf")
         nb = json.load(open(b["notebook"]))
         self.assertIn(j["base_identity"]["sha256"], "".join(c["source"] for c in nb["cells"]))
 
@@ -197,6 +201,51 @@ class Jobs(TrainCase):
             portable = json.loads(z.read("job.json"))
         self.assertEqual(portable["recipe"]["direction"], "direction.pt")
         self.assertTrue(j["recipe"]["target_modules"].count("o_proj") == 1)
+
+    def test_colab_bundle_hashes_old_session_paths_and_removes_absolute_model_paths(self):
+        ds = self.make_dataset()
+        j = jobs.create("abl", "dpo", ds, target="colab")
+        d = j["dataset_dir"]
+        session = f"{paths.HOME}/pi/sessions/private.jsonl"
+        with open(f"{d}/dpo.jsonl", encoding="utf8") as f:
+            rows = [json.loads(l) for l in f]
+        rows[0]["session"] = session
+        with open(f"{d}/dpo.jsonl", "w", encoding="utf8") as f:
+            for r in rows: f.write(json.dumps(r) + "\n")
+        b = jobs.colab_bundle(j["id"])
+        with zipfile.ZipFile(b["zip"]) as z:
+            data = {n: z.read(n) for n in z.namelist()}
+        self.assertFalse(any(session.encode() in v or paths.HOME.encode() in v for v in data.values()))
+        self.assertFalse(any(self.model.encode() in v for v in data.values()))
+        portable = json.loads(data["job.json"])
+        manifest = json.loads(data["dataset/manifest.json"])
+        first = json.loads(data["dataset/dpo.jsonl"].splitlines()[0])
+        self.assertEqual((portable["base_identity"]["model"], manifest["base_identity"]["model"]), ("model.gguf", "model.gguf"))
+        self.assertEqual(first["session"], dataset.session_key(session))
+        entry = next(f for f in manifest["files"] if f["file"] == "dpo.jsonl")
+        self.assertEqual((entry["bytes"], entry["sha256"]), (len(data["dataset/dpo.jsonl"]), hashlib.sha256(data["dataset/dpo.jsonl"]).hexdigest()))
+
+    def test_venv_python_requires_a_ready_marker_or_legacy_packages_and_make_venv_marks_it(self):
+        py = os.path.join(paths.VENV, "bin", "python")
+        os.makedirs(os.path.dirname(py)); open(py, "w").close(); os.chmod(py, 0o755)
+        self.assertEqual(jobs.venv_python(), "")                            # python exists but packages are unfinished
+        site = os.path.join(paths.VENV, "lib", "python3.12", "site-packages")
+        for pkg in ("torch", "unsloth"): os.makedirs(os.path.join(site, pkg))
+        self.assertEqual(jobs.venv_python(), py)                             # legacy environment with both packages
+        marker = os.path.join(paths.VENV, ".ready")
+        with open(marker, "w") as f: f.write("ready\n")
+        os.rmdir(os.path.join(site, "unsloth"))
+        self.assertEqual(jobs.venv_python(), py)                             # marker counts even if packages moved
+        failed = type("Result", (), {"returncode": 1})()
+        with mock.patch.object(jobs.shutil, "which", return_value="/usr/bin/uv"), \
+             mock.patch.object(jobs.subprocess, "run", return_value=failed):
+            self.assertFalse(jobs.make_venv(log=lambda *_: None))
+        self.assertFalse(os.path.exists(marker))                             # a stale marker is cleared before installing
+        succeeded = type("Result", (), {"returncode": 0})()
+        with mock.patch.object(jobs.shutil, "which", return_value="/usr/bin/uv"), \
+             mock.patch.object(jobs.subprocess, "run", return_value=succeeded):
+            self.assertTrue(jobs.make_venv(log=lambda *_: None))
+        self.assertTrue(os.path.exists(marker))
 
     def test_a_second_worker_leaves_the_queue_to_the_first(self):
         import fcntl

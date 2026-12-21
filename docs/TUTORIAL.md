@@ -70,4 +70,5 @@ The core tour ends with a list of optional live topics, or run `cos tour --more`
 | Check the installation | `/doctor` or `cos-doctor` |
 | Quit / continue later | Ctrl+D; `cos -c` |
 
-See [CHEATSHEET.md](CHEATSHEET.md) for the full reference of slash commands, shortcuts and terminal tools.
+See [CHEATSHEET.md](CHEATSHEET.md) for the full reference of slash commands, shortcuts and terminal tools, and
+[DEVELOPMENT.md](DEVELOPMENT.md) for the architecture and contributor guide.

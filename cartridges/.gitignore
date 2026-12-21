@@ -2,6 +2,8 @@ venv/
 kb/
 evalruns/
 harness/*/build/
+harness/*/.lock
+harness/*/sdkconfig
 __pycache__/
 lookup/bin/lookupd
 lookup/bin/lkbuild

@@ -66,7 +66,7 @@ def named_in(app, asked):
     the form of address: the web app "X" is not named by "explain", nor "HEY" by "hey, can you ..."."""
     if asked is None: return True
     words = apps.norm(route.clean(asked))
-    return f" {apps.norm(app.name)} " in f" {words} " or any(a in words.split() for a in app.aliases())
+    return f" {apps.norm(app.name)} " in f" {words} " or any(a in words.split() for a in app.aliases)
 
 
 def open_app(name, asked=None):
@@ -133,7 +133,7 @@ def volume(cmd):
     sink = verify.sink()
     now = verify.volume(sink) if sink else None
     if now is None: return result("volume", v, error="could not read the volume")
-    level, muted = now
+    level, _ = now
     if v in ("mute", "unmute"):
         # set, not toggled: Omarchy's mute-toggle ignores a second toggle within 250 ms (key-repeat debounce)
         want = v == "mute"
@@ -142,7 +142,7 @@ def volume(cmd):
         return checked("volume", v, after, f"sound {'muted' if want else 'unmuted'}", f"the sound did not {v}")
     want = target_level(v, level, conf.VOLUME_STEP, conf.VOLUME_RANGE)
     if want != level: sh.run([conf.VOLUME_CMD, f"{want - level:+d}"])
-    after = settle(lambda: (n := verify.volume(sink)) and n[0], want)
+    after = settle(lambda: verify.volume_level(sink), want)
     return checked("volume", v, after, f"volume {level}% -> {after[0] if after else '?'}%", f"the volume did not reach {want}%")
 
 
@@ -213,7 +213,8 @@ def apps_list(cmd):
 
 
 def status(cmd):
-    v, b, m = verify.volume(), verify.brightness(), verify.media()
+    sink = verify.sink()
+    v, b, m = verify.volume(sink) if sink else None, verify.brightness(), verify.media()
     parts = [f"volume {v[0]}%{' (muted)' if v[1] else ''}" if v else "volume unknown", f"brightness {b}%" if b is not None else "brightness unknown",
              (f"media: {m.get('title') or '?'} ({'playing' if m.get('playing') else 'paused'})" if m.get("hasPlayer") else "no media player")]
     return result("status", "", ok=True, verified=True, observation="; ".join(parts))

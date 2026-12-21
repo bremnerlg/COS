@@ -213,7 +213,7 @@ def md_chunks(path):
 
 def rst_chunks(path):
     lines = tidy(open(path, encoding="utf8", errors="replace").read()).split("\n")
-    heads, secs, buf, title = [], [], [], ""
+    secs, buf, title = [], [], ""
     i = 0
     while i < len(lines):
         if i + 1 < len(lines) and lines[i].strip() and re.fullmatch(r"([=\-~^*#+\"'`.])\1{2,}", lines[i + 1].strip()) and len(lines[i + 1].strip()) >= len(lines[i].strip()) - 2:
@@ -242,7 +242,7 @@ def text_chunks(path):
 # --------------------------------------------------------------------------------------------------- driver
 
 def work(job):
-    kind, path, title = job
+    kind, path, _ = job
     try:
         ch, pages = {"pdf": pdf_chunks, "epub": epub_chunks, "md": md_chunks, "idf": rst_chunks}.get(kind, text_chunks)(path)
         return job, ch, pages, None
@@ -275,7 +275,7 @@ def main():
             for f in sorted(fs):
                 if f.endswith(".rst"): jobs.append(("idf", os.path.join(r, f), "ESP-IDF v6.1 docs: " + os.path.join(rel, f)[:-4]))
     os.makedirs(out, exist_ok=True)
-    texts, owner, dup = [], {}, {}
+    owner = {}
     results = []
     with cf.ProcessPoolExecutor(max(2, (os.cpu_count() or 4) - 2)) as ex:
         for r in ex.map(work, jobs, chunksize=1): results.append(r)

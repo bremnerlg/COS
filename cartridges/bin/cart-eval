@@ -120,19 +120,19 @@ def check(it, wd, final):
             if v is None: return False, f"no number in {ans[:60]!r}", ans
             ok = abs(v - ck["value"]) <= ck.get("rtol", 0.01) * abs(ck["value"])
             return ok, f"got {v:g} want {ck['value']:g}", ans
-        rc, out = sh([os.path.join(BIN, "mcheck"), ans, ck["expected"]], timeout=60)
+        _, out = sh([os.path.join(BIN, "mcheck"), ans, ck["expected"]], timeout=60)
         return out.strip().startswith("EQUAL"), f"answer={ans[:60]!r} mcheck: {out.strip()[:40]}", ans
     f = os.path.join(wd, ck["file"])
     if not os.path.exists(f): return False, f"{ck['file']} was not written", ""
     if t == "c_func":
-        rc, out = sh([os.path.join(BIN, "crun"), f, os.path.join(edir, ck["test"])])
+        _, out = sh([os.path.join(BIN, "crun"), f, os.path.join(edir, ck["test"])])
         return "RAN: exit code 0" in out, out.strip().splitlines()[-1][:120] if out.strip() else "no output", ""
     if t == "asm_func":
-        rc, out = sh([os.path.join(BIN, "asm-run"), ck["arch"], f, os.path.join(edir, ck["test"])])
+        _, out = sh([os.path.join(BIN, "asm-run"), ck["arch"], f, os.path.join(edir, ck["test"])])
         last = out.strip().splitlines()[-1] if out.strip() else ""
         return last.startswith("PASS"), last[:120], ""
     if t == "asm_prog":
-        rc, out = sh([os.path.join(BIN, "asm-run"), ck["arch"], f])
+        _, out = sh([os.path.join(BIN, "asm-run"), ck["arch"], f])
         prog = out.split("--- program output ---", 1)[-1].split("--- end ---", 1)[0].strip("\n")
         m = re.search(r"exit code (-?\d+)", out)
         ok = bool(re.search(ck["stdout"], prog, re.M)) and m is not None and int(m.group(1)) == ck["exit"]
@@ -161,11 +161,23 @@ def main(a):
         i = a.index("--snapshot")
         src = a[i + 1] if i + 1 < len(a) and not a[i + 1].startswith("-") else (os.environ.get("COS_AGENT_DIR") or os.path.join(HOME, ".local/share/cos/agent"))
         snap = os.path.join(root, "_config"); os.makedirs(os.path.join(snap, "extensions"), exist_ok=True)
-        for f in glob.glob(os.path.join(src, "extensions", "*.ts")): shutil.copy(f, os.path.join(snap, "extensions"))
+        # Copy the whole extensions tree (top-level files and subdirectory extensions); Pi discovers one level deep.
+        ext_src = os.path.join(src, "extensions")
+        if os.path.isdir(ext_src): shutil.copytree(ext_src, os.path.join(snap, "extensions"), dirs_exist_ok=True)
         if os.path.exists(os.path.join(src, "AGENTS.md")): shutil.copy(os.path.join(src, "AGENTS.md"), snap)
-        extra = ["--no-extensions", "--no-context-files"]
-        for f in sorted(glob.glob(os.path.join(snap, "extensions", "*.ts"))): extra += ["-e", f]
+        extra = ["--no-extensions", "--no-context-files", "--no-skills"]
+        entries = sorted(set(glob.glob(os.path.join(snap, "extensions", "*.ts")) + glob.glob(os.path.join(snap, "extensions", "*.js")) +
+                                 glob.glob(os.path.join(snap, "extensions", "*", "index.ts")) + glob.glob(os.path.join(snap, "extensions", "*", "index.js"))))
+        for f in entries: extra += ["-e", f]
         if os.path.exists(os.path.join(snap, "AGENTS.md")): extra += ["--append-system-prompt", os.path.join(snap, "AGENTS.md")]
+        system_files = [f for f in ("SYSTEM.md", "APPEND_SYSTEM.md") if os.path.exists(os.path.join(src, f))]
+        for f in system_files: shutil.copy(os.path.join(src, f), snap)
+        if "SYSTEM.md" in system_files: extra += ["--system-prompt", open(os.path.join(snap, "SYSTEM.md"), encoding="utf8").read()]
+        # skills are frozen too when the source configuration has them (explicit --skill still works with --no-skills)
+        skills_src = os.path.join(src, "skills")
+        if os.path.isdir(skills_src):
+            shutil.copytree(skills_src, os.path.join(snap, "skills"), dirs_exist_ok=True)
+            extra += ["--skill", os.path.join(snap, "skills")]
         # mode and pack definitions (cartridge.json + PROMPT.md) are frozen too; cartridges.ts reads CART_ROOT
         cart_src = os.path.join(src, "cartridges") if os.path.isdir(os.path.join(src, "cartridges")) else C
         for m in MODULES + ["desktop"]:
@@ -175,7 +187,7 @@ def main(a):
                     d = module_dir(os.path.join(snap, "cartridges"), m)
                     os.makedirs(d, exist_ok=True); shutil.copy(f, os.path.join(d, fn))
         os.environ["CART_ROOT"] = os.path.join(snap, "cartridges")
-        print("snapshot:", ", ".join(os.path.basename(f) for f in glob.glob(os.path.join(snap, "extensions", "*.ts"))))
+        print("snapshot:", ", ".join(os.path.relpath(f, os.path.join(snap, "extensions")) for f in entries))
     items = load_items(mods, "--quick" in a, ids, opt("--set", "core"))
     res_path = os.path.join(root, "results.jsonl")
     results = []
@@ -208,9 +220,9 @@ def main(a):
         if recheck: secs = prev.get(it["id"], secs)
         final, tools, searches, out_tok, ctx = parse_events(ev) if os.path.exists(ev) else ("", 0, 0, 0, 0)
         try:
-            ok, why, ans = check(it, wd, final)
+            ok, why, _ = check(it, wd, final)
         except Exception as e:
-            ok, why, ans = False, f"checker error: {e}", ""
+            ok, why = False, f"checker error: {e}"
         ok, why = search_limit(it, searches, ok, why)
         r = {"id": it["id"], "module": it["module"], "pass": ok, "why": why, "secs": secs, "tools": tools,
              "out_tokens": out_tok, "ctx_tokens": ctx}

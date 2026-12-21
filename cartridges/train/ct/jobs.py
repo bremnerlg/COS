@@ -9,7 +9,7 @@ Local jobs run one at a time from a queue, the way cos-job runs research: a work
 queued job. Training needs the whole GPU, so the worker stops the model server first (the caller asked the person) and
 starts the same profile again afterwards.
 """
-import fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, time, zipfile
+import fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, zipfile
 
 from . import dataset, paths, server, store
 
@@ -61,12 +61,12 @@ def all_jobs():
     return [load(j) for j in ids if os.path.exists(os.path.join(job_dir(j), "job.json"))]
 
 
-def create(slot, method, ds_id, target="local", **kw):
+def create(slot, method, ds_id, target="local", manifest=None, **kw):
     """Make a job from a dataset; its base identity must be the one the dataset was built for and a direction file,
     when given, must exist (it is stored as an absolute path so the detached worker can load it). Returns the record."""
     if method not in ("sft", "dpo"): raise ValueError("method is sft or dpo")
     if target not in ("local", "colab"): raise ValueError("target is local or colab")
-    manifest = dataset.load(ds_id)
+    manifest = manifest or dataset.load(ds_id)
     if manifest["slot"] != slot: raise ValueError(f"{ds_id} was built for {manifest['slot']}, not {slot}")
     rows = {f["file"]: f["rows"] for f in manifest["files"]}
     if not rows.get(f"{method}.jsonl"): raise ValueError(f"{ds_id} has no {method} records to train on")
@@ -90,9 +90,15 @@ def create(slot, method, ds_id, target="local", **kw):
 
 
 def venv_python():
-    """The trainer venv's python, or "" when the venv is not made yet."""
+    """The trainer venv's python, or "" when the venv is not ready yet. A completed environment (marker written after
+    its pinned packages installed) or a legacy environment with the key packages present counts as ready."""
     p = os.path.join(paths.VENV, "bin", "python")
-    return p if os.access(p, os.X_OK) else ""
+    if not os.access(p, os.X_OK): return ""
+    if os.path.isfile(os.path.join(paths.VENV, ".ready")): return p
+    import glob
+    site = glob.glob(os.path.join(paths.VENV, "lib", "python*", "site-packages"))
+    if any(os.path.isdir(os.path.join(d, "torch")) and os.path.isdir(os.path.join(d, "unsloth")) for d in site): return p
+    return ""
 
 
 def make_venv(log=print):
@@ -101,12 +107,16 @@ def make_venv(log=print):
     if not shutil.which("uv"):
         log("uv is missing: install it with omarchy-pkg-add uv"); return False
     log(f"making the trainer's environment in {paths.VENV} (PyTorch, Unsloth; several GB) ...")
+    marker = os.path.join(paths.VENV, ".ready")
+    try: os.remove(marker)
+    except OSError: pass
     steps = [["uv", "venv", "--python", PYTHON_VERSION, paths.VENV],
              ["uv", "pip", "install", "--python", os.path.join(paths.VENV, "bin", "python"), "--require-hashes",
               "-r", REQUIREMENTS]]
     for cmd in steps:
         if subprocess.run(cmd).returncode != 0:
             log(f"failed: {' '.join(cmd)}"); return False
+    with open(marker, "w", encoding="utf8") as f: f.write("ready\n")
     return bool(venv_python())
 
 
@@ -213,21 +223,51 @@ def run_one(jid, trainer=None):
     return job
 
 
+def add_dataset_to_bundle(z, job):
+    """Add the job's dataset to zip Z with session paths hashed (also for datasets built before sessions were hashed)
+    and the manifest's base model path made portable; update the manifest's file hashes when rows changed."""
+    d = job["dataset_dir"]
+    with open(os.path.join(d, "manifest.json"), encoding="utf8") as f:
+        manifest = json.load(f)
+    entries = {fl["file"]: fl for fl in manifest.get("files", [])}
+    for name in sorted(os.listdir(d)):
+        path = os.path.join(d, name)
+        if name == "manifest.json" or not os.path.isfile(path): continue
+        if name in entries and name.endswith(".jsonl"):
+            lines = []
+            with open(path, encoding="utf8") as f:
+                for line in f:
+                    try: row = json.loads(line)
+                    except ValueError: lines.append(line); continue
+                    if isinstance(row, dict) and "session" in row:
+                        row["session"] = dataset.session_key(row["session"])
+                    lines.append(json.dumps(row, ensure_ascii=False) + "\n")
+            data = "".join(lines).encode("utf8")
+            z.writestr(f"dataset/{name}", data)
+            entries[name].update(rows=sum(1 for l in lines if l.strip()), bytes=len(data),
+                                 sha256=hashlib.sha256(data).hexdigest())
+        else:
+            z.write(path, f"dataset/{name}")
+    if isinstance(manifest.get("base_identity"), dict):
+        manifest["base_identity"] = {**manifest["base_identity"], "model": "model.gguf"}
+    z.writestr("dataset/manifest.json", json.dumps(manifest, indent=1))
+
+
 def colab_bundle(jid):
-    """Write the job's Colab bundle: a zip with the redacted dataset, the runner, the ablation code and job.json (its
-    paths made relative), plus the notebook that uses it. Returns {"zip", "notebook", "bytes"}. Nothing is uploaded:
-    the person uploads the zip to Colab themselves."""
+    """Write the job's Colab bundle: a zip with the redacted dataset (no session paths or absolute model path), the
+    runner, the ablation code and job.json (its paths made relative), plus the notebook that uses it. Returns
+    {"zip", "notebook", "bytes"}. Nothing is uploaded: the person uploads the zip to Colab themselves."""
     job = load(jid)
     d = job_dir(jid)
     out = os.path.join(d, "colab")
     os.makedirs(out, exist_ok=True)
     zpath = os.path.join(out, f"cos-train-{jid}.zip")
     portable = {**job, "dataset_dir": "dataset", "model_file": "model.gguf",
+                "base_identity": {**job["base_identity"], "model": "model.gguf"},
                 "recipe": {**job["recipe"], "direction": "direction.pt" if job["recipe"].get("direction") else ""}}
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("job.json", json.dumps(portable, indent=1))
-        for f in os.listdir(job["dataset_dir"]):
-            z.write(os.path.join(job["dataset_dir"], f), f"dataset/{f}")
+        add_dataset_to_bundle(z, job)
         z.write(RUNNER, "runner/train_lora.py")
         for f in ("__init__.py", "maths.py", "hooks.py", "selftest.py"):
             z.write(os.path.join(ROOT, "ablation", f), f"ablation/{f}")

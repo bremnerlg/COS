@@ -9,6 +9,8 @@ t_fetch_download_resume_verify() { stub curl 'for a; do [ "$p" = -o ] && o=$a; p
   stub curl 'for a; do [ "$p" = -o ] && o=$a; p=$a; done; printf bad >"$o"'; fails fetch http://x/f "$TMP/d/g" 00; [ -f "$TMP/d/g.bad" ]; }
 t_fetch_seed_and_no_source() { mkdir -p "$TMP/seed"; printf abc >"$TMP/seed/m.gguf"; ENCY_SEED_DIR="$TMP/seed"
   fetch - "$TMP/m/m.gguf" "" 2>/dev/null; eq "$(cat "$TMP/m/m.gguf")" abc; ENCY_SEED_DIR=""; fails fetch - "$TMP/m/n.gguf" ""
+  mkdir -p "$TMP/seed2"; printf abc >"$TMP/seed2/m.gguf"; ENCY_SEED_DIR="$TMP/seed2"; : >"$TMP/notadir"
+  fails fetch - "$TMP/notadir/dest" ""; ENCY_SEED_DIR=""
   ENCY_RETRY_SLEEP=0; hide curl; stub wget 'for a; do case $a in -O) n=1;; *) [ "${n:-}" = 1 ] && { printf w >"$a"; n=; };; esac; done; true'; fetch http://x "$TMP/w/f" "" 2>/dev/null; eq "$(cat "$TMP/w/f")" w; }
 t_kiwix_latest_picks_newest() {
   html='<a href="wikipedia_en_all_nopic_2026-01.zim">x</a> <a href="wikipedia_en_all_nopic_2026-08.zim">y</a> <a href="wikipedia_en_all_maxi_2026-09.zim">z</a>'

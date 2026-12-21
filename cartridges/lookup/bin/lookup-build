@@ -66,20 +66,26 @@ do_publish() {
   local k="$1" d="$INDEX/$1" b="$BUILD/$1" z=""
   if [[ "$(kind_of "$k")" != bk ]]; then
     z="$(zim_of "$k")"
-    [[ "$(cat "$b/zim.uuid")" == "$(uuid_of "$z")" ]] || { echo "$k: build belongs to another archive version"; return 1; }
+    [[ -f "$b/zim.uuid" && "$(cat "$b/zim.uuid")" == "$(uuid_of "$z")" ]] || { echo "$k: build belongs to another archive version"; return 1; }
+  fi
+  local have_vec=0
+  if [[ -f "$b/ids.u32" || -f "$b/vec1.bin" ]]; then
+    [[ -f "$b/ids.u32" && -f "$b/vec1.bin" ]] || { echo "$k: incomplete vector files, not published"; return 1; }
+    local want; want=$(( $(stat -c %s "$b/ids.u32") / 4 * 48 ))
+    [[ "$(stat -c %s "$b/vec1.bin")" == "$want" ]] || { echo "$k: vectors incomplete, not published"; return 1; }
+    have_vec=1
   fi
   mkdir -p "$d"
   local f
-  # vectors last, so a half-synced copy on another machine is simply "keyword only"
+  # vectors last, so a half-synced copy on another machine is simply "keyword only"; a keyword-only rebuild removes
+  # stale vectors from the destination instead of mixing them with the new text
   for f in books.xapian docs.tsv meta.bin alias.bin inlinks.u32 tags.txt dups.tsv zim.uuid mean.f32 ids.u32 bonus.u8 vec1.bin; do
+    case "$f" in vec1.bin|ids.u32|mean.f32|bonus.u8) [[ "$have_vec" = 1 ]] || continue ;; esac
     [[ -f "$b/$f" ]] || continue
-    if [[ "$f" == vec1.bin ]]; then
-      local want; want=$(( $(stat -c %s "$b/ids.u32") / 4 * 48 ))
-      [[ "$(stat -c %s "$b/vec1.bin")" == "$want" ]] || { echo "$k: vectors incomplete, not published"; continue; }
-    fi
     if [[ -f "$d/$f" ]] && cmp -s "$b/$f" "$d/$f"; then continue; fi
     cp "$b/$f" "$BUILD/.publish.$k.$f" && mv -f "$BUILD/.publish.$k.$f" "$d/$f"
   done
+  if [[ "$have_vec" != 1 ]]; then rm -f "$d"/{vec1.bin,ids.u32,mean.f32,bonus.u8}; fi
   "$PY" -I - "$k" "$d" "${z:-none}" "$MODELS" "$EMB" <<'PY'
 import hashlib, json, os, sys, time
 k, d, z, models, emb = sys.argv[1:]
@@ -105,15 +111,52 @@ PY
   pkill -x lookupd 2>/dev/null || true       # the next lookup starts it again with the new files
 }
 
-current() {  # published index matches the archive and has vectors
-  [[ "$(kind_of "$1")" == bk ]] && { [[ -f "$INDEX/$1/books.xapian" && -f "$INDEX/$1/vec1.bin" ]]; return; }
-  local z; z="$(zim_of "$1")"; [[ -n "$z" && -f "$INDEX/$1/zim.uuid" && -f "$INDEX/$1/vec1.bin" ]] && [[ "$(cat "$INDEX/$1/zim.uuid")" == "$(uuid_of "$z")" ]]
+published_keyword() {  # the destination has a keyword index for this archive (vectors are checked by current)
+  local k=$1
+  if [[ "$(kind_of "$k")" == bk ]]; then [[ -f "$INDEX/$k/books.xapian" ]]; return; fi
+  local z; z="$(zim_of "$k")"
+  [[ -n "$z" && -f "$INDEX/$k/zim.uuid" ]] || return 1
+  [[ "$(cat "$INDEX/$k/zim.uuid")" == "$(uuid_of "$z")" ]] || return 1
+  case "$(kind_of "$k")" in se) [[ -f "$INDEX/$k/meta.bin" ]] ;; wp) [[ -f "$INDEX/$k/alias.bin" ]] ;; esac
+}
+
+manifest_num() { sed -n "s/.*\"$2\": *\\([0-9][0-9]*\\).*/\\1/p" "$1" | head -1; }
+
+current() {  # published keyword index matches the archive, vectors are complete, and the manifest agrees with the files
+  local k=$1 d="$INDEX/$1"
+  published_keyword "$k" || return 1
+  [[ -f "$d/vec1.bin" && -f "$d/ids.u32" && -f "$d/manifest.json" ]] || return 1
+  local ids vec rows
+  ids=$(( $(stat -c %s "$d/ids.u32") / 4 )); vec=$(( $(stat -c %s "$d/vec1.bin") / 48 ))
+  [[ $ids -gt 0 && $vec -eq $ids ]] || return 1
+  [[ "$(manifest_num "$d/manifest.json" vectors)" == "$vec" ]] || return 1
+  if [[ -f "$d/meta.bin" ]]; then
+    rows=$(( $(stat -c %s "$d/meta.bin") / 24 ))
+    [[ "$(manifest_num "$d/manifest.json" meta_rows)" == "$rows" ]] || return 1
+  fi
+  if [[ -f "$d/alias.bin" ]]; then
+    rows=$(( $(stat -c %s "$d/alias.bin") / 16 ))
+    [[ "$(manifest_num "$d/manifest.json" alias_rows)" == "$rows" ]] || return 1
+  fi
+  return 0
+}
+
+do_all() {
+  local k ran_pass
+  for k in ${*:-$(keys)}; do
+    current "$k" && { echo "$k: up to date"; continue; }
+    # a published keyword index with resumable scratch text can finish embedding without redoing the pass
+    ran_pass=0
+    if ! published_keyword "$k" || [[ ! -f "$BUILD/$k/text.tsv" ]]; then do_pass "$k"; ran_pass=1; fi
+    if [[ "$ran_pass" = 1 ]]; then do_publish "$k"; fi
+    do_embed "$k"; do_publish "$k"
+  done
 }
 
 cmd="${1:-status}"; shift || true
 case "$cmd" in
   pass|embed|publish) for k in "$@"; do "do_$cmd" "$k"; done ;;
-  all) for k in ${*:-$(keys)}; do current "$k" && { echo "$k: up to date"; continue; }; do_pass "$k"; do_publish "$k"; do_embed "$k"; do_publish "$k"; done ;;
+  all) do_all "$@" ;;
   clean) for k in "$@"; do current "$k" && rm -f "$BUILD/$k"/{text.tsv,chunks.tsv,vec1.bin,books.xapian} && echo "$k: scratch removed" || echo "$k: not published yet, kept"; done ;;
   status) for k in $(keys); do z="$(zim_of "$k")"; [[ "$(kind_of "$k")" == bk ]] && z=books; if [[ -z "$z" ]]; then echo "$k: no archive"; elif current "$k"; then echo "$k: up to date ($(basename "$z"))"; else echo "$k: needs building ($(basename "$z"))"; fi; done ;;
   *) sed -n '2,12p' "$0"; exit 2 ;;

@@ -22,16 +22,21 @@ fetch() {
   if [ -f "$dest" ] && sha_ok "$dest" "$sha"; then log "ok (present): $name"; return 0; fi
   seed="${ENCY_SEED_DIR:-}/$name"
   if [ -n "${ENCY_SEED_DIR:-}" ] && [ -f "$seed" ]; then
-    run mkdir -p "$(dirname "$dest")"; run cp "$seed" "$dest"
+    run mkdir -p "$(dirname "$dest")" || return 1
+    run cp "$seed" "$dest" || return 1
   else
     [ -n "$url" ] && [ "$url" != - ] || die "no download source for $name (put it in a seed dir: --seed DIR)"
-    run mkdir -p "$(dirname "$dest")"
+    run mkdir -p "$(dirname "$dest")" || return 1
     if have curl; then retry 5 run curl -fL --http1.1 -C - --retry 3 -o "$dest.part" "$url" || die "download failed: $url"
     else retry 5 run wget -c -O "$dest.part" "$url" || die "download failed: $url"; fi
-    run mv "$dest.part" "$dest"
+    run mv "$dest.part" "$dest" || return 1
   fi
   [ "$ENCY_DRY_RUN" = 1 ] && return 0
-  sha_ok "$dest" "$sha" || { mv "$dest" "$dest.bad"; die "checksum mismatch for $name (kept as $name.bad)"; }
+  if ! sha_ok "$dest" "$sha"; then
+    mv "$dest" "$dest.bad" || true
+    die "checksum mismatch for $name (kept as $name.bad)"
+  fi
+  return 0
 }
 
 # kiwix_latest DIR_URL PREFIX: newest "PREFIX_YYYY-MM.zim" in a download.kiwix.org listing (stdin = HTML if no URL)

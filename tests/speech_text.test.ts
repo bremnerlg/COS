@@ -157,6 +157,18 @@ test("text that only looks like a tag is kept", () => {
   assert.deepEqual(stream("Use a < b. It ends with <thi", {}, 1), ["Use a b.", "It ends with thi"]);
 });
 
+test("a long line streamed one character at a time matches whole-text chunking", () => {
+  const text = "Use e.g. a 3.3 V rail. " + "no terminator here ".repeat(80) + "Finally done! Next one?";
+  const whole = new SentenceChunker();
+  const expected = [...whole.push(text), ...whole.flush()];
+  const c = new SentenceChunker();
+  const got: string[] = [];
+  for (const ch of text) got.push(...c.push(ch));
+  got.push(...c.flush());
+  assert.deepEqual(got, expected);
+  assert.ok(got.some((s) => s.endsWith("Finally done!")));
+});
+
 test("list numbers are not sentences of their own", () => {
   assert.deepEqual(stream("1. Astable mode makes a square wave. 2. Monostable mode makes one pulse.\n", {}, 2),
     ["Astable mode makes a square wave.", "Monostable mode makes one pulse."]);

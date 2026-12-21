@@ -19,6 +19,34 @@ t_wizard_keeps_gpu_answers_when_no_gpu_is_visible() { ENCY_YES=1; ENCY_CONFIG="$
   fails wizard; eq "$(kv_get "$ENCY_CONFIG" BACKEND)" vulkan; eq "$(ls "$TMP" | grep -c '^g.env.bak')" 0
   # a CPU setup, or a new one, goes ahead on the CPU
   printf 'BACKEND=cpu\n' >"$ENCY_CONFIG"; wizard 2>/dev/null; eq "$(kv_get "$ENCY_CONFIG" BACKEND)" cpu; }
+t_wizard_cancel_keeps_answers_and_seeds_previous_values() {
+  laptop; ENCY_CONFIG="$TMP/w.env"; ENCY_PLAIN=1; ENCY_YES=0
+  local old_data="$TMP/old data" old_books="$TMP/old books" new_books="$TMP/new books" seen="$TMP/seen"
+  mkdir -p "$old_books" "$new_books"
+  kv_set "$ENCY_CONFIG" DATA_DIR "$old_data"; kv_set "$ENCY_CONFIG" BOOKS_DIR "$old_books"
+  kv_set "$ENCY_CONFIG" CUSTOM keepme
+  printf '%s\n' "$old_books/a.pdf" >"$ENCY_CONFIG.books"
+  ui_msg() { :; }; ui_yesno() { return 1; }; ui_radio() { echo "$2"; }; ui_menu() { echo "$2"; }
+  ui_checklist() { case "$1" in Assistants*) echo core ;; *) echo "" ;; esac; }
+  pick_dir() { printf '%s\n' "$2" >>"$seen"; echo "$new_books"; }
+  ui_input() { printf '%s\n' "$2" >>"$seen"; echo "$TMP/new data"; }
+  ( wizard ) >/dev/null 2>&1 || true
+  eq "$(kv_get "$ENCY_CONFIG" CUSTOM)" keepme
+  eq "$(kv_get "$ENCY_CONFIG" DATA_DIR)" "$old_data"
+  eq "$(kv_get "$ENCY_CONFIG" BOOKS_DIR)" "$old_books"
+  eq "$(cat "$ENCY_CONFIG.books")" "$old_books/a.pdf"
+  has "$(cat "$seen")" "$old_books"; has "$(cat "$seen")" "$old_data"
+  fails ls "$TMP"/w.env.new.*
+  # accepting the wizard keeps hand-set keys and writes the new answers together with the sidecar
+  ui_yesno() { return 0; }; ui_checklist() { case "$1" in Assistants*) echo core ;; Options*) echo "" ;; *) echo "" ;; esac; }
+  pick_dir() { echo "$new_books"; }; ui_input() { echo "$TMP/new data"; }
+  ( wizard ) >/dev/null 2>&1
+  eq "$(kv_get "$ENCY_CONFIG" CUSTOM)" keepme
+  eq "$(kv_get "$ENCY_CONFIG" DATA_DIR)" "$TMP/new data"
+  eq "$(kv_get "$ENCY_CONFIG" BOOKS_DIR)" "$new_books"
+  eq "$(cat "$ENCY_CONFIG.books")" "$old_books/a.pdf"
+}
+
 t_main_options_and_dry_run_install() { out=$(main --help); has "$out" "--seed"; has "$out" "existing Kiwix"; fails main --bogus
   laptop; fails main --config; fails main --seed; has "$(main check 2>&1)" "1. NVIDIA Test GPU: 4.0 GB VRAM, CUDA 13"
   ENCY_CONFIG="$TMP/none.env"; fails main --config "$TMP/none.env"

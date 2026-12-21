@@ -107,6 +107,7 @@ function fakePi(noteText: string) {
   const commands = new Map<string, any>();
   const tools: any[] = [];
   let active = ["read", "bash"];
+  let activeSets = 0;
   const execs: string[][] = [];
   const execOpts: any[] = [];
   let currentNote = noteText;
@@ -115,14 +116,14 @@ function fakePi(noteText: string) {
     events: { on: (n: string, h: any) => bus.set(n, h), emit: (n: string, d: any) => bus.get(n)?.(d) },
     registerCommand: (n: string, c: any) => commands.set(n, c),
     registerTool: (t: any) => tools.push(t),
-    getActiveTools: () => active, setActiveTools: (t: string[]) => { active = t; },
+    getActiveTools: () => active, setActiveTools: (t: string[]) => { active = t; activeSets += 1; },
     exec: async (_c: string, args: string[], opts?: any) => {
       execs.push(args); execOpts.push(opts);
       return { code: 0, stdout: args[1] === "note" ? currentNote : '{"id": "rule-1"}', stderr: "" };
     },
   };
   const emit = async (n: string, e: any = {}, ctx: any = {}) => { let r; for (const h of handlers.get(n) ?? []) r = (await h(e, ctx)) ?? r; return r; };
-  return { pi, emit, commands, tools, active: () => active, execs, execOpts, setNote: (t: string) => { currentNote = t; } };
+  return { pi, emit, commands, tools, active: () => active, activeSets: () => activeSets, execs, execOpts, setNote: (t: string) => { currentNote = t; } };
 }
 
 test("the note goes once per session and again after compaction; train tools only in the train mode; /good records", async () => {
@@ -140,6 +141,9 @@ test("the note goes once per session and again after compaction; train tools onl
   assert.ok(f.active().includes("rule_test") && f.active().includes("read"));
   f.pi.events.emit("cos:mode", { mode: "quick", packs: ["electronics"] });
   assert.ok(!f.active().includes("rule_test") && f.active().includes("read"));
+  const sets = f.activeSets();
+  f.pi.events.emit("cos:mode", { mode: "quick", packs: ["electronics"] });
+  assert.equal(f.activeSets(), sets);                                  // no redundant tool-list updates
 
   const notes: string[] = [];
   const ctx = { model: { id: "qwen3.5-4b-abl" }, sessionManager: { getSessionFile: () => "/s/2.jsonl" }, hasUI: false,
@@ -153,7 +157,8 @@ test("the note goes once per session and again after compaction; train tools onl
   await f.commands.get("bad").handler("too long", ctx);
   const saved = JSON.parse(readFileSync(logic.FEEDBACK_FILE, "utf8").trim().split("\n").at(-1)!);
   assert.deepEqual([saved.rating, saved.note, saved.prompt, saved.reply, saved.mode, saved.packs, saved.searched, saved.session],
-    ["bad", "too long", "Explain this.", "It means X [1].", "quick", ["electronics"], true, "/s/2.jsonl"]);
+    ["bad", "too long", "Explain this.", "It means X [1].", "quick", ["electronics"], true, logic.sessionKey("/s/2.jsonl")]);
+  assert.match(saved.session, /^s-[0-9a-f]{16}$/);                  // the session file path itself is never stored
 });
 
 test("an updated rule note replaces the earlier one, and retiring the last rule clears it", async () => {

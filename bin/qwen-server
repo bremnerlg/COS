@@ -5,12 +5,14 @@
 #  which blocked the GPU for minutes after every Esc/timeout; llama-server stops within ~1 s.)
 #
 # Usage: qwen-server start [PROFILE]   start (default profile: core); no-op if already running
-#        qwen-server switch PROFILE    restart with another profile (e.g. core-mtp16k, deep)
+#        qwen-server switch PROFILE    restart with another profile (e.g. core, fast, abl, uabl, tuned-NAME)
 #        qwen-server stop | restart | status | profiles | log
 #        qwen-server idle [SECONDS]    wait until no request is being processed (exit 1 if still busy)
 #
 # Profile files: one "flag value" or "flag" per line -> --flag value. Optional directives:
 #   # require-free-vram-mib N      # require-free-ram-mib N
+# A profile with a "lora PATH" line always gets --no-cache-prompt and --cache-ram 0: llama.cpp can reuse a mismatched
+# cached prefix with a LoRA adapter and repeat an earlier answer.
 #
 # The server takes requests only with the key in ~/.config/cos/server.key (made on the first start, readable by this
 # user only), so web pages in a browser cannot use it; /health stays open. Clients send "Authorization: Bearer KEY".
@@ -22,8 +24,10 @@ PROFILES="$HOME/.local/share/llm-models/profiles"
 PORT="${QWEN_PORT:-9931}"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/qwen-server"
 PIDFILE="$STATE/pid"; LOG="$STATE/server.log"; PROFFILE="$STATE/profile"
-# where a slot's state is parked while another job (a lookup) uses the model; in RAM, and private to this user
-SLOTS="${XDG_RUNTIME_DIR:-/tmp}/qwen-server-slots"
+# where a slot's state is parked while another job (a lookup) uses the model; in RAM, and private to this user.
+# Without XDG_RUNTIME_DIR the fallback is the private per-uid /tmp/cos-<uid>, matching lookup's SLOT_DIR.
+SLOTS_RUNTIME="${XDG_RUNTIME_DIR:-/tmp/cos-$(id -u)}"
+SLOTS="$SLOTS_RUNTIME/qwen-server-slots"
 KEYFILE="${COS_SERVER_KEY:-$HOME/.config/cos/server.key}"
 DEFAULT_PROFILE=core
 [[ -f "$PROFILES/core.conf" ]] || DEFAULT_PROFILE=$(ls "$PROFILES" 2>/dev/null | sed -n 's/\.conf$//p' | head -1 || true)
@@ -32,9 +36,17 @@ mkdir -p "$STATE"
 server_pids() { pgrep -f "^$LLAMA_DIR/llama" || true; }
 running() { [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
 healthy() { curl -sf --max-time 2 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q -E '"ok"|sleep'; }
-free_vram_mib() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' '; }
+free_vram_mib() {  # empty when there is no NVIDIA tool (a CPU or non-NVIDIA install)
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | sed -n '1p' | tr -d ' \r' || true
+  fi
+}
 free_ram_mib() { awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo; }
-gpu_apps() { nvidia-smi 2>/dev/null | awk '/Processes:/{p=1} p && /MiB/ {print "  " $0}'; }
+gpu_apps() {
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    nvidia-smi 2>/dev/null | awk '/Processes:/{p=1} p && /MiB/ {print "  " $0}' || true
+  fi
+}
 make_key() {  # the server key, made once: 32 random characters in a file only this user can read
   [[ -s "$KEYFILE" ]] && return
   mkdir -p "$(dirname "$KEYFILE")"
@@ -44,12 +56,15 @@ auth() { printf 'Authorization: Bearer %s' "$(cat "$KEYFILE" 2>/dev/null)"; }
 directive() { { grep -E "^#\s*$2\s+[0-9]+" "$1" 2>/dev/null || true; } | awk '{print $3}' | head -1; }
 
 profile_args() {  # print one argument per line
-  local f="$PROFILES/$1.conf" key rest
+  local f="$PROFILES/$1.conf" key rest lora=0
   [[ -f "$f" ]] || { echo "unknown profile '$1' (see: qwen-server profiles)" >&2; return 1; }
-  while read -r key rest; do
+  if grep -Eq '^[[:space:]]*lora([[:space:]]|$)' "$f" 2>/dev/null; then lora=1; fi
+  while read -r key rest || [[ -n "$key" ]]; do
     [[ -z "$key" || "$key" == \#* ]] && continue
+    if (( lora )) && [[ "$key" == cache-prompt || "$key" == no-cache-prompt || "$key" == cache-ram ]]; then continue; fi
     printf '%s\n' "--$key"; [[ -n "$rest" ]] && printf '%s\n' "$rest"
-  done < "$f"
+  done <"$f"
+  if (( lora )); then printf '%s\n' --no-cache-prompt --cache-ram 0; fi
 }
 
 stop() {
@@ -66,6 +81,17 @@ start() {
   if running && healthy; then
     if [[ -z "$prof" || "$prof" == "$(cat "$PROFFILE" 2>/dev/null)" ]]; then
       echo "already running ($(cat "$PROFFILE" 2>/dev/null), pid $(cat "$PIDFILE")) on :$PORT"; return; fi
+  elif running; then
+    # a server that is still loading is alive but not healthy yet: wait for it instead of killing and restarting it
+    local cur; cur=$(cat "$PROFFILE" 2>/dev/null || true)
+    if [[ -z "$prof" || "$prof" == "$cur" ]]; then
+      for _ in $(seq 240); do
+        if healthy; then echo "already running ($cur, pid $(cat "$PIDFILE")) on :$PORT"; return 0; fi
+        running || break
+        sleep 1
+      done
+      if running; then echo "server is still loading ($cur, pid $(cat "$PIDFILE")) on :$PORT"; return 1; fi
+    fi
   fi
   prof="${prof:-$DEFAULT_PROFILE}"
   mapfile -t args < <(profile_args "$prof") || exit 1
@@ -78,17 +104,24 @@ start() {
   fi
   local need_ram need_vram free
   need_ram=$(directive "$PROFILES/$prof.conf" require-free-ram-mib); need_vram=$(directive "$PROFILES/$prof.conf" require-free-vram-mib)
-  if [[ -n "$need_ram" && "$(free_ram_mib)" -lt "$need_ram" ]]; then
-    echo "not starting '$prof': it needs ${need_ram} MiB free RAM but only $(free_ram_mib) MiB is available (close other programs or models)"; exit 3
+  free=$(free_ram_mib)
+  if [[ -n "$need_ram" && "$free" =~ ^[0-9]+$ && "$free" -lt "$need_ram" ]]; then
+    echo "not starting '$prof': it needs ${need_ram} MiB free RAM but only $free MiB is available (close other programs or models)"; exit 3
   fi
   free=$(free_vram_mib); need_vram=${need_vram:-3600}
-  if [[ -n "$free" && "$free" -lt "$need_vram" ]]; then
+  if [[ "$free" =~ ^[0-9]+$ && "$free" -lt "$need_vram" ]]; then
     echo "warning: only ${free} MiB VRAM free; profile '$prof' needs ~${need_vram} MiB. Programs using the GPU:"; gpu_apps
   fi
   local park=()
   # parking needs a folder only this user can reach: another user's (or a link) in a shared /tmp is not used
-  mkdir -p -m 700 "$SLOTS" 2>/dev/null || true
-  if [[ -d "$SLOTS" && ! -L "$SLOTS" && -O "$SLOTS" ]]; then chmod 700 "$SLOTS"; park=(--slot-save-path "$SLOTS"); fi
+  if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then mkdir -m 700 "$SLOTS_RUNTIME" 2>/dev/null || true; fi
+  if [[ -d "$SLOTS_RUNTIME" && ! -L "$SLOTS_RUNTIME" && -O "$SLOTS_RUNTIME" ]] \
+    && { [[ -n "${XDG_RUNTIME_DIR:-}" ]] || [[ "$(stat -c %a "$SLOTS_RUNTIME")" = 700 ]]; }; then
+    mkdir -p -m 700 "$SLOTS" 2>/dev/null || true
+  fi
+  if [[ -d "$SLOTS" && ! -L "$SLOTS" && -O "$SLOTS" && -d "$SLOTS_RUNTIME" && ! -L "$SLOTS_RUNTIME" ]]; then
+    chmod 700 "$SLOTS"; park=(--slot-save-path "$SLOTS")
+  fi
   LD_LIBRARY_PATH="$LLAMA_DIR" nohup "$LLAMA_DIR/llama-server" "${args[@]}" "${park[@]}" --host 127.0.0.1 --port "$PORT" >"$LOG" 2>&1 9>&- &
   echo $! >"$PIDFILE"; echo "$prof" >"$PROFFILE"
   for _ in $(seq 240); do
@@ -124,7 +157,10 @@ esac
 
 case "${1:-start}" in
   start) start "${2:-}" ;;
-  switch) [[ -n "${2:-}" ]] || { echo "usage: qwen-server switch PROFILE"; exit 2; }; stop >/dev/null; start "$2" ;;
+  switch) [[ -n "${2:-}" ]] || { echo "usage: qwen-server switch PROFILE"; exit 2; }
+    if running && healthy && [[ "$(cat "$PROFFILE" 2>/dev/null)" == "$2" ]]; then
+      echo "already running ($2, pid $(cat "$PIDFILE")) on :$PORT"; exit 0; fi
+    stop >/dev/null; start "$2" ;;
   stop) stop ;;
   restart) p=$(cat "$PROFFILE" 2>/dev/null || echo "$DEFAULT_PROFILE"); stop >/dev/null; start "$p" ;;
   status)

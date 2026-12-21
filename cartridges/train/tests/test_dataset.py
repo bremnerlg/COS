@@ -35,6 +35,16 @@ class Dataset(TrainCase):
         t = dataset.redact(f"mail me@example.org, file {paths.HOME}/notes/a.md, key {'k' * 32}, token sk-{'a' * 20}")
         self.assertEqual(t, "mail [email], file ~/notes/a.md, key [key], token [secret]")
 
+    def test_session_file_paths_are_hashed_before_rows_are_stored(self):
+        path = f"{paths.HOME}/.local/share/cos/pi/sessions/private-name.jsonl"
+        self.feedback({"session": path, "prompt": "q", "reply": "a"})
+        sft, _, _ = dataset.records_from_feedback("abl")
+        self.assertEqual(sft[0]["session"], dataset.session_key(path))
+        self.assertTrue(sft[0]["session"].startswith("s-"))
+        self.assertNotIn("private-name", sft[0]["session"])
+        self.assertEqual(dataset.session_key(path), sft[0]["session"])
+        self.assertEqual(dataset.session_key("self-prompt-1"), "self-prompt-1")
+
     def test_duplicates_are_dropped_and_the_holdout_keeps_whole_sessions(self):
         self.feedback(*[{"session": f"sess{i % 12}", "prompt": f"q{i}", "reply": f"a{i}"} for i in range(24)], {"prompt": "q0", "reply": "a0", "session": "x"})
         m = dataset.build("abl", identity={"profile": "abl", "model": self.model, "sha256": "abc"})

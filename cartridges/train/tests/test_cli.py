@@ -27,6 +27,7 @@ printf 'GGUF%s' '0123456789' >"$d/adapter/a.gguf"
 printf '{"ok":true,"adapter":"%s/adapter/a.gguf","steps":2,"seconds_per_step":0.5,"peak_vram_mib":120,"loss":0.25,"max_seq_length":256}\n' "$d" >"$d/result.json"
 """)
         os.chmod(py, 0o755)
+        with open(os.path.join(paths.VENV, ".ready"), "w") as f: f.write("ready\n")
 
     def test_json_and_text_commands_cover_rules_datasets_jobs_and_status(self):
         self.feedback({"id": "fb-1", "rating": "better", "prompt": "q", "reply": "old", "correction": "new", "session": "s"})
@@ -48,7 +49,7 @@ printf '{"ok":true,"adapter":"%s/adapter/a.gguf","steps":2,"seconds_per_step":0.
         self.assertEqual((code, json.loads(out)["id"]), (0, "job-1"))
         self.fake_trainer_python()
         with mock.patch.object(jobs, "notify"):
-            code, out, err = self.call(["--json", "job", "run", "job-1", "--yes", "--wait"])
+            code, out, _ = self.call(["--json", "job", "run", "job-1", "--yes", "--wait"])
         self.assertEqual(code, 0)
         done = json.loads(out)
         self.assertEqual((done["status"], done["metrics"]["max_seq_length"]), ("trained", 256))

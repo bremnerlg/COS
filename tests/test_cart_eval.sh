@@ -50,6 +50,41 @@ t_library_map_names_esp_idf_only_when_its_docs_are_indexed() {
     '- Your folders, in kb_search (book="NAME" keeps to one): bench notes, proj. Their text is private: never put it in a web search or a web address.'
 }
 
+t_cart_eval_snapshot_copies_nested_extensions_system_prompt_and_skills() {
+  local src="$TMP/agent" base="$TMP/base"
+  mkdir -p "$src/extensions/voice" "$src/skills/demo" "$base/quick/evals"
+  echo 'console.log(1);' >"$src/extensions/top.ts"; echo '// nested' >"$src/extensions/voice/index.ts"
+  echo 'AGENTS' >"$src/AGENTS.md"; echo 'SYSTEM' >"$src/SYSTEM.md"; echo 'skill' >"$src/skills/demo/SKILL.md"
+  echo '{"id":"q1","module":"quick","quick":true,"prompt":"hi","check":{"type":"regex","patterns":["x"]}}' >"$base/quick/evals/core.jsonl"
+  out=$(python3 -I - "$ENCY_REPO/cartridges/bin/cart-eval" "$src" "$base" "$TMP/runs" <<'PY' 2>&1
+import importlib.machinery, importlib.util, os, subprocess, sys, types
+loader = importlib.machinery.SourceFileLoader("cart_eval", sys.argv[1])
+spec = importlib.util.spec_from_loader("cart_eval", loader); m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+src, base, runs = (os.path.abspath(x) for x in sys.argv[2:5])
+m.C, m.HOME = base, runs
+calls = []
+orig_run = subprocess.run
+def fake_run(cmd, *a, **k):
+    if cmd and str(cmd[0]).endswith(("qwen-server", "cos")):
+        calls.append([str(x) for x in cmd]); return types.SimpleNamespace(returncode=0)
+    return orig_run(cmd, *a, **k)
+m.subprocess.run = fake_run
+m.main(["--snapshot", src, "--quick", "--ids", "q1", "--label", "snap"])
+cos = next(c for c in calls if c[0].endswith("/cos"))
+snap = os.path.join(m.C, "evalruns", "snap", "_config")
+assert os.path.exists(os.path.join(snap, "extensions", "top.ts")), os.listdir(snap)
+assert os.path.exists(os.path.join(snap, "extensions", "voice", "index.ts"))
+assert os.path.exists(os.path.join(snap, "skills", "demo", "SKILL.md"))
+assert os.path.exists(os.path.join(snap, "SYSTEM.md"))
+assert os.path.join(snap, "extensions", "top.ts") in cos and os.path.join(snap, "extensions", "voice", "index.ts") in cos
+assert "--no-skills" in cos and os.path.join(snap, "skills") in cos
+assert any(x.startswith("SYSTEM") for x in cos)              # --system-prompt contents from SYSTEM.md
+print("SNAPSHOT-OK")
+PY
+) || { echo "$out"; return 1; }
+  has "$out" "SNAPSHOT-OK"
+}
+
 t_cart_eval_counts_searches_and_takes_the_desktop_reply_as_the_answer() {
   ev="$TMP/events.jsonl"
   cat >"$ev" <<'EOF'

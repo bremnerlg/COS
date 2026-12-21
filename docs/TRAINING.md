@@ -22,7 +22,8 @@ The code is the `cos-train` command (`cartridges/train/ct/`), the training exten
 
 **What a record keeps:**
 - Your words and COS's final reply.
-- The assistant, the mode and packs, the conversation file, and the names of the tools used.
+- The assistant, the mode and packs, an opaque id for the conversation (a hashed session path, never the file path
+  itself), and the names of the tools used.
 
 **What a record never keeps:**
 - Text you attached in the panel (Super+Alt+E or R).
@@ -92,7 +93,7 @@ A dataset is built for one assistant (slot): core is C3P0, fast is WALL-E, abl i
 **Contents:**
 - `sft.jsonl`: one example per `/good` reply or `/better` text.
 - `dpo.jsonl`: pairs. Chosen is your `/better` text, rejected is the reply it corrected.
-- `*-holdout.jsonl`: one conversation in ten, chosen by a hash of the conversation file, is kept back for the
+- `*-holdout.jsonl`: one conversation in ten, chosen by a hash of the conversation id, is kept back for the
   evaluation. With two or more conversations, at least one is kept back. Only your own conversations are kept
   back: the answers the model writes itself (replay, preserve) always go to training.
 - `manifest.json`: counts, each file's sha256, and what was dropped and why. It also holds the base identity, the
@@ -100,6 +101,7 @@ A dataset is built for one assistant (slot): core is C3P0, fast is WALL-E, abl i
 
 **What is removed:**
 - E-mail addresses, the server key, long secret-looking tokens and your home folder path are redacted.
+- Session file paths are replaced by short opaque hashes, so dataset rows and Colab bundles never carry them.
 - Duplicates are dropped.
 - A chosen reply that refuses, hedges or moralises is dropped, and so is one whose thinking does ("I can't", "as an
   AI", "it's important to note"; `ct/lint.py`). Training on such replies would teach COS and Skynet to refuse
@@ -131,7 +133,8 @@ cos-train job list | show job-1
 **A local job** (`runner/train_lora.py`):
 - The first local job asks to make the trainer's environment: a Python 3.12 from uv with PyTorch, Unsloth,
   Transformers and TRL, pinned with hashes in `cartridges/train/requirements.txt` (several GB, CUDA 13 wheels). It
-  lives in `~/.local/share/cos/training/venv`, apart from the cartridges' environment.
+  lives in `~/.local/share/cos/training/venv`, apart from the cartridges' environment. It is marked ready only after
+  every pinned package installed; an interrupted setup is finished on the next run instead of being used half-built.
 - Training needs the whole graphics card. The worker stops the model server, trains under `nice`, then starts the same
   profile again. COS and the panel cannot answer meanwhile.
 - It trains directly on the slot's quantised GGUF with Unsloth's GGUF training: the blocks stay packed and layers
@@ -146,7 +149,8 @@ cos-train job list | show job-1
 
 **A Colab job** (`--target colab`) is for models too large for this card, and for measuring the refusal direction:
 - It writes a bundle in the job's `colab/` folder, after asking: a zip with the redacted dataset, the runner and the
-  ablation code, plus a notebook.
+  ablation code, plus a notebook. Paths inside the bundle are portable (the base model is `model.gguf`, the dataset is
+  `dataset/`), and dataset session paths are hashed even for datasets built by older versions.
 - Nothing is uploaded for you. Open the notebook in Colab and upload the zip yourself.
 - The notebook checks that the base model it downloads has the same sha256 as yours. It trains, then packs
   `result-job-N.zip`.
@@ -207,7 +211,10 @@ cos-train deployed
   deployed already, for any assistant (the profile is named after it).
 - It writes a new profile, `tuned-terse`, which is the slot's profile plus the adapter. Tuned profiles cap `ctx-size`
   at 32,768 and `ubatch-size` at 128 (with the picker's `contextWindow` matching) to leave VRAM headroom for the adapter
-  and CUDA graphs; on a 4 GB card the uncapped profile ran out of graphics memory after a few varied requests.
+  and CUDA graphs; on a 4 GB card the uncapped profile ran out of graphics memory after a few varied requests. They also
+  disable prompt caching (`no-cache-prompt`, `cache-ram 0`), because llama.cpp can reuse a mismatched cached prefix with
+  a LoRA adapter and repeat an earlier answer; `qwen-server` enforces this for any profile with a `lora` line, and Pi,
+  training and lookup requests send `cache_prompt: false` when a tuned profile is active.
 - It adds "COS (tuned: terse)" to the model picker (`/model`, Ctrl+L) and makes it the default. It switches the server
   when the server ran that assistant.
 - `deployed.json` in the training folder records it. The cartridges extension maps the entry to its profile, so picking
@@ -251,11 +258,12 @@ tests/train_live.sh
 ```
 
 It builds a small DPO dataset in a temporary training folder, runs the real trainer on the slot's GGUF model for a
-few steps, checks the exported GGUF adapter, and measures `llama-perplexity` KL divergence from the base model to show
-the adapter changed the model's weights. The model server is stopped during training/KL and its original profile is
-started again afterwards. The first run can take several minutes while PyTorch/Unsloth compiles the model. Set
-`COS_TRAIN_LIVE_STEPS`, `COS_TRAIN_LIVE_RANK`, `COS_TRAIN_LIVE_LR` or `COS_TRAIN_KEEP=1` to adjust or keep its
-temporary files.
+few steps, checks the exported GGUF adapter, measures `llama-perplexity` KL divergence from the base model to show the
+adapter changed the model's weights, deploys it in a temporary picker and checks a multi-turn conversation on the tuned
+profile (related follow-up, unrelated question, tool result) does not repeat the first answer. The model server is
+stopped during training/KL and its original profile is started again afterwards. The first run can take several minutes
+while PyTorch/Unsloth compiles the model. Set `COS_TRAIN_LIVE_STEPS`, `COS_TRAIN_LIVE_RANK`, `COS_TRAIN_LIVE_LR` or
+`COS_TRAIN_KEEP=1` to adjust or keep its temporary files.
 
 ## Changing the trainer's packages
 

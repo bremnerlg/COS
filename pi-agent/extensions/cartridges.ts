@@ -21,6 +21,8 @@
  *  - Agent turns to the local server ask for the model's full output limit: Pi's own limit subtracts an estimate
  *    of the prompt that runs high and cut replies to a few tokens near a full window; llama-server stops at its
  *    real context size instead, and Pi's length recovery handles a window that is really full.
+ *  - Requests to a tuned (LoRA) profile send cache_prompt: false, including summaries: llama.cpp can reuse a
+ *    mismatched cached prefix with a LoRA adapter and repeat an earlier answer.
  *  - Saves verified solutions to the pack's (or mode's) casebook indexed by kb (off when CART_NO_CASEBOOK=1).
  *  - Keeps findings: an answer that cites a link after a lookup or a web search becomes a note in the books folder's
  *    "COS notebook" (notebookNote), indexed by books-index, so a later question finds it in kb without searching
@@ -46,12 +48,25 @@ const TEMPERATURE_PRESETS: [string, string][] = [
   ["1.0", "creative: more varied wording"], ["default", "back to each mode's own setting"],
 ];
 
-/** the temperature the person chose, or undefined for each mode's own */
+const temperatureCache = new Map<string, { mtimeMs: number; size: number; value: number | undefined }>();
+
+/** the temperature the person chose, or undefined for each mode's own. Cached per file stat (the hot path asks once
+ *  per model request); a changed file is re-read. */
 export function chosenTemperature(file = SAMPLING_FILE): number | undefined {
+  let mtimeMs: number, size: number;
+  try {
+    const st = statSync(file);
+    mtimeMs = st.mtimeMs; size = st.size;
+  } catch { return undefined; }
+  const hit = temperatureCache.get(file);
+  if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit.value;
+  let value: number | undefined;
   try {
     const t = JSON.parse(readFileSync(file, "utf8")).temperature;
-    return typeof t === "number" && t >= TEMPERATURE_RANGE[0] && t <= TEMPERATURE_RANGE[1] ? t : undefined;
-  } catch { return undefined; }
+    if (typeof t === "number" && t >= TEMPERATURE_RANGE[0] && t <= TEMPERATURE_RANGE[1]) value = t;
+  } catch { /* missing or broken file: mode default */ }
+  temperatureCache.set(file, { mtimeMs, size, value });
+  return value;
 }
 
 const FOLD_AT = 0.6;                                               // share of the context window
@@ -61,6 +76,19 @@ const TIER_SCALE = /^(cpu|igpu)$/.test(process.env.COS_TIER ?? "") ? 0.5 : 1;
 const REQUEST_LOG = process.env.COS_REQUEST_LOG === "0" ? ""
   : process.env.COS_REQUEST_LOG || join(homedir(), ".local/state/cos/requests.jsonl");
 const REQUEST_LOG_MAX = 4_000_000;                                  // bytes; the log is then moved to requests.jsonl.1
+const NO_TOOLS: unknown[] = [];
+const messageContentLengths = new WeakMap<object, number>();        // reused message content: serialize once
+const contentLength = (content: unknown): number => {
+  const value = content ?? "";
+  if (typeof value === "object" && value !== null) {
+    const hit = messageContentLengths.get(value);
+    if (hit !== undefined) return hit;
+    const n = JSON.stringify(value).length;
+    messageContentLengths.set(value, n);
+    return n;
+  }
+  return JSON.stringify(value).length;
+};
 export const MODE_EVENT = "cos:mode";                               // pi.events: { mode, searchCap, packs } (loop-guard, training)
 export const MODES = ["quick", "research", "design", "math", "coding", "train"] as const;
 const MODE_NAMES: Record<string, string> = { code: "coding", maths: "math", mathematics: "math" };
@@ -91,7 +119,7 @@ export function profileFor(modelId: string, deployedFile = DEPLOYED_FILE): strin
     return "";
   }
 }
-const PROFILE_FILE = join(homedir(), ".local/state/qwen-server/profile");
+const PROFILE_FILE = join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "qwen-server", "profile");
 // tie-break: the stated intent (research, design) before the domain, quick last
 const ORDER = ["train", "research", "design", "math", "coding", "quick"];
 const MAX_PACKS = 2;
@@ -368,16 +396,24 @@ export default function (pi: ExtensionAPI) {
   });
 
   // one line per model request, so cache_report.py can name the cause of each prompt re-read
+  let logDirReady = false;
+  let lastHead: { tools: unknown; system: unknown; head: string } | null = null;
   const logRequest = (p: Record<string, unknown>, purpose: string, ctx: any) => {
     if (!REQUEST_LOG) return;
     try {
       const msgs = Array.isArray(p.messages) ? (p.messages as Array<{ role?: string; content?: unknown }>) : [];
       const system = msgs.find((m) => m.role === "system")?.content ?? "";
-      const head = createHash("sha1").update(JSON.stringify(p.tools ?? []) + "\u0000" + JSON.stringify(system)).digest("hex").slice(0, 12);
+      const tools = p.tools ?? NO_TOOLS;
+      let head: string;
+      if (lastHead && lastHead.tools === tools && lastHead.system === system) head = lastHead.head;
+      else {
+        head = createHash("sha1").update(JSON.stringify(tools) + "\u0000" + JSON.stringify(system)).digest("hex").slice(0, 12);
+        lastHead = { tools, system, head };
+      }
       let session = "";
       try { session = ctx?.sessionManager?.getSessionId?.() ?? ""; } catch { /* no session */ }
-      mkdirSync(dirname(REQUEST_LOG), { recursive: true });
-      if (existsSync(REQUEST_LOG) && statSync(REQUEST_LOG).size > REQUEST_LOG_MAX) renameSync(REQUEST_LOG, REQUEST_LOG + ".1");
+      if (!logDirReady) { mkdirSync(dirname(REQUEST_LOG), { recursive: true }); logDirReady = true; }
+      try { if (statSync(REQUEST_LOG).size > REQUEST_LOG_MAX) renameSync(REQUEST_LOG, REQUEST_LOG + ".1"); } catch { /* no log yet */ }
       appendFileSync(REQUEST_LOG, JSON.stringify({ t: new Date().toISOString(), session, mode: current?.mode ?? "",
         packs: current?.packs ?? [], purpose, messages: msgs.length, head }) + "\n");
     } catch { /* the log is best-effort */ }
@@ -388,6 +424,10 @@ export default function (pi: ExtensionAPI) {
     const p = event.payload as Record<string, unknown> | undefined;
     if (!p || typeof p.model !== "string" || !/qwen/i.test(p.model)) return undefined;
     const out: Record<string, unknown> = { ...p };
+    // a tuned model id, its deployed profile, or the profile the server runs (COS_KEEP_PROFILE evaluations) is a LoRA
+    // profile: llama.cpp prompt-cache reuse there can repeat an earlier answer, so requests must not cache
+    const tuned = /-tuned-/i.test(p.model) || profileFor(p.model).startsWith("tuned-") || currentProfile().startsWith("tuned-");
+    if (tuned) out.cache_prompt = false;
     const msgs = Array.isArray(p.messages) ? (p.messages as { role?: string }[]) : [];
     const agentTurn = Array.isArray(p.tools) && p.tools.length > 0;  // summaries and other one-off requests carry no tools
     const afterTool = msgs.length > 0 && msgs[msgs.length - 1].role === "tool";
@@ -397,7 +437,7 @@ export default function (pi: ExtensionAPI) {
     if (!agentTurn) {
       // a summary needs no reasoning, and reading the whole conversation is slow enough already
       if (thinkingAllowed && "enable_thinking" in kwargs) out.chat_template_kwargs = { ...kwargs, enable_thinking: false };
-      return out.chat_template_kwargs ? out : undefined;
+      return (out.chat_template_kwargs || out.cache_prompt === false) ? out : undefined;
     }
     const limit = ctx?.model?.maxTokens;
     if (typeof limit === "number" && typeof p.max_tokens === "number" && p.max_tokens < limit) out.max_tokens = limit;
@@ -527,7 +567,7 @@ export default function (pi: ExtensionAPI) {
     const window = ctx?.model?.contextWindow ?? 24_576;
     let prompt = 0;
     try { prompt = ctx.getSystemPrompt().length; } catch { /* no prompt available: messages only */ }
-    const est = (prompt + msgs.reduce((n, m) => n + JSON.stringify(m.content ?? "").length, 0)) / 3.5;
+    const est = (prompt + msgs.reduce((n, m) => n + contentLength(m.content), 0)) / 3.5;
     if (est < FOLD_AT * window) return undefined;
     const idx = msgs.map((m, i) => (m.role === "toolResult" ? i : -1)).filter((i) => i >= 0);
     const cut = Math.floor((idx.length - 6) / FOLD_STEP) * FOLD_STEP;

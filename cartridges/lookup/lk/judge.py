@@ -44,7 +44,7 @@ def model_for(plan):
     return conf.RERANK_EN
 
 
-def pages(q, plan, pool, trace=None):
+def pages(q, plan, pool):
     """Scored candidates, best first."""
     svc.start_rerank(model_for(plan))
     cap = 1.0 if svc.RR["gpu"] else 0.3                      # a CPU reranker gets a much smaller pool

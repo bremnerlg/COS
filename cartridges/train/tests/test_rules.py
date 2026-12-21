@@ -1,5 +1,5 @@
 """rules: the event log, testing a rule against COS's answers, the note COS gets, and the quick-eval guard."""
-import json, os
+import os
 
 from ct import paths, rules, server
 from tests.base import TrainCase

@@ -24,18 +24,16 @@ def route_cases():
 
 
 def eval_route():
-    fp, fn, wrong, ok, negatives, positives = [], [], [], 0, 0, 0
+    fp, fn, wrong, negatives, positives = [], [], [], 0, 0
     for text, verb, slots in route_cases():
         got = route.route(text)
         if verb == "-":
             negatives += 1
             if got: fp.append((text, got))
-            else: ok += 1
             continue
         positives += 1
         if not got: fn.append(text)
         elif got["verb"] != verb or any(str(got.get(k)) != v for k, v in slots.items()): wrong.append((text, got))
-        else: ok += 1
     hit = positives - len(fn) - len(wrong)
     report = {"cases": negatives + positives, "negatives": negatives, "false_positives": len(fp), "positives": positives,
               "recall": round(hit / max(1, positives), 3), "wrong_command": len(wrong), "missed": len(fn),

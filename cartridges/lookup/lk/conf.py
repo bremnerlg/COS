@@ -1,5 +1,5 @@
 """Paths, ports and tunable numbers. Everything mutable is local; indexes and archives are read-only."""
-import glob, json, os, re
+import glob, json, os, re, stat
 
 HOME = os.path.expanduser("~")
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -46,9 +46,29 @@ def data_folder(key, sub):
 ZIMS, INDEX = data_folder("LOOKUP_ZIMS", "kiwix"), data_folder("LOOKUP_INDEX", "index")
 MODELS = setting("LOOKUP_MODELS", f"{HOME}/.local/share/llm-models/lookup")
 STATE = f"{HOME}/.local/state/lookup"
-RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+_XDG = os.environ.get("XDG_RUNTIME_DIR")
+RUN = _XDG or f"/tmp/cos-{os.getuid()}"
 SOCK = f"{RUN}/lookupd.sock"
 SLOT_DIR = f"{RUN}/qwen-server-slots"            # where qwen-server parks a slot's state (its --slot-save-path)
+
+
+def ensure_runtime_dir():
+    """Make and verify the runtime folder when XDG_RUNTIME_DIR is unset (a private per-uid /tmp/cos-N fallback),
+    so a local user cannot pre-create it and intercept or forge lookupd requests."""
+    if not _XDG:
+        try: os.mkdir(RUN, 0o700)
+        except FileExistsError: pass
+        except OSError as e: raise RuntimeError(f"cannot create private runtime folder {RUN}: {e}")
+        st = os.lstat(RUN)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+            raise RuntimeError(f"unsafe runtime folder {RUN}: must be owned by you, mode 700, not a link")
+    else:
+        try: os.makedirs(RUN, mode=0o700, exist_ok=True)
+        except OSError as e: raise RuntimeError(f"cannot use runtime folder {RUN}: {e}")
+        st = os.lstat(RUN)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            raise RuntimeError(f"unsafe runtime folder {RUN}: must be a directory owned by you")
+    return RUN
 CONVERSATION_SLOT = 0                            # the model server's only slot, which holds the Pi conversation
 PARK_LOCK = f"{STATE}/park.lock"                # one lookup at a time parks the conversation (not in a shared /tmp)
 LLAMA = llama_dir()

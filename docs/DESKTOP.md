@@ -54,8 +54,9 @@ speaks or listens for its name, whatever the voice settings.
 **SUPER + ALT + E** opens the panel with the selected text attached (the primary selection, else the clipboard), and
 **SUPER + ALT + R** with the text of a screen region you drag (`slurp`, `grim`, then `tesseract` reads it). Type a
 question about it, or press Enter to have it explained. The text goes to the model marked as data, never as
-instructions, and stays on this computer: it is saved only in `$XDG_RUNTIME_DIR/cos` (mode 600), replaced by the next
-grab. With nothing selected, or Esc while dragging, a notification says so and nothing is asked.
+instructions, and stays on this computer: it is saved only in `$XDG_RUNTIME_DIR/cos` (or a private per-user
+`/tmp/cos-UID/cos` when `XDG_RUNTIME_DIR` is unset), mode 600, replaced by the next grab. With nothing selected, or
+Esc while dragging, a notification says so and nothing is asked.
 
 Scripts can ask directly: `omarchy-shell shell summon cos.assistant '{"text": "louder", "send": true}'`. The installer
 puts the plugin in `~/.config/omarchy/plugins/cos.assistant` and the three keys in a marked block of

@@ -144,7 +144,7 @@ class Runner(unittest.TestCase):
         result = self.result()
         self.assertTrue(result["ok"])
         self.assertEqual(result["max_seq_length"], 512)
-        from_calls = [kw["max_seq_length"] for tag, kw in ((c[0], c[1]) for c in calls if c[0] == "from_pretrained")]
+        from_calls = [kw["max_seq_length"] for _, kw in ((c[0], c[1]) for c in calls if c[0] == "from_pretrained")]
         self.assertEqual(from_calls, [1024, 512])
         fp = next(c[1] for c in calls if c[0] == "from_pretrained")
         self.assertTrue(fp["gguf_packed"]); self.assertEqual(fp["offload_layers"], "auto")
@@ -179,6 +179,24 @@ class Runner(unittest.TestCase):
         self.assertIsNone(trainer["ref_model"])
         self.assertEqual(trainer["train_dataset"].rows[0]["chosen"][0]["content"], "good")
         self.assertEqual(trainer["train_dataset"].rows[0]["rejected"][0]["content"], "bad")
+
+    def test_a_portable_job_resolves_its_model_relative_to_the_job_folder(self):
+        self.write_job("sft")
+        portable_model = os.path.join(self.job_dir, "model.gguf")
+        with open(portable_model, "wb") as f: f.write(b"GGUF" + b"1" * 20)
+        with open(os.path.join(self.job_dir, "job.json"), "w") as f:
+            json.dump({"id": "job-1", "method": "sft", "recipe": self.recipe, "model_file": "model.gguf",
+                       "base_identity": {"model": "/nonexistent/other/model.gguf"}, "dataset_dir": self.data_dir}, f)
+        runner = load_runner()
+        old = os.getcwd()
+        os.chdir(self.tmp)                                             # not the job folder (as when run from Colab's /content parent)
+        try:
+            with fake_modules() as calls:
+                self.assertEqual(runner.main(self.job_dir), 0)
+        finally:
+            os.chdir(old)
+        fp = next(c[1] for c in calls if c[0] == "from_pretrained")
+        self.assertEqual((fp["model_name"], fp["gguf_file"]), (self.job_dir, "model.gguf"))
 
     def test_a_model_that_never_fits_stops_at_the_minimum_and_records_the_error(self):
         self.write_job("sft")

@@ -48,6 +48,7 @@ case ${f,,} in
     fi
     if [[ -n $test ]]; then "$D/asm-run" "$arch" "$f" "$test"
     elif [[ $arch == x86-64 || $arch == rv64 ]] && grep -qE '\b(_start|main)\b' "$f"; then "$D/asm-run" "$arch" "$f"
-    else "$D/asm-run" "$arch" "$f" --check; echo "(assembled only: give a TEST.c that calls the function to run it)"; fi ;;
+    else "$D/asm-run" "$arch" "$f" --check || exit 1
+      echo "(assembled only: give a TEST.c that calls the function to run it)"; fi ;;
   *) echo "verify: don't know how to check $f"; exit 2 ;;
 esac

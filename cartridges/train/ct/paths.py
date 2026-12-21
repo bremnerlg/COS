@@ -26,7 +26,6 @@ ENV_FILE = os.path.join(HOME, ".config/cos/env")
 AGENT_DIR = os.environ.get("COS_AGENT_DIR") or os.path.join(HOME, ".local/share/cos/agent")
 
 LIVE_PORT = int(os.environ.get("QWEN_PORT", 9931))       # the model server COS talks to
-CANDIDATE_PORT = int(os.environ.get("COS_TRAIN_PORT", 9932))  # a candidate adapter under evaluation
 
 DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")   # prompts shipped with COS
 SLOTS = {"core": "C3P0", "fast": "WALL-E", "abl": "COS", "uabl": "Skynet"}

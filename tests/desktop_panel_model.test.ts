@@ -76,6 +76,15 @@ test("streamed lines become text, tool notes, confirmations and the final answer
   assert.ok(t.endsWith("\n[...]") && t.length === M.MAX_REPLY + "\n[...]".length);
 });
 
+test("the panel clears stale attachments when opened without one and when dismissed", () => {
+  const qml = readFileSync(join(dirname(dirname(fileURLToPath(import.meta.url))), "cartridges", "desktop", "panel", "Panel.qml"), "utf8");
+  const open = qml.slice(qml.indexOf("function open("), qml.indexOf("function close("));
+  assert.match(open, /root\.attach = payload\.attach \|\| ""/);
+  assert.match(open, /root\.attachName = payload\.attach \? payload\.attachName : ""/);
+  const dismiss = qml.slice(qml.indexOf("function dismiss("), qml.indexOf("function toggle("));
+  assert.match(dismiss, /root\.attach = ""; root\.attachName = ""/);
+});
+
 test("the panel keeps the last exchanges, shortened", () => {
   let h: any[] = [];
   for (const n of [1, 2, 3, 4]) h = M.remember(h, `question ${n}`, `answer\n${n}`);

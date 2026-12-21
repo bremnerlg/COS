@@ -126,8 +126,8 @@ gpu_packages() { awk -F'\t' -v f="$1" -v v="${2:-none}" '!/^#/ && $1 == f && $2 
 # --remove-destination replaces an existing symlink instead of writing through it (a shared AGENTS.md linked into
 # the Pi folder must never be overwritten by the copy).
 copy_tree() {
-  run mkdir -p "$2"
-  run cp -a --remove-destination "$1/." "$2/"
+  run mkdir -p "$2" || return 1
+  run cp -a --remove-destination "$1/." "$2/" || return 1
 }
 
 # retire_old_cartridges: the language and domain cartridges became packs (cartridges/packs/<id>) and the lookup
@@ -137,22 +137,25 @@ retire_old_cartridges() {
   local c="$ENCY_HOME/.local/share/cartridges" id
   for id in c99 asm-x86 asm-riscv asm-xtensa electronics; do
     [ -f "$c/$id/cartridge.json" ] || continue
-    if [ -d "$c/$id/casebook" ]; then run mkdir -p "$c/packs/$id/casebook"; run cp -a "$c/$id/casebook/." "$c/packs/$id/casebook/"; fi
-    run rm -rf "${c:?}/$id"
+    if [ -d "$c/$id/casebook" ]; then
+      run mkdir -p "$c/packs/$id/casebook" || return 1
+      run cp -a "$c/$id/casebook/." "$c/packs/$id/casebook/" || return 1
+    fi
+    run rm -rf "${c:?}/$id" || return 1
   done
-  run rm -f "$c/lookup/cartridge.json" "$c/lookup/PROMPT.md"
+  run rm -f "$c/lookup/cartridge.json" "$c/lookup/PROMPT.md" || return 1
 }
 
 step_files() {
-  copy_tree "$ENCY_REPO/cartridges" "$ENCY_HOME/.local/share/cartridges"
-  retire_old_cartridges
+  copy_tree "$ENCY_REPO/cartridges" "$ENCY_HOME/.local/share/cartridges" || return 1
+  retire_old_cartridges || return 1
   adopt_pi_agent && release_pi_agent || return 1
-  install_pi_agent                                                # auth.json and sessions/ are never in the repo
-  copy_tree "$ENCY_REPO/bin" "$ENCY_HOME/.local/bin"
-  [ "$(cfg VOICE)" = yes ] || remove_voice_files
-  if [ "$(desktop_wanted)" = yes ]; then install_desktop_panel; else remove_desktop_files; fi
-  pi_models
-  write_env
+  install_pi_agent || return 1                                    # auth.json and sessions/ are never in the repo
+  copy_tree "$ENCY_REPO/bin" "$ENCY_HOME/.local/bin" || return 1
+  [ "$(cfg VOICE)" = yes ] || remove_voice_files || return 1
+  if [ "$(desktop_wanted)" = yes ]; then install_desktop_panel || return 1; else remove_desktop_files || return 1; fi
+  pi_models || return 1
+  write_env || return 1
 }
 
 # seed_voice_settings: the voice extension's first settings (~/.config/cos/voice.json): replies spoken when
@@ -162,9 +165,9 @@ seed_voice_settings() {
   local f="$ENCY_HOME/.config/cos/voice.json"
   [ -e "$f" ] && return 0
   [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] first voice settings in $f"; return 0; }
-  mkdir -p "$(dirname "$f")"
+  mkdir -p "$(dirname "$f")" || return 1
   printf '{\n  "speak": %s,\n  "preset": "%s",\n  "wake": %s\n}\n' "$(feature_json speak)" "$(voice_default_preset)" \
-    "$(feature_json dictation)" >"$f"
+    "$(feature_json dictation)" >"$f" || return 1
 }
 
 # migrate_old_names: the project was called EncycloPIdia; move what an install under that name left behind to the
@@ -248,7 +251,7 @@ PY
 # has (git history) are kept below the block.
 install_pi_agent() {
   local dir save="$ENCY_HOME/.cache/cos/pi-agent-user" f; dir=$(cos_agent_dir)
-  if [ "$ENCY_DRY_RUN" = 1 ]; then copy_tree "$ENCY_REPO/pi-agent" "$dir"; log "[dry-run] keep your settings and AGENTS.md rules"; return 0; fi
+  if [ "$ENCY_DRY_RUN" = 1 ]; then copy_tree "$ENCY_REPO/pi-agent" "$dir" || return 1; log "[dry-run] keep your settings and AGENTS.md rules"; return 0; fi
   rm -rf "$save"; mkdir -p "$save"
   for f in settings.json AGENTS.md; do [ ! -e "$dir/$f" ] || cp -L "$dir/$f" "$save/$f"; done   # -L: a linked file is read, not written
   copy_tree "$ENCY_REPO/pi-agent" "$dir" || return 1
@@ -289,8 +292,9 @@ def without_map(t):
 text = open(os.path.join(repo, "AGENTS.md")).read().strip("\n")
 prev = open(os.path.join(save, "AGENTS.md")).read() if os.path.exists(os.path.join(save, "AGENTS.md")) else ""
 prev = prev.replace("<!-- encyclopidia:begin -->", BEGIN).replace("<!-- encyclopidia:end -->", END)   # the earlier name
-if lmap(prev) and lmap(text):
-    text = text.replace(lmap(text), lmap(prev))
+prev_map = lmap(prev)                                               # generated per machine: keep the old one across installs
+if prev_map:
+    text = text.replace(lmap(text), prev_map) if lmap(text) else text.rstrip("\n") + "\n\n" + prev_map
 def repo_versions():
     """AGENTS.md as each commit of the repo had it (none outside a git checkout)"""
     try:
@@ -368,7 +372,7 @@ install_desktop_panel() {
   local dir src="$ENCY_REPO/cartridges/desktop/panel" changed=yes; dir=$(panel_dir)
   [ -d "$dir" ] && diff -rq "$src" "$dir" >/dev/null 2>&1 && changed=no
   copy_tree "$src" "$dir" || return 1
-  bind_panel_key
+  bind_panel_key || return 1
   [ "$ENCY_DRY_RUN" = 1 ] && return 0
   # the shell summons only enabled plugins, and nothing enables this one later: say how when it cannot be done now
   if have omarchy-shell && omarchy-shell shell ping >/dev/null 2>&1; then
@@ -459,7 +463,7 @@ index_dir() { local d; d=$(cfg INDEX_DIR); echo "${d:-$(cfg DATA_DIR)/index}"; }
 
 write_env() {
   [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] write $ENCY_ENV"; return 0; }
-  mkdir -p "$(dirname "$ENCY_ENV")"
+  mkdir -p "$(dirname "$ENCY_ENV")" || return 1
   {
     printf '# written by COS install.sh\n'
     printf 'LLAMA_DIR="%s"\nLLAMA_DEVICE="%s"\nLOOKUP_BOOKS="%s"\nLOOKUP_ZIMS="%s"\nLOOKUP_INDEX="%s"\n' \
@@ -474,7 +478,8 @@ write_env() {
         "$(voice_default_preset)" "$(voice_domains)"
       printf 'export VOICE_STT VOICE_WHISPER_DIR VOICE_MODEL VOICE_VAD VOICE_PRESET VOICE_DOMAINS\n'
     fi
-  } >"$ENCY_ENV"
+  } >"$ENCY_ENV" || return 1
+  return 0
 }
 
 # voice_model_field ID COLUMN(1-based): from manifests/voice-models.tsv (id file url sha256 size_mib note)
@@ -546,8 +551,8 @@ llama_install() {
   run mkdir -p "$tmp" "$dir" || return 1
   if a=$(llama_asset "$be" "$(arch)"); then
     read -r file sha rt rtsha <<<"$a"
-    fetch "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_TAG/$file" "$tmp/$file" "$sha"
-    [ "$rt" = - ] || fetch "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_TAG/$rt" "$tmp/$rt" "$rtsha"
+    fetch "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_TAG/$file" "$tmp/$file" "$sha" || return 1
+    [ "$rt" = - ] || fetch "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_TAG/$rt" "$tmp/$rt" "$rtsha" || return 1
     run rm -rf "$tmp/llama-x" || return 1
     run mkdir -p "$tmp/llama-x" || return 1
     run tar -xzf "$tmp/$file" -C "$tmp/llama-x" || return 1
@@ -555,8 +560,11 @@ llama_install() {
     [ "$ENCY_DRY_RUN" = 1 ] && return 0
     # the programs and the CUDA runtime unpack into folders of their own; both belong next to llama-server
     d=$(find "$tmp/llama-x" -name llama-server -type f | head -n1)
-    for d in "$tmp/llama-x" "$tmp/llama-x"/*/ ${d:+"$(dirname "$d")"}; do find "$d" -maxdepth 1 ! -type d -exec cp -a {} "$dir/" \; ; done
-    rm -rf "$tmp/llama-x"
+    for d in "$tmp/llama-x" "$tmp/llama-x"/*/ ${d:+"$(dirname "$d")"}; do
+      [ -d "$d" ] || continue
+      find "$d" -maxdepth 1 ! -type d -exec cp -a {} "$dir/" \; || return 1
+    done
+    rm -rf "$tmp/llama-x" || return 1
     llama_runnable "$dir" && return 0
     warn "the prebuilt llama.cpp ($be) cannot run here (missing: $(LD_LIBRARY_PATH="$dir" ldd "$dir/llama-server" 2>/dev/null \
       | awk '/not found/ { printf "%s ", $1 }')); building it from source"
@@ -609,7 +617,7 @@ step_llama() {
       continue
     fi
     if [ "$ENCY_DRY_RUN" != 1 ]; then kv_set "$ENCY_STATE" llama_backend "$b"; kv_set "$ENCY_STATE" llama_device "$dev"; fi
-    write_env
+    write_env || return 1
     log "llama.cpp $LLAMA_TAG: $(backend_label "$b")${dev:+ on $dev}"
     return 0
   done
@@ -621,16 +629,16 @@ slot_model() { local m; m=$(cfg "SLOT_$1"); [ "$m" = skip ] && m=""; echo "$m"; 
 
 step_models() {
   local md slot id vram f u s; md=$(models_dir); vram=$(cfg VRAM_MIB); vram=${vram:-0}
-  run mkdir -p "$md/profiles" "$md/lookup"
-  run cp "$ENCY_REPO/templates/chat/qwen3.5.jinja" "$md/profiles/qwen3.5.jinja"    # the profiles' chat template
-  while IFS=$'\t' read -r f u s; do fetch "$u" "$md/lookup/$f" "$s"; done < <(grep -v '^#' "$ENCY_REPO/manifests/lookup-models.tsv")
+  run mkdir -p "$md/profiles" "$md/lookup" || return 1
+  run cp "$ENCY_REPO/templates/chat/qwen3.5.jinja" "$md/profiles/qwen3.5.jinja" || return 1    # the profiles' chat template
+  while IFS=$'\t' read -r f u s; do fetch "$u" "$md/lookup/$f" "$s" || return 1; done < <(grep -v '^#' "$ENCY_REPO/manifests/lookup-models.tsv")
   for slot in core fast abl uabl; do
-    id=$(slot_model "$slot"); [ -n "$id" ] || { run rm -f "$md/profiles/$slot.conf"; continue; }
-    fetch "$(cat_field "$id" 8)" "$md/$(cat_field "$id" 7)" "$(cat_field "$id" 9)"
+    id=$(slot_model "$slot"); [ -n "$id" ] || { run rm -f "$md/profiles/$slot.conf" || return 1; continue; }
+    fetch "$(cat_field "$id" 8)" "$md/$(cat_field "$id" 7)" "$(cat_field "$id" 9)" || return 1
     if [ "$ENCY_DRY_RUN" = 1 ]; then log "[dry-run] render profile $slot from $id"
-    else render_profile "$id" "$slot" "$vram" "$md" >"$md/profiles/$slot.conf"; fi
+    else render_profile "$id" "$slot" "$vram" "$md" >"$md/profiles/$slot.conf" || return 1; fi
   done
-  pi_models
+  pi_models || return 1
 }
 
 # pi_models: Pi's /model picker lists only the assistants that have a model, each with its profile's context size, and
@@ -649,9 +657,9 @@ pi_models() {
   [ -f "$dir/models.json" ] || return 0
   have python3 || { warn "python3 is missing, so Pi lists every assistant, even ones without a model"; return 0; }
   COS_AGENT_FILE="$ENCY_HOME/.config/cos/agent.json" COS_DEPLOYED_FILE="$ENCY_HOME/.local/share/cos/training/deployed.json" \
-    python3 - "$ENCY_REPO/pi-agent/models.json" "$dir/models.json" "$dir/settings.json" "$PI_PROMPT_TOKENS" "${pairs[@]}" <<'PY'
+    python3 - "$ENCY_REPO/pi-agent/models.json" "$dir/models.json" "$dir/settings.json" "$PI_PROMPT_TOKENS" "$md/profiles" "${pairs[@]}" <<'PY'
 import json, os, sys
-src, out, settings, prompt, *pairs = sys.argv[1:]
+src, out, settings, prompt, profiles, *pairs = sys.argv[1:]
 ids = {"core": "qwen3.5-4b", "fast": "qwen3.5-4b-fast", "abl": "qwen3.5-4b-abl", "uabl": "qwen3.5-4b-uabl"}
 want = {ids[s]: int(c) for s, c in (p.split("=", 1) for p in pairs)}
 doc = json.load(open(src))
@@ -673,8 +681,19 @@ except (OSError, ValueError, AttributeError):
 for e in deployed:
     base = next((m for m in local["models"] if m["id"] == ids.get(e.get("slot"))), None)
     if base and isinstance(e.get("id"), str) and e["id"] not in want:
-        local["models"].append({**base, "id": e["id"], "name": e.get("name") or e["id"]})
-        want[e["id"]] = want[base["id"]]
+        window = want[base["id"]]
+        profile = str(e.get("profile") or "")                       # a tuned profile caps ctx-size to leave VRAM headroom
+        if profile and os.path.basename(profile) == profile:
+            try:
+                for line in open(os.path.join(profiles, f"{profile}.conf"), encoding="utf8"):
+                    key, sep, val = line.strip().partition(" ")
+                    if key == "ctx-size" and sep:
+                        try: window = min(window, int(val.strip()))
+                        except ValueError: pass
+            except OSError:
+                pass
+        local["models"].append({**base, "id": e["id"], "name": e.get("name") or e["id"], "contextWindow": window})
+        want[e["id"]] = window
 json.dump(doc, open(out, "w"), indent=2, ensure_ascii=False); open(out, "a").write("\n")
 
 def budget(ctx):
@@ -707,10 +726,11 @@ step_node_pi() {
   tarball="$ENCY_HOME/.cache/cos/${nd##*/}.tar.xz"
   case "$(arch)" in x86_64) sha=$NODE_SHA256_X64 ;; *) sha=$NODE_SHA256_ARM64 ;; esac
   if [ ! -x "$nd/bin/node" ]; then
-    fetch "https://nodejs.org/dist/v$NODE_VERSION/${nd##*/}.tar.xz" "$tarball" "$sha"
-    run mkdir -p "$ENCY_HOME/.local/opt"; run tar -xJf "$tarball" -C "$ENCY_HOME/.local/opt"
+    fetch "https://nodejs.org/dist/v$NODE_VERSION/${nd##*/}.tar.xz" "$tarball" "$sha" || return 1
+    run mkdir -p "$ENCY_HOME/.local/opt" || return 1
+    run tar -xJf "$tarball" -C "$ENCY_HOME/.local/opt" || return 1
   fi
-  pi_install "$nd" "$(cos_dir)/pi"
+  pi_install "$nd" "$(cos_dir)/pi" || return 1
 }
 
 # pi_install NODE_DIR DIR: Pi and the exact packages of manifests/pi/package-lock.json into DIR, each checked against
@@ -718,18 +738,19 @@ step_node_pi() {
 # from before the lock (npm install -g) kept Pi in DIR/lib, which is removed.
 pi_install() {
   local nd=$1 dir=$2
-  run rm -rf "$dir/lib"; run mkdir -p "$dir/bin"
-  run cp "$ENCY_REPO/manifests/pi/package.json" "$ENCY_REPO/manifests/pi/package-lock.json" "$dir/"
-  run env PATH="$nd/bin:$PATH" npm ci --prefix "$dir" --omit=dev --ignore-scripts --no-audit --no-fund
-  run ln -sfn ../node_modules/.bin/pi "$dir/bin/pi"
+  run rm -rf "$dir/lib" || return 1
+  run mkdir -p "$dir/bin" || return 1
+  run cp "$ENCY_REPO/manifests/pi/package.json" "$ENCY_REPO/manifests/pi/package-lock.json" "$dir/" || return 1
+  run env PATH="$nd/bin:$PATH" npm ci --prefix "$dir" --omit=dev --ignore-scripts --no-audit --no-fund || return 1
+  run ln -sfn ../node_modules/.bin/pi "$dir/bin/pi" || return 1
 }
 
 step_python() {
   local v="$ENCY_HOME/.local/share/cartridges/venv"
   python_ok python3 || die "the cartridges need Python $PYTHON_MIN or newer (python3 is $(python3 -V 2>&1))"
-  [ -x "$v/bin/python" ] || run python3 -m venv "$v"
+  if [ ! -x "$v/bin/python" ]; then run python3 -m venv "$v" || return 1; fi
   # every package is pinned with its sha256 (manifests/requirements.txt), so pip installs nothing else
-  run "$v/bin/pip" install -q --disable-pip-version-check --require-hashes -r "$ENCY_REPO/manifests/requirements.txt"
+  run "$v/bin/pip" install -q --disable-pip-version-check --require-hashes -r "$ENCY_REPO/manifests/requirements.txt" || return 1
 }
 
 # python_ok PYTHON: that Python is PYTHON_MIN or newer
@@ -744,7 +765,7 @@ step_kiwix() {
     prefix=$(awk -F'\t' -v k="$key" '$1 == k { print $3 }' "$ENCY_REPO/manifests/kiwix.tsv")
     [ -n "$dir" ] || { warn "unknown Kiwix key $key"; continue; }
     f=$(kiwix_latest "$dir" "$prefix"); [ -n "$f" ] || die "no $prefix dump found at $dir"
-    fetch "$dir$f" "$(zim_dir)/$f" "$(kiwix_sha "$dir$f")"
+    fetch "$dir$f" "$(zim_dir)/$f" "$(kiwix_sha "$dir$f")" || return 1
   done
   [ -n "$(cfg KIWIX)" ] || [ -n "$(newest_zim "$(zim_dir)" "")" ] \
     || warn "no Kiwix archives chosen or found: the lookup can only search your books (re-run the wizard to add Wikipedia)"
@@ -788,8 +809,8 @@ idf_activate() { echo "$ENCY_HOME/.espressif/tools/activate_idf_v$IDF_VERSION.sh
 eim_install() {
   local a sha dir="$ENCY_HOME/.cache/cos/eim-v$EIM_VERSION"
   case "$(arch)" in x86_64) a=x64; sha=$EIM_SHA256_X64 ;; aarch64) a=aarch64; sha=$EIM_SHA256_ARM64 ;; *) die "ESP-IDF's installer has no build for $(arch)" ;; esac
-  fetch "https://github.com/espressif/idf-im-ui/releases/download/v$EIM_VERSION/eim-cli-linux-$a-v$EIM_VERSION.zip" "$dir/eim.zip" "$sha" >&2
-  [ -x "$dir/bin/eim_v$EIM_VERSION" ] || run unzip -oq "$dir/eim.zip" -d "$dir/bin" >&2
+  fetch "https://github.com/espressif/idf-im-ui/releases/download/v$EIM_VERSION/eim-cli-linux-$a-v$EIM_VERSION.zip" "$dir/eim.zip" "$sha" >&2 || return 1
+  [ -x "$dir/bin/eim_v$EIM_VERSION" ] || run unzip -oq "$dir/eim.zip" -d "$dir/bin" >&2 || return 1
   echo "$dir/bin/eim_v$EIM_VERSION"
 }
 
@@ -851,10 +872,10 @@ step_lookup() {
 # Voice off = the extension and cos-voice removed, so Pi has no voice keys; downloaded models stay for a later yes.
 step_voice() {
   local share="$ENCY_HOME/.local/share/cos-voice" dir src id file
-  write_env                                    # VOICE_* settings follow the answers
-  if [ "$(cfg VOICE)" != yes ]; then log "skipping voice (VOICE != yes)"; remove_voice_files; return; fi
+  write_env || return 1                          # VOICE_* settings follow the answers
+  if [ "$(cfg VOICE)" != yes ]; then log "skipping voice (VOICE != yes)"; remove_voice_files || return 1; return 0; fi
   run mkdir -p "$share" || return 1              # the extension and cos-voice come with step_files
-  seed_voice_settings
+  seed_voice_settings || return 1
   voice_presets_file "$share/voices.tsv" || return 1
   run rm -rf "$share/vocab" "$share/vocab.txt" || return 1
   run cp -a "$ENCY_REPO/manifests/voice-vocab" "$share/vocab" || return 1
@@ -874,8 +895,8 @@ step_voice() {
   fi
   id=$(cfg VOICE_MODEL); id=${id:-base}; file=$(voice_model_field "$id" 2)
   if [ -z "$file" ] || [ "$id" = vad ]; then warn "unknown speech model '$id' (see manifests/voice-models.tsv)"; return 1; fi
-  fetch "$(voice_model_field "$id" 3)" "$(voice_model_path)" "$(voice_model_field "$id" 4)"
-  fetch "$(voice_model_field vad 3)" "$(models_dir)/whisper/$(voice_model_field vad 2)" "$(voice_model_field vad 4)"
+  fetch "$(voice_model_field "$id" 3)" "$(voice_model_path)" "$(voice_model_field "$id" 4)" || return 1
+  fetch "$(voice_model_field vad 3)" "$(models_dir)/whisper/$(voice_model_field vad 2)" "$(voice_model_field vad 4)" || return 1
 }
 
 # voice_presets_file DEST: voices.tsv with only the chosen presets (VOICE_PRESETS; empty = all), default included
@@ -887,22 +908,31 @@ voice_presets_file() {
 }
 
 step_verify() {
-  run env HOME="$ENCY_HOME" "$ENCY_HOME/.local/bin/qwen-server" start
-  run curl -fsS "http://127.0.0.1:${QWEN_PORT:-9931}/health"
+  run env HOME="$ENCY_HOME" "$ENCY_HOME/.local/bin/qwen-server" start || return 1
+  run curl -fsS "http://127.0.0.1:${QWEN_PORT:-9931}/health" || return 1
   if [ "$(cfg VOICE)" = yes ]; then
     run env HOME="$ENCY_HOME" "$ENCY_HOME/.local/bin/cos-voice" selftest \
       || warn "voice selftest failed: check espeak-ng and sox, then run cos-voice selftest"
   fi
+  return 0
 }
 
 install_all() {
   # bash variables are dynamically scoped: a step that assigns an undeclared s or step would rename the step being
   # recorded, so the loop variable has a name no step uses
-  local _ency_step
+  local _ency_step _ency_rc
   hw_snapshot
   for _ency_step in $STEPS; do
     if step_done "$_ency_step"; then log "== $_ency_step: already done"; continue; fi
-    log "== $_ency_step"; "step_$_ency_step" || die "step $_ency_step failed (re-run install.sh to resume)"; mark_done "$_ency_step"
+    log "== $_ency_step"
+    # call the step in a subshell that enables errexit: this function itself may run under `if`/`||`, where bash ignores
+    # errexit inside a function. Steps also check their commands explicitly, and a failed step is never marked done.
+    set +e
+    ( trap - ERR; set -e; "step_$_ency_step" )
+    _ency_rc=$?
+    set -e
+    [ "$_ency_rc" -eq 0 ] || die "step $_ency_step failed (re-run install.sh to resume)"
+    mark_done "$_ency_step"
   done
   lookup_report
   log "COS is installed. Start it with: cos (or take the tour: cos tour)"

@@ -1,5 +1,9 @@
 # Lookup: an accuracy-first offline search and reasoning engine for Pi
 
+> **Historical design plan (2026-12-01).** Kept for the measurements and rationale behind the lookup. Current usage,
+> code layout and commands are in [README.md](README.md); status statements and early CLI examples below describe the
+> plan as written, not the current implementation.
+
 Plan, 2026-12-01; decisions taken 2026-12-01; implementation started 2026-12-01 (see section 14 for status).
 Scope: add a lookup system to the existing Pi + Qwen3.5-4B + cartridges setup, over the five Kiwix archives
 and the Books library, usable as a search engine with reasoning. Priority order: accuracy, then coverage, then speed.
