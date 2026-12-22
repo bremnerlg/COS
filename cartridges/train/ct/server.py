@@ -2,6 +2,8 @@
 profile files, and qwen-server to switch the one model the GPU holds between the live profile and a candidate."""
 import hashlib, json, os, subprocess, urllib.request
 
+import cosplat
+
 from . import paths
 
 
@@ -137,7 +139,7 @@ def healthy():
 def qwen(*args, timeout=300):
     """Run qwen-server with ARGS: (exit code, its last line of output)."""
     try:
-        p = subprocess.run([paths.QWEN_SERVER, *args], capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run([*cosplat.script_argv(paths.QWEN_SERVER), *args], capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         return 1, str(e)
     out = (p.stdout + p.stderr).strip().splitlines()
@@ -180,7 +182,8 @@ def llama_dir():
         with open(paths.ENV_FILE, encoding="utf8") as f:
             for line in f:
                 k, _, v = line.strip().removeprefix("export ").partition("=")
-                if k == "LLAMA_DIR" and v: d = os.path.expandvars(v.strip("'\"")).replace("~", paths.HOME, 1)
+                if k == "LLAMA_DIR" and v: d = os.path.expandvars(v.strip("'\""))
     except OSError:
         pass
-    return d or os.path.join(paths.HOME, ".local/opt/llama.cpp-b12580/cuda/llama-b12580")
+    if d == "~" or d.startswith(("~/", "~\\")): d = paths.HOME + d[1:]      # only a leading ~ (C:\Users\RUNNER~1 has one inside)
+    return os.path.normpath(d or os.path.join(paths.HOME, ".local", "opt", "llama.cpp-b12580", "cuda", "llama-b12580"))

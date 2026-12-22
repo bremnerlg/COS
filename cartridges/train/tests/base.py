@@ -1,7 +1,7 @@
 """TrainCase: every cos-train path in a temporary home: a slot profile with a small fake GGUF, a stub qwen-server that
 logs its arguments and records the profile it was started with, COS's Pi folder with the real models.json, and no
 model server (tests that need replies pass a fake chat)."""
-import json, os, shutil, tempfile, unittest
+import json, os, shutil, sys, tempfile, unittest
 
 from ct import paths, server
 
@@ -32,8 +32,11 @@ class TrainCase(unittest.TestCase):
                 f.write(f"# {slot}: test profile\nmodel {self.model}\nctx-size 8192\n")
         with open(paths.SERVER_KEY, "w") as f: f.write("k" * 32 + "\n")
         self.qlog = os.path.join(t, "qwen.log")
-        with open(paths.QWEN_SERVER, "w") as f:
-            f.write(f'#!/bin/sh\necho "$*" >>{self.qlog}\ncase "$1" in start|switch) echo "$2" >{paths.PROFILE_STATE} ;; esac\necho ready\n')
+        with open(paths.QWEN_SERVER, "w") as f:                # a Python fake: run directly on Linux, through Python on Windows
+            f.write(f"#!{sys.executable}\nimport sys\na = sys.argv[1:]\n"
+                    f"open({self.qlog!r}, 'a').write(' '.join(a) + '\\n')\n"
+                    f"if a[:1] in (['start'], ['switch']): open({paths.PROFILE_STATE!r}, 'w').write(a[1] + '\\n')\n"
+                    "print('ready')\n")
         os.chmod(paths.QWEN_SERVER, 0o755)
         with open(paths.PROFILE_STATE, "w") as f: f.write("abl\n")
         shutil.copy(os.path.join(REPO, "pi-agent", "models.json"), f"{paths.AGENT_DIR}/models.json")

@@ -1,12 +1,11 @@
 """/train: /bad reasons compiled into fixed answers, the plan (slot, counts, method), and the whole cycle with a fake
 model, trainer, evaluation and deployment: deployed only when the evaluation passed, the server put back otherwise."""
 import io, json, os, urllib.error
-
-import cosplat
 from contextlib import redirect_stdout
 from unittest import mock
 
 from ct import cli, dataset, fixes, jobs, paths, retrain, store
+import cosplat  # noqa: E402 (ct puts cartridges/lib on the path)
 from tests.base import TrainCase
 
 FIXED = "Copper conducts at 5.96e7 S/m, and here is the second part you asked about: it is used in wiring."

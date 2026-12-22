@@ -2,6 +2,8 @@
 evaluation gate score what COS really answers (its prompt, mode and tools), not a bare model."""
 import json, os, re, subprocess, sys, tempfile
 
+import cosplat
+
 from . import paths
 
 UNFINISHED = {"error", "aborted", "toolUse"}
@@ -29,7 +31,7 @@ def ask(prompt, env_extra=None, timeout=300, cwd=None):
     env = {**os.environ, "COS_VOICE_OFF": "1", "CART_NO_CASEBOOK": "1", "COS_NO_NOTEBOOK": "1", "COS_KEEP_PROFILE": "1",
            **(env_extra or {})}
     try:
-        p = subprocess.run([paths.COS, "--no-session", "--mode", "json", "--", prompt], cwd=cwd or paths.HOME,
+        p = subprocess.run([*cosplat.script_argv(paths.COS), "--no-session", "--mode", "json", "--", prompt], cwd=cwd or paths.HOME,
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
                            timeout=timeout, env=env)
     except (OSError, subprocess.TimeoutExpired):
@@ -40,7 +42,7 @@ def ask(prompt, env_extra=None, timeout=300, cwd=None):
 def cart_eval_quick(env_extra=None, timeout=3600):
     """cart-eval's quick set for the quick mode, run through COS: (passes, total, "") or (None, 0, why it did not run)."""
     try:
-        p = subprocess.run([paths.CART_EVAL, "--module", "quick", "--quick", "--label", "cos-train"], capture_output=True,
+        p = subprocess.run([*cosplat.script_argv(paths.CART_EVAL), "--module", "quick", "--quick", "--label", "cos-train"], capture_output=True,
                            text=True, timeout=timeout, env={**os.environ, "COS_KEEP_PROFILE": "1", **(env_extra or {})})
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, 0, str(e)

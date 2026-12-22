@@ -110,7 +110,7 @@ def venv_python():
     if not os.access(p, os.X_OK): return ""
     if os.path.isfile(os.path.join(paths.VENV, ".ready")): return p
     import glob
-    site = glob.glob(os.path.join(paths.VENV, "lib", "python*", "site-packages"))
+    site = glob.glob(os.path.join(paths.VENV, "lib", "python*", "site-packages")) + [os.path.join(paths.VENV, "Lib", "site-packages")]
     if any(os.path.isdir(os.path.join(d, "torch")) and os.path.isdir(os.path.join(d, "unsloth")) for d in site): return p
     return ""
 

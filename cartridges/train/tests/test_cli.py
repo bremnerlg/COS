@@ -1,5 +1,5 @@
 """cos-train CLI: JSON output, exit codes, confirmations, the end-to-end local job flow and rules/dataset commands."""
-import io, json, os
+import io, json, os, sys
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
@@ -16,18 +16,22 @@ class Cli(TrainCase):
         return code, out.getvalue(), err.getvalue()
 
     def fake_trainer_python(self):
-        """A fake venv python that turns a job folder into a trained adapter and result.json."""
-        py = os.path.join(paths.VENV, "bin", "python")
-        os.makedirs(os.path.dirname(py), exist_ok=True)
-        with open(py, "w") as f:
-            f.write("""#!/bin/sh
-d="$2"
-mkdir -p "$d/adapter"
-printf 'GGUF%s' '0123456789' >"$d/adapter/a.gguf"
-printf '{"ok":true,"adapter":"%s/adapter/a.gguf","steps":2,"seconds_per_step":0.5,"peak_vram_mib":120,"loss":0.25,"max_seq_length":256}\n' "$d" >"$d/result.json"
+        """A fake trainer, run by this Python as the venv's: it turns a job folder into a trained adapter and
+        result.json."""
+        runner = os.path.join(self.tmp, "fake_train_lora.py")
+        with open(runner, "w") as f:
+            f.write("""import json, os, sys
+d = sys.argv[1]
+os.makedirs(os.path.join(d, "adapter"), exist_ok=True)
+adapter = os.path.join(d, "adapter", "a.gguf")
+open(adapter, "wb").write(b"GGUF0123456789")
+json.dump({"ok": True, "adapter": adapter, "steps": 2, "seconds_per_step": 0.5, "peak_vram_mib": 120, "loss": 0.25,
+           "max_seq_length": 256}, open(os.path.join(d, "result.json"), "w"))
 """)
-        os.chmod(py, 0o755)
-        with open(os.path.join(paths.VENV, ".ready"), "w") as f: f.write("ready\n")
+        for name, value in (("RUNNER", runner), ("venv_python", lambda: sys.executable)):
+            patch = mock.patch.object(jobs, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def test_json_and_text_commands_cover_rules_datasets_jobs_and_status(self):
         self.feedback({"id": "fb-1", "rating": "better", "prompt": "q", "reply": "old", "correction": "new", "session": "s"})

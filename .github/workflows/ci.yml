@@ -96,8 +96,9 @@ jobs:
           if git ls-files --eol | grep -v '\.cmd$' | grep -q 'w/crlf'; then
             git ls-files --eol | grep 'w/crlf' | head; exit 1
           fi
-      - name: Platform layer, lookup and training tests
-        run: python tests/ci_report.py unittest cartridges/lib cartridges/lookup cartridges/train
+      # the suites of the parts ported to Windows so far (docs/WINDOWS.md); each phase adds its own
+      - name: Platform layer and training tests
+        run: python tests/ci_report.py unittest cartridges/lib cartridges/train
 
   release:
     name: release

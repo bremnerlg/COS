@@ -36,9 +36,13 @@ class Jobs(TrainCase):
         self.assertFalse(os.path.exists(os.path.join(paths.JOBS, "job-1")))
         direction = os.path.join(self.tmp, "direction.pt")
         with open(direction, "wb") as f: f.write(b"direction")
-        rel = os.path.relpath(direction)
-        j = jobs.create("abl", "sft", ds, direction=rel)
-        self.assertEqual(j["recipe"]["direction"], os.path.abspath(rel))
+        cwd = os.getcwd()
+        os.chdir(self.tmp)                                                   # a relative path (on the temp folder's drive)
+        try:
+            j = jobs.create("abl", "sft", ds, direction="direction.pt")
+        finally:
+            os.chdir(cwd)
+        self.assertTrue(os.path.samefile(j["recipe"]["direction"], direction))
         self.assertTrue(os.path.isabs(j["recipe"]["direction"]))
 
     def test_create_rejects_invalid_methods_targets_rows_and_recipe_values(self):
@@ -228,7 +232,7 @@ class Jobs(TrainCase):
         self.assertEqual((entry["bytes"], entry["sha256"]), (len(data["dataset/dpo.jsonl"]), hashlib.sha256(data["dataset/dpo.jsonl"]).hexdigest()))
 
     def test_venv_python_requires_a_ready_marker_or_legacy_packages_and_make_venv_marks_it(self):
-        py = os.path.join(paths.VENV, "bin", "python")
+        py = jobs.venv_file()
         os.makedirs(os.path.dirname(py)); open(py, "w").close(); os.chmod(py, 0o755)
         self.assertEqual(jobs.venv_python(), "")                            # python exists but packages are unfinished
         site = os.path.join(paths.VENV, "lib", "python3.12", "site-packages")

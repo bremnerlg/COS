@@ -76,10 +76,10 @@ class Server(TrainCase):
     def test_llama_dir_reads_the_env_file_and_falls_back(self):
         with open(paths.ENV_FILE, "w") as f:
             f.write('export LLAMA_DIR="~/custom/llama"\n')
-        self.assertEqual(server.llama_dir(), os.path.join(paths.HOME, "custom/llama"))
+        self.assertEqual(server.llama_dir(), os.path.join(paths.HOME, "custom", "llama"))
         with open(paths.ENV_FILE, "w") as f:
             f.write(f"LLAMA_DIR={paths.HOME}/other/llama\n")
-        self.assertEqual(server.llama_dir(), os.path.join(paths.HOME, "other/llama"))
+        self.assertEqual(server.llama_dir(), os.path.join(paths.HOME, "other", "llama"))
         os.remove(paths.ENV_FILE)
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("LLAMA_DIR", None)
