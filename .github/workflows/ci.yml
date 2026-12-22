@@ -71,14 +71,8 @@ jobs:
           done
           echo "extension test files failed: $failed"
           exit "$failed"
-      - name: Lookup tests
-        working-directory: cartridges/lookup
-        run: python3 -m unittest discover -s tests -t .
-      - name: Desktop tests
-        working-directory: cartridges/desktop
-        run: python3 -m unittest discover -s tests -t .
-      - name: Platform layer and training tests
-        run: python3 tests/ci_report.py unittest cartridges/lib cartridges/train
+      - name: Python tests (platform layer, lookup, desktop, training)
+        run: python3 tests/ci_report.py unittest cartridges/lib cartridges/lookup cartridges/desktop cartridges/train
 
   windows:
     name: Windows tests
