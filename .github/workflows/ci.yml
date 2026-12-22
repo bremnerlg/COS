@@ -110,6 +110,12 @@ jobs:
             -Yes -Backend cpu -Model core=skip,uabl=qwen35-2b-heretic-uabl
       - name: The model answers through qwen-server and cos
         run: python tests/ci_report.py run "Windows smoke test" powershell -NoProfile -ExecutionPolicy Bypass -File tests/windows/smoke.ps1
+      # COS's Pi extensions under the Node and Pi install.ps1 installed
+      - name: Extension tests
+        continue-on-error: true
+        run: |
+          export PATH="$(ls -d "$HOME"/.local/opt/node-v*-win-*):$PATH"
+          python tests/ci_report.py node tests/*.test.ts
 
   msi:
     name: Windows installer package
