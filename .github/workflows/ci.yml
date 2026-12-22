@@ -112,10 +112,13 @@ jobs:
         run: python tests/ci_report.py run "Windows smoke test" powershell -NoProfile -ExecutionPolicy Bypass -File tests/windows/smoke.ps1
       # COS's Pi extensions under the Node and Pi install.ps1 installed
       - name: Extension tests
+        shell: powershell
         run: |
-          export PATH="$(ls -d "$(cygpath -u "$USERPROFILE")"/.local/opt/node-v*-win-*):$PATH"
-          node --version
-          python tests/ci_report.py node tests/*.test.ts
+          $node = Get-ChildItem (Join-Path $HOME ".local\opt\node-v*\node.exe") | Select-Object -First 1
+          $env:Path = "$($node.DirectoryName);$env:Path"
+          & $node.FullName --version
+          python tests/ci_report.py node @((Get-ChildItem tests\*.test.ts).FullName)
+          exit $LASTEXITCODE
 
   msi:
     name: Windows installer package
