@@ -4,6 +4,7 @@ check annotations (public through the API) as well as from its log.
 
   python3 tests/ci_report.py unittest DIR...    python -m unittest discover -s tests -t . in each DIR
   python3 tests/ci_report.py node FILE...       node --test on each FILE
+  python3 tests/ci_report.py run TITLE CMD...   any command (an install, a smoke test), from the repo's root
 
 Exits 1 when any suite failed. Standard library only (it also runs on the Windows runner).
 """
@@ -31,8 +32,10 @@ def run(title, argv, cwd):
 
 
 def main(kind, targets):
-    """Run every target of one kind; returns the exit code."""
+    """Run every target of one kind (or, for run, the one command TITLE CMD...); returns the exit code."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if kind == "run":
+        return 0 if run(targets[0], targets[1:], root) else 1
     ok = True
     for t in targets:
         if kind == "unittest":
@@ -43,5 +46,6 @@ def main(kind, targets):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3 or sys.argv[1] not in ("unittest", "node"): sys.exit(__doc__)
+    if len(sys.argv) < 3 or sys.argv[1] not in ("unittest", "node", "run"): sys.exit(__doc__)
+    if sys.argv[1] == "run" and len(sys.argv) < 4: sys.exit(__doc__)
     sys.exit(main(sys.argv[1], sys.argv[2:]))

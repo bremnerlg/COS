@@ -105,21 +105,11 @@ jobs:
           key: windows-model-${{ hashFiles('manifests/models.tsv') }}
       # the CPU build and the smallest model: the runner has no GPU
       - name: Install with install.ps1
-        shell: powershell
-        run: .\install.ps1 -Yes -Backend cpu -Model core=skip,uabl=qwen35-2b-heretic-uabl
-      - name: The model answers through qwen-server and cos
-        shell: powershell
         run: |
-          $bin = Join-Path $HOME ".local\bin"
-          & "$bin\cos.cmd" --version
-          if ($LASTEXITCODE) { exit 1 }
-          & "$bin\qwen-server.cmd" start
-          if ($LASTEXITCODE) { exit 1 }
-          & "$bin\qwen-server.cmd" status
-          $reply = & "$bin\cos.cmd" --thinking off --no-tools -p "Reply with the single word OK and nothing else."
-          Write-Output "cos replied: $reply"
-          & "$bin\qwen-server.cmd" stop
-          if ("$reply" -notmatch "OK") { exit 1 }
+          python tests/ci_report.py run install.ps1 powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 \
+            -Yes -Backend cpu -Model core=skip,uabl=qwen35-2b-heretic-uabl
+      - name: The model answers through qwen-server and cos
+        run: python tests/ci_report.py run "Windows smoke test" powershell -NoProfile -ExecutionPolicy Bypass -File tests/windows/smoke.ps1
 
   msi:
     name: Windows installer package
@@ -148,25 +138,11 @@ jobs:
           mkdir -p dist tree
           git archive --format=tar HEAD | tar -x -C tree
           msi=cos-$name-x64.msi
-          "$USERPROFILE/.dotnet/tools/wix" build packaging/windows/cos.wxs -arch x64 -d Version="$version" -d SourceDir=tree \
-            -o "dist/$msi"
+          python tests/ci_report.py run "wix build" "$USERPROFILE/.dotnet/tools/wix" build packaging/windows/cos.wxs -arch x64 \
+            -d Version="$version" -d SourceDir=tree -o "dist/$msi"
           echo "msi=$msi" >> "$GITHUB_OUTPUT"
       - name: The MSI installs for the user, its install.ps1 runs, and it uninstalls
-        shell: powershell
-        run: |
-          $msi = Resolve-Path "dist\${{ steps.build.outputs.msi }}"
-          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v install.log" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 40; exit 1 }
-          $dir = Join-Path $env:LOCALAPPDATA "Programs\COS"
-          $menu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\COS"
-          foreach ($f in @("$dir\install.ps1", "$dir\lib\cos_setup\windows.py", "$dir\bin\cos", "$menu\COS.lnk", "$menu\COS Setup.lnk")) {
-            if (-not (Test-Path $f)) { Write-Output "missing: $f"; exit 1 }
-          }
-          powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\install.ps1" -Yes -DryRun
-          if ($LASTEXITCODE) { exit 1 }
-          $p = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /l*v uninstall.log" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { Get-Content uninstall.log -Tail 40; exit 1 }
-          if ((Test-Path "$dir\install.ps1") -or (Test-Path "$menu\COS.lnk")) { Write-Output "left behind after uninstall"; exit 1 }
+        run: python tests/ci_report.py run MSI powershell -NoProfile -ExecutionPolicy Bypass -File tests/windows/msi.ps1 "dist/${{ steps.build.outputs.msi }}"
       - uses: actions/upload-artifact@v7
         with:
           name: msi
