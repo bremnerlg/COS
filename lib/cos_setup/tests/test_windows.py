@@ -1,7 +1,7 @@
 """The Windows installer's steps (lib/cos_setup/windows.py), run on Linux and Windows against a scratch home folder and
 a small repo of fake downloads (file:// URLs with their real sha256), plus parity with the Linux installer's profile
 rendering (lib/catalog.sh) where bash is available."""
-import hashlib, io, json, os, shutil, subprocess, sys, tempfile, unittest, zipfile
+import hashlib, io, json, os, shutil, subprocess, sys, tempfile, time, unittest, zipfile
 from contextlib import redirect_stdout
 from unittest import mock
 
@@ -13,6 +13,7 @@ import windows                                                     # noqa: E402
 import cosplat                                                     # noqa: E402
 
 VERSIONS = windows.read_env(os.path.join(REPO, "manifests", "versions.env"))
+REMOVE_SECONDS = 10                                                # how long a scratch folder may stay in use
 
 
 def sha(data):
@@ -34,12 +35,24 @@ def quiet(fn, *args, **kw):
         return fn(*args, **kw)
 
 
+def remove_tree(path):
+    """Delete a scratch folder. Windows can hold a program for a moment after it ends, so a refusal is retried for
+    REMOVE_SECONDS."""
+    end = time.monotonic() + REMOVE_SECONDS
+    while True:
+        try:
+            return shutil.rmtree(path)
+        except PermissionError:
+            if time.monotonic() > end: raise
+            time.sleep(0.1)
+
+
 class Installer(unittest.TestCase):
     """Each test gets a scratch home and a repo whose templates, pi-agent and cartridges are the real ones."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="cos-setup-test-")
-        self.addCleanup(shutil.rmtree, self.tmp)
+        self.addCleanup(remove_tree, self.tmp)
         self.home = os.path.join(self.tmp, "home")
         self.repo = os.path.join(self.tmp, "repo")
         os.makedirs(os.path.join(self.repo, "manifests"))
