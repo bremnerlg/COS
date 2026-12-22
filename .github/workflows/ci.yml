@@ -2,11 +2,12 @@
 # Every push to main and every pull request runs the test suite on each distro family the installer supports
 # (tests/containers.sh, one job per image) and the extension and Python tests on the host (tests/ci_report.py annotates
 # each failing suite). On Windows it runs the platform layer, installer and training tests, installs with install.ps1
-# and asks the installed model a question through qwen-server and cos. A push to a windows-* branch runs
-# the same jobs, so the Windows port is tested before it is merged. A pushed tag v* also
-# builds the release: cos-<version>.tar.gz (the tagged tree from git archive) and SHA256SUMS, checks that the
-# unpacked tarball installs without git, and publishes both on a GitHub Release. Tags with a "-" (v1.2.0-rc1) are
-# marked as pre-releases. docs/INSTALL.md ("Releases") describes the process.
+# and asks the installed model a question through qwen-server and cos; the msi job builds the Windows installer
+# package (packaging/windows/cos.wxs) and installs and uninstalls it. A push to a windows-* branch runs the same jobs,
+# so Windows work is tested before it is merged. A pushed tag v* also builds the release: cos-<version>.tar.gz (the
+# tagged tree from git archive), cos-<version>-x64.msi and SHA256SUMS, checks that the unpacked tarball installs
+# without git, and publishes them on a GitHub Release. Tags with a "-" (v1.2.0-rc1) are marked as pre-releases.
+# docs/INSTALL.md ("CI and releases") describes the process.
 name: ci
 
 on:
@@ -98,7 +99,7 @@ jobs:
       - name: Platform layer, installer and training tests
         run: python tests/ci_report.py unittest cartridges/lib lib/cos_setup cartridges/train
       - name: Cache the test model
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.local/share/llm-models/ultra-abl
           key: windows-model-${{ hashFiles('manifests/models.tsv') }}
@@ -120,10 +121,62 @@ jobs:
           & "$bin\qwen-server.cmd" stop
           if ("$reply" -notmatch "OK") { exit 1 }
 
+  msi:
+    name: Windows installer package
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - id: pins
+        run: grep -E '^PYTHON_MIN=' manifests/versions.env >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ steps.pins.outputs.PYTHON_MIN }}
+      # the package holds the release tree (git archive, as in the tarball); an MSI version is numbers only, so a
+      # pre-release tag's suffix stays in the file name alone, and a branch build is 0.0.RUN
+      - name: Build the MSI
+        id: build
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/v*) name=${GITHUB_REF_NAME#v}; version=${name%%-*} ;;
+            *) name=0.0.$GITHUB_RUN_NUMBER; version=$name ;;
+          esac
+          dotnet tool install --global wix --version 5.0.2
+          mkdir -p dist tree
+          git archive --format=tar HEAD | tar -x -C tree
+          msi=cos-$name-x64.msi
+          "$USERPROFILE/.dotnet/tools/wix" build packaging/windows/cos.wxs -arch x64 -d Version="$version" -d SourceDir=tree \
+            -o "dist/$msi"
+          echo "msi=$msi" >> "$GITHUB_OUTPUT"
+      - name: The MSI installs for the user, its install.ps1 runs, and it uninstalls
+        shell: powershell
+        run: |
+          $msi = Resolve-Path "dist\${{ steps.build.outputs.msi }}"
+          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /l*v install.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 40; exit 1 }
+          $dir = Join-Path $env:LOCALAPPDATA "Programs\COS"
+          $menu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\COS"
+          foreach ($f in @("$dir\install.ps1", "$dir\lib\cos_setup\windows.py", "$dir\bin\cos", "$menu\COS.lnk", "$menu\COS Setup.lnk")) {
+            if (-not (Test-Path $f)) { Write-Output "missing: $f"; exit 1 }
+          }
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\install.ps1" -Yes -DryRun
+          if ($LASTEXITCODE) { exit 1 }
+          $p = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /l*v uninstall.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content uninstall.log -Tail 40; exit 1 }
+          if ((Test-Path "$dir\install.ps1") -or (Test-Path "$menu\COS.lnk")) { Write-Output "left behind after uninstall"; exit 1 }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: msi
+          path: dist/*.msi
+          retention-days: 7
+
   release:
     name: release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [distros, extensions]
+    needs: [distros, extensions, windows, msi]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -140,9 +193,13 @@ jobs:
           # git archive packs only tracked files (minus the export-ignore paths in .gitattributes) and stamps every
           # file with the tag's commit time; gzip -n leaves out the name and time, so a tag always gives the same bytes
           git archive --format=tar --prefix="$name/" "$tag" | gzip -n -9 > "dist/$name.tar.gz"
-          (cd dist && sha256sum "$name.tar.gz" > SHA256SUMS)
-          cat dist/SHA256SUMS
           echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          name: msi
+          path: dist
+      - name: Checksums
+        run: (cd dist && sha256sum *.tar.gz *.msi > SHA256SUMS && cat SHA256SUMS)
       - name: Check the unpacked tarball installs without git
         run: |
           mkdir check

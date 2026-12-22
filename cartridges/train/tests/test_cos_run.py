@@ -3,6 +3,7 @@ import json, os, subprocess, types
 from unittest import mock
 
 from ct import cos_run, paths
+import cosplat  # noqa: E402 (ct puts cartridges/lib on the path)
 from tests.base import TrainCase
 
 
@@ -36,7 +37,7 @@ class CosRun(TrainCase):
             return types.SimpleNamespace(stdout=assistant("answer"), stderr="", returncode=0)
         with mock.patch.object(cos_run.subprocess, "run", run):
             self.assertEqual(cos_run.ask("What is 2+2?", env_extra={"EXTRA": "1"}, timeout=7), "answer")
-        self.assertEqual(seen["argv"], [paths.COS, "--no-session", "--mode", "json", "--", "What is 2+2?"])
+        self.assertEqual(seen["argv"], [*cosplat.script_argv(paths.COS), "--no-session", "--mode", "json", "--", "What is 2+2?"])
         self.assertEqual(seen["timeout"], 7)
         env = seen["env"]
         self.assertEqual((env["COS_VOICE_OFF"], env["CART_NO_CASEBOOK"], env["COS_NO_NOTEBOOK"], env["COS_KEEP_PROFILE"], env["EXTRA"]),
@@ -55,7 +56,7 @@ class CosRun(TrainCase):
             seen.update({"argv": argv, **kw}); return run(argv, **kw)
         with mock.patch.object(cos_run.subprocess, "run", capture):
             self.assertEqual(cos_run.cart_eval_quick(), (12, 16, ""))
-        self.assertEqual(seen["argv"], [paths.CART_EVAL, "--module", "quick", "--quick", "--label", "cos-train"])
+        self.assertEqual(seen["argv"], [*cosplat.script_argv(paths.CART_EVAL), "--module", "quick", "--quick", "--label", "cos-train"])
         self.assertEqual(seen["env"]["COS_KEEP_PROFILE"], "1")
         with mock.patch.object(cos_run.subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="", stderr="boom", returncode=1)):
             passes, total, err = cos_run.cart_eval_quick()

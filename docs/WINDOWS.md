@@ -6,6 +6,12 @@ desktop tools are Linux only. The installer also pins ARM64 builds; CI does not 
 
 ## Install
 
+Each release has `cos-<version>-x64.msi`. It installs for the current user, without administrator rights: the
+release tree goes to `%LOCALAPPDATA%\Programs\COS`, and the Start menu gets **COS** (a terminal running `cos`) and
+**COS Setup** (`install.ps1`). An interactive install runs COS Setup when it ends; a silent one
+(`msiexec /i cos-<version>-x64.msi /qn`) leaves that to the person. Uninstalling removes the package's files and
+shortcuts; what `install.ps1` installed under the home folder stays.
+
 From a checkout or an unpacked release, in PowerShell:
 
 ```powershell
@@ -64,5 +70,7 @@ templates are read line by line, and a CRLF checkout would leave a `\r` on every
 
 The `windows` job in `.github/workflows/ci.yml` runs on `windows-latest`. It runs the platform layer, installer
 (`lib/cos_setup/tests`) and training suites, installs with `install.ps1` (the CPU build and the 2B model), and asks
-the model a question through `qwen-server` and `cos`. On Linux, `lib/cos_setup/tests` also checks that the Windows
+the model a question through `qwen-server` and `cos`. The `msi` job builds the package from
+`packaging/windows/cos.wxs` with WiX 5, installs it silently, checks its files and shortcuts, runs the installed
+`install.ps1 -DryRun`, and uninstalls it. On Linux, `lib/cos_setup/tests` also checks that the Windows
 installer's profiles match `lib/catalog.sh`'s for every model in the catalogue.

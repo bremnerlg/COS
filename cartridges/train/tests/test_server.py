@@ -83,7 +83,7 @@ class Server(TrainCase):
         os.remove(paths.ENV_FILE)
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("LLAMA_DIR", None)
-            self.assertTrue(server.llama_dir().endswith("llama.cpp-b12580/cuda/llama-b12580"))
+            self.assertTrue(server.llama_dir().endswith(os.path.join("llama.cpp-b12580", "cuda", "llama-b12580")))
 
     def test_chat_posts_the_messages_and_reads_the_reply(self):
         class Response:

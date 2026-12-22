@@ -15,14 +15,16 @@ fake_whisper() { mkdir -p "$TMP/w"; printf '#!/usr/bin/env bash\nprintf "%%s\\n"
 # segment file of 20 kB that starts with its text (echo_whisper hears it); a new empty segment opens after each, with
 # GAP seconds (default 0.1) between them; then it records silence until SIGINT — or, with GROW=1, keeps filling the
 # open segment with room noise, as a microphone whose floor sits above the silence level does. The sentences are said
-# to the first recorder only: a restarted one hears what is said after it, not the past again.
+# to the first recorder only: a restarted one hears what is said after it, not the past again. The noise loop also
+# ends on its own once its recorder has gone, and the recorder waits in short sleeps, so no child of it outlives it
+# and holds the caller's output open.
 fake_rec() { stub rec 'for a; do case $a in *.wav) f=$a;; esac; done; b=${f%.wav}; i=1
-  trap '"'"'kill $s ${g:-} 2>/dev/null; exit 0'"'"' INT TERM
+  trap '"'"'kill ${g:-} 2>/dev/null; exit 0'"'"' INT TERM
   head -c 44 /dev/zero >"$(printf "%s%03d.wav" "$b" 1)"
   case "$f" in *r001*) IFS="|"; for t in ${SEGS:-}; do sleep "${GAP:-0.1}"; { printf "%s\n" "$t"; head -c 20000 /dev/zero; } >"$(printf "%s%03d.wav" "$b" $i)"
     i=$((i + 1)); head -c 44 /dev/zero >"$(printf "%s%03d.wav" "$b" $i)"; done;; esac
-  if [ "${GROW:-}" = 1 ]; then while :; do head -c 3200 /dev/zero >>"$(printf "%s%03d.wav" "$b" $i)"; sleep 0.1; done & g=$!; fi
-  sleep 60 & s=$!; wait'; }
+  if [ "${GROW:-}" = 1 ]; then while kill -0 $$ 2>/dev/null; do head -c 3200 /dev/zero >>"$(printf "%s%03d.wav" "$b" $i)"; sleep 0.1; done & g=$!; fi
+  n=0; while [ $n -lt 600 ]; do sleep 0.1; n=$((n + 1)); done'; }
 # echo_whisper: a whisper-cli that hears the text a fake_rec segment starts with (a segment of pure noise hears nothing)
 echo_whisper() { mkdir -p "$TMP/w"; printf '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do [ "$1" = -f ] && head -n1 "$2" | tr -d "\\000"; shift; done\n' >"$TMP/w/whisper-cli"
   chmod +x "$TMP/w/whisper-cli"; : >"$TMP/w/model.bin"; export VOICE_WHISPER_DIR="$TMP/w" VOICE_MODEL="$TMP/w/model.bin"; }
