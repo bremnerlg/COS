@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """A fake desktop for the tests: answers as hyprctl, omarchy, uwsm-app and the Omarchy audio
 helpers (and pactl), keeping windows, volume, brightness, media and reminders in JSON files under $DK_STUB_STATE. Every call is
-appended to calls.log. Set state["launch"] to control the window a launch opens (class and title)."""
-import json, os, re, sys
+appended to calls.log. Set state["launch"] to control the window a launch opens (class and title). A launch runs
+forked off (setsid -f) while the action polls the windows, so each call holds a lock from reading the state to
+replacing it whole."""
+import fcntl, json, os, re, sys
 
 S = os.environ["DK_STUB_STATE"]
 NAME = os.path.basename(sys.argv[0])
@@ -15,7 +17,9 @@ def load():
 
 
 def save(st):
-    json.dump(st, open(f"{S}/state.json", "w"))
+    """Replace the state file in one step, so a reader never sees it half written."""
+    with open(f"{S}/state.json.tmp", "w") as f: json.dump(st, f)
+    os.replace(f"{S}/state.json.tmp", f"{S}/state.json")
 
 
 def new_window(st, cls, title):
@@ -26,6 +30,8 @@ def new_window(st, cls, title):
     st["active"] = w
 
 
+lock = open(f"{S}/state.lock", "w")
+fcntl.flock(lock, fcntl.LOCK_EX)                            # released when the stub exits
 with open(f"{S}/calls.log", "a") as f: f.write(json.dumps([NAME] + ARGS) + "\n")
 st = load()
 out = ""

@@ -181,6 +181,7 @@ COS installs a Pi of its own, so a Pi you already use keeps its settings and con
 - [docs/TRAINING.md](docs/TRAINING.md): teaching COS your preferences: feedback, tested rules, and adapters trained on
   your graphics card, checked so the assistants answer as well and refuse no more before they are used.
 - [docs/PORTING.md](docs/PORTING.md): other systems and hardware.
+- [docs/WINDOWS.md](docs/WINDOWS.md): installing on Windows (`install.ps1`), and what runs there.
 - Developers: `tests/run.sh` runs the test suite.
 
 ## License

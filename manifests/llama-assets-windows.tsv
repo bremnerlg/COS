@@ -1,0 +1,8 @@
+# flavor	arch	file	sha256	runtime_file	runtime_sha256   (prebuilt llama.cpp $LLAMA_TAG for Windows from github.com/ggml-org/llama.cpp/releases; "-" = none)
+cpu	x64	llama-b12580-bin-win-cpu-x64.zip	c1889ca65221e4b75cf06583c7810104434eca6c68aa386656567bb220298768	-	-
+cpu	arm64	llama-b12580-bin-win-cpu-arm64.zip	7d6c891af4a4ccc2863a1bb209330334e4499fcb4a1a54168ab8bc92bd53be6c	-	-
+vulkan	x64	llama-b12580-bin-win-vulkan-x64.zip	57784c9118948fbc6e6f43689651f911cf7a823cd090a81ffbb40f021144a41b	-	-
+vulkan	arm64	llama-b12580-bin-win-vulkan-arm64.zip	fb16dd8e78987b3f4d049a8f6676be2494d72eaf3183aab7a917a22e119978a2	-	-
+cuda13	x64	llama-b12580-bin-win-cuda-13.5-x64.zip	4acab3eed14052ce8b662d570af3e42254757908774402e6064cff223611bb52	cudart-llama-bin-win-cuda-13.5-x64.zip	c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba
+cuda12	x64	llama-b12580-bin-win-cuda-12.4-x64.zip	40e25b191ee7d8fac77e7a9d5e3a6a444484e8b70477db314798b90791e2a957	cudart-llama-bin-win-cuda-12.4-x64.zip	8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6
+cuda13	arm64	llama-b12580-bin-win-cuda-13.5-arm64.zip	1f9bdcebdc3bbd89d5f067825e1256e3518ede361a5e46ff719fc6aef864340f	cudart-llama-bin-win-cuda-13.5-arm64.zip	f89e7b2457f627d052dd99f42205ddfd01964454809754cdc649cffc74320dca
