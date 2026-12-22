@@ -136,8 +136,9 @@ jobs:
           esac
           dotnet tool install --global wix --version 5.0.2
           mkdir -p dist tree
-          git archive --format=tar HEAD | tar -x -C tree      # an absolute SourceDir: Files resolves a relative one from the .wxs
+          git archive --format=tar HEAD | tar -x -C tree
           msi=cos-$name-x64.msi
+          # SourceDir is absolute: the .wxs's Files element resolves a relative one from the .wxs's own folder
           python tests/ci_report.py run "wix build" "$USERPROFILE/.dotnet/tools/wix" build packaging/windows/cos.wxs -arch x64 \
             -d Version="$version" -d SourceDir="$(cygpath -w "$PWD/tree")" -o "dist/$msi"
           echo "msi=$msi" >> "$GITHUB_OUTPUT"
