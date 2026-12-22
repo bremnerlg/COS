@@ -223,6 +223,27 @@ class Installer(unittest.TestCase):
         self.assertEqual((env["LOOKUP_BOOKS"], env["LOOKUP_ZIMS"]), ("C:\\My Books", os.path.join("D:\\data", "kiwix")))
         self.assertEqual(env["LOOKUP_NOTEBOOK"], os.path.join("D:\\data", "COS notebook"))
 
+    def test_voice_is_set_up_when_chosen_and_leaves_pi_when_not(self):
+        extension = os.path.join(self.paths["agent"], "extensions", "voice")
+        os.makedirs(extension); os.makedirs(self.paths["bin"]); os.makedirs(self.paths["config"], exist_ok=True)
+        versions = windows.read_env(os.path.join(REPO, "manifests", "versions.env"))
+        exe = os.path.join(self.paths["bin"], "cos-voice.exe")
+        with mock.patch.object(windows.library, "install_voice_programs"), mock.patch.object(windows, "fetch") as fetch:
+            quiet(windows.install_voice, REPO, self.paths, versions, True)
+            self.assertEqual([os.path.basename(c.args[1]) for c in fetch.call_args_list], ["ggml-base.en-q8_0.bin", "ggml-silero-v6.2.0.bin"])
+            self.assertIn(exe, windows.launchers(self.paths))
+            settings = os.path.join(self.paths["config"], "voice.json")
+            with open(settings) as f: self.assertEqual(json.load(f), {"speak": True, "preset": "robot", "wake": True})
+            with open(settings, "w") as f: f.write("{}")
+            quiet(windows.install_voice, REPO, self.paths, versions, True)
+            with open(settings) as f: self.assertEqual(f.read(), "{}")                    # the person's own choices stay
+        env = windows.voice_env(REPO, self.paths, versions)
+        self.assertIn('VOICE_ESPEAK_DIR="' + self.home, env)
+        open(exe, "w").close()
+        quiet(windows.install_voice, REPO, self.paths, versions, False)
+        self.assertFalse(os.path.exists(extension)); self.assertFalse(os.path.exists(exe))
+        self.assertNotIn(exe, windows.launchers(self.paths))
+
     def test_each_command_is_an_exe_that_runs_the_script_beside_it_and_cos_train_runs_the_cli(self):
         os.makedirs(self.paths["bin"])
         with open(os.path.join(self.paths["bin"], "cos.cmd"), "w") as f: f.write("@old launcher\r\n")
@@ -300,18 +321,18 @@ class Installer(unittest.TestCase):
 
     def test_choices_come_from_the_command_line_then_the_last_install_then_the_defaults(self):
         def choose(saved, **given):
-            args = dict(backend="auto", model=[], data=None, books=None, archives=None, index=None)
+            args = dict(backend="auto", model=[], data=None, books=None, archives=None, index=None, voice=None)
             return windows.choices(saved, argparse.Namespace(**{**args, **given}), self.home)
         first = {"backend": "auto", "slots": {"core": "qwen35-4b"}, "data": os.path.join(self.home, "cos-data"), "books": "",
-                 "archives": [], "index": False}
+                 "archives": [], "index": False, "voice": False}
         self.assertEqual(choose({}), (first, set()))
         saved = {**first, "backend": "vulkan", "slots": {"core": "qwen35-9b"}, "archives": ["wpn"], "books": self.tmp, "index": True}
         self.assertEqual(choose(saved), (saved, set()))
         got, given = choose(saved, backend="cpu", model=["core=skip,uabl=qwen35-2b-heretic-uabl"], archives=["ee,so", "ham"],
-                            books="", index=False)
+                            books="", index=False, voice=True)
         self.assertEqual(got, {**saved, "backend": "cpu", "slots": {"core": "skip", "uabl": "qwen35-2b-heretic-uabl"},
-                               "archives": ["ee", "so", "ham"], "books": "", "index": False})
-        self.assertEqual(given, {"slots", "archives", "books", "index"})
+                               "archives": ["ee", "so", "ham"], "books": "", "index": False, "voice": True})
+        self.assertEqual(given, {"slots", "archives", "books", "index", "voice"})
         for wrong in ({"model": ["nope=x"]}, {"books": os.path.join(self.tmp, "no such folder")}):
             with self.assertRaises(SystemExit): choose({}, **wrong)
 

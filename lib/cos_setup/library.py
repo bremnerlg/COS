@@ -1,6 +1,6 @@
 """The library's part of COS's Windows installer: downloads that resume, the disk-space check, the Kiwix archives, the
 search tools and pdftotext, and the folders everything goes in. Standard library only; windows.py runs these steps."""
-import hashlib, os, re, shutil, struct, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
+import hashlib, os, re, shutil, struct, subprocess, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
 
 CHUNK = 1 << 20                                           # download and hashing block size
 MIB, GIB = 1 << 20, 1 << 30
@@ -240,6 +240,18 @@ def install_archives(plan, zims):
         fetch(url, os.path.join(zims, name), kiwix_sha(url), sources=by_speed(url))
 
 
+def unpack(archive, root, folders):
+    """What the zip ARCHIVE holds under FOLDERS ({folder in the zip: folder below ROOT}) into ROOT."""
+    with zipfile.ZipFile(archive) as z:
+        for item in z.infolist():
+            inside = next((f for f in folders if item.filename.startswith(f)), None)
+            if item.is_dir() or inside is None: continue
+            dest = os.path.join(root, *(folders[inside] + item.filename[len(inside):]).split("/"))
+            if not os.path.abspath(dest).startswith(os.path.join(root, "")): continue
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with z.open(item) as src, open(dest, "wb") as out: shutil.copyfileobj(src, out)
+
+
 def install_poppler(paths, versions, cache):
     """poppler's pdftotext, which reads the PDF books; returns the folder it is in."""
     version = versions["POPPLER_VERSION"]
@@ -249,15 +261,44 @@ def install_poppler(paths, versions, cache):
         archive = os.path.join(cache, f"poppler-{version}.zip")
         fetch(f"https://github.com/oschwartz10612/poppler-windows/releases/download/v{version}/Release-{version}.zip",
               archive, versions["POPPLER_SHA256_WIN_X64"])
-        with zipfile.ZipFile(archive) as z:
-            for item in z.infolist():
-                # the programs and their DLLs, and the character tables of East Asian PDFs (share/poppler)
-                if item.is_dir() or not item.filename.startswith((inside + "bin/", inside + "share/poppler/")): continue
-                dest = os.path.join(root, *item.filename[len(inside):].split("/"))
-                if not os.path.abspath(dest).startswith(os.path.join(root, "")): continue
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                with z.open(item) as src, open(dest, "wb") as out: shutil.copyfileobj(src, out)
+        # the programs and their DLLs, and the character tables of East Asian PDFs (share/poppler)
+        unpack(archive, root, {inside + "bin/": "bin/", inside + "share/poppler/": "share/poppler/"})
     return os.path.join(root, "bin")
+
+
+def voice_folders(home, versions):
+    """The folders of the voice programs: {setting: folder}"""
+    opt = os.path.join(home, ".local", "opt")
+    return {"VOICE_WHISPER_DIR": os.path.join(opt, f"whisper.cpp-{versions['WHISPER_WIN_BUILD']}"),
+            "VOICE_ESPEAK_DIR": os.path.join(opt, f"espeak-ng-{versions['ESPEAK_VERSION']}", "eSpeak NG"),
+            "VOICE_SOX_DIR": os.path.join(opt, f"sox-{versions['SOX_VERSION']}")}
+
+
+def install_voice_programs(paths, versions, cache):
+    """whisper.cpp, espeak-ng and sox, unpacked without administrator rights. (Their x64 builds also run on arm64.)"""
+    folders = voice_folders(paths["home"], versions)
+    whisper, espeak, sox = (folders[k] for k in ("VOICE_WHISPER_DIR", "VOICE_ESPEAK_DIR", "VOICE_SOX_DIR"))
+    if not os.path.isfile(os.path.join(whisper, "whisper-cli.exe")):
+        build = versions["WHISPER_WIN_BUILD"]
+        archive = os.path.join(cache, f"whisper-{build}-x64.zip")
+        fetch(f"https://github.com/ggml-org/whisper.cpp/releases/download/{build}/whisper-bin-x64.zip", archive, versions["WHISPER_SHA256_WIN_X64"])
+        unpack(archive, whisper, {"Release/" + name: name for name in ("whisper-cli.exe", "whisper.dll", "ggml", "parakeet.dll", "llama.dll")})
+    if not os.path.isfile(os.path.join(espeak, "espeak-ng.exe")):
+        version = versions["ESPEAK_VERSION"]
+        package, root = os.path.join(cache, f"espeak-ng-{version}.msi"), os.path.dirname(espeak)
+        fetch(f"https://github.com/espeak-ng/espeak-ng/releases/download/{version}/espeak-ng.msi", package, versions["ESPEAK_SHA256_WIN_X64"])
+        # /a unpacks the package; msiexec reads its command line itself, so the quotes go where it wants them
+        r = subprocess.run(f'msiexec.exe /a "{package}" /qn TARGETDIR="{root}"')
+        if r.returncode != 0 or not os.path.isfile(os.path.join(espeak, "espeak-ng.exe")): sys.exit(f"espeak-ng could not be unpacked (msiexec {r.returncode})")
+        copy = os.path.join(root, os.path.basename(package))             # msiexec leaves the package there too
+        for name in (copy, os.path.join(root, "espeak-ng.msi")):
+            if os.path.isfile(name): os.remove(name)
+    if not os.path.isfile(os.path.join(sox, "sox.exe")):
+        version = versions["SOX_VERSION"]
+        archive = os.path.join(cache, f"sox-{version}-win32.zip")
+        fetch(f"https://downloads.sourceforge.net/project/sox/sox/{version}/sox-{version}-win32.zip", archive, versions["SOX_SHA256_WIN"])
+        unpack(archive, sox, {f"sox-{version}/": ""})
+    return folders
 
 
 def install_lookup_tools(rows, arch, bin_dir, cache, local=""):

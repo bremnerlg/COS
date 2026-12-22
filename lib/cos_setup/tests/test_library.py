@@ -151,7 +151,7 @@ class Wizard(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="books "); self.addCleanup(shutil.rmtree, self.d)
         self.choices = {"backend": "auto", "slots": {"core": "qwen35-4b"}, "data": os.path.join(self.d, "data"), "books": "",
-                        "archives": [], "index": False}
+                        "archives": [], "index": False, "voice": False}
 
     def answer(self, answers, given=()):
         """The choices after ANSWERS (every one is used)."""
@@ -167,18 +167,18 @@ class Wizard(unittest.TestCase):
             self.assertEqual(subprocess.run(ask, stdin=stdin, capture_output=True, text=True).stdout.strip(), "False")
 
     def test_enter_keeps_the_current_choices(self):
-        out = self.answer(["", "", "", "", "", "q", "", ""])
+        out = self.answer(["", "", "", "", "", "q", "", "", ""])
         self.assertEqual(out, {**self.choices, "slots": {"core": "qwen35-4b", "fast": "skip", "abl": "skip", "uabl": "skip"}})
 
     def test_every_choice_can_be_made(self):
         out = self.answer(["1", "1", "1", "2", os.path.join(self.d, "library"), "q", "wpn nope", "wpn, so", os.path.join(self.d, "none"),
-                           f'"{self.d}"', "y"])
+                           f'"{self.d}"', "y", "maybe", "yes"])
         self.assertEqual(out["slots"], {"core": "qwen35-4b", "fast": "qwen35-4b-mtp", "abl": "qwen35-4b-heretic", "uabl": "qwen35-4b-heretic-zuzett"})
-        self.assertEqual((out["data"], out["archives"], out["books"], out["index"]),
-                         (os.path.join(self.d, "library"), ["wpn", "so"], self.d, True))
+        self.assertEqual((out["data"], out["archives"], out["books"], out["index"], out["voice"]),
+                         (os.path.join(self.d, "library"), ["wpn", "so"], self.d, True, True))
 
     def test_what_the_command_line_gave_is_not_asked(self):
-        self.assertEqual(self.answer([], ("slots", "data", "books", "archives", "index")), self.choices)
+        self.assertEqual(self.answer([], ("slots", "data", "books", "archives", "index", "voice")), self.choices)
 
 
 if __name__ == "__main__":

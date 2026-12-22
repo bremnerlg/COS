@@ -1,7 +1,7 @@
 """COS's installer for Windows 10 and 11, run by install.ps1 once it has found a Python:
 
   python -X utf8 windows.py install --repo REPO --cores N --ram-mib N [--backend B] [--model SLOT=ID ...]
-                                    [--data DIR] [--books DIR] [--archives KEY ...] [--index | --no-index]
+                                    [--data DIR] [--books DIR] [--archives KEY ...] [--index | --no-index] [--voice | --no-voice]
                                     [--lookup-tools DIR] [--skip STEP ...] [--dry-run] [--yes]
 
 It lays COS out the way the Linux installer does, under the user's home folder:
@@ -23,7 +23,7 @@ It lays COS out the way the Linux installer does, under the user's home folder:
 Without --yes a person at a terminal is asked for every choice not given as an option (wizard.py); a later run shows the
 saved choices and asks whether to change them.
 
-Steps, in order: files, python, llama, node_pi, git_bash, models, search_tools, sandbox, env, launchers, path, archives, index.
+Steps, in order: files, python, llama, node_pi, git_bash, models, search_tools, sandbox, voice, env, launchers, path, archives, index.
 The large downloads and the indexing come last, when COS already runs. --skip leaves any step out. The .exe commands are made the way pip makes its own (distlib's launcher with a zipped __main__.py), so Windows
 runs them like any program, Node's spawn included: the extensions start ~/.local/bin/qwen-server and Windows finds
 qwen-server.exe.
@@ -36,7 +36,7 @@ sys.path.insert(0, HERE)
 import agent, library, wizard                                   # noqa: E402 (the modules beside this one)
 from library import fetch, log                                  # noqa: E402
 
-STEPS = ("files", "python", "llama", "node_pi", "git_bash", "models", "search_tools", "sandbox", "env", "launchers", "path", "archives",
+STEPS = ("files", "python", "llama", "node_pi", "git_bash", "models", "search_tools", "sandbox", "voice", "env", "launchers", "path", "archives",
          "index")
 SLOTS = ("core", "fast", "abl", "uabl")
 DEFAULT_SLOTS = {"core": "qwen35-4b"}                    # the tuned 4B: fits a 4 GB card, and runs on a CPU
@@ -54,6 +54,8 @@ COMMANDS = ("cos", "qwen-server", "cos-job", "cos-tour", "cos-chat", "cos-doctor
             "ccheck")
 CARTRIDGE_COMMANDS = ("bin/kb", "bin/library-map", "bin/ecalc", "bin/isa", "lookup/bin/lookup", "lookup/bin/lookup-build",
                       "bin/sandbox", "bin/pyrun", "bin/crun", "bin/verify", "bin/mcheck", "bin/vote")
+VOICE_COMMAND = ("cos-voice", "lib/winvoice.py")           # the voice program of Windows; bin/cos-voice is the Linux one
+SPEECH_MODELS = ("base", "vad")                           # of manifests/voice-models.tsv: recognition, voice detection
 LOOKUP_LINK = "bin/lookup"                                # a link to lookup/bin/lookup, which Windows checks out as text
 COS_TRAIN_DIR = ("cartridges", "train")                   # cos-train.exe runs python -m ct.cli from this folder
 GIT_WINGET_ID = "Git.Git"                                 # Git for Windows, which brings Git Bash for Pi's bash tool
@@ -349,6 +351,44 @@ def install_sandbox(paths, dry_run=False):
     log("the code sandbox does not work here, so COS will not run code: " + ((r.stderr.strip().splitlines() or ["no message"])[-1]))
 
 
+def speech_models(repo, paths):
+    """{id: (address, path, sha256)} of whisper.cpp's speech models"""
+    return {r[0]: (r[2], os.path.join(paths["models"], "whisper", r[1]), r[3])
+            for r in read_tsv(os.path.join(repo, "manifests", "voice-models.tsv"))}
+
+
+def install_voice(repo, paths, versions, wanted, dry_run=False):
+    """Voice on: whisper.cpp with its models, espeak-ng, sox, the presets and vocabulary, and Pi's first voice settings
+    (replies spoken, listening for the assistant's name; later choices made in Pi are kept). Voice off: Pi has no voice
+    extension and there is no cos-voice; downloads stay for a later yes."""
+    extension, command = os.path.join(paths["agent"], "extensions", "voice"), os.path.join(paths["bin"], VOICE_COMMAND[0])
+    if dry_run: log(f"[dry-run] voice: {'whisper.cpp, espeak-ng and sox' if wanted else 'off'}"); return
+    if not wanted:
+        shutil.rmtree(extension, ignore_errors=True)
+        for name in (command, command + ".exe"):
+            if os.path.isfile(name): os.remove(name)
+        return
+    library.install_voice_programs(paths, versions, paths["cache"])
+    models = speech_models(repo, paths)
+    for name in SPEECH_MODELS: fetch(*models[name])
+    share = os.path.join(paths["home"], ".local", "share", "cos-voice")
+    os.makedirs(share, exist_ok=True)
+    shutil.copy(os.path.join(repo, "manifests", "voices.tsv"), share)
+    shutil.rmtree(os.path.join(share, "vocab"), ignore_errors=True)
+    shutil.copytree(os.path.join(repo, "manifests", "voice-vocab"), os.path.join(share, "vocab"))
+    settings = os.path.join(paths["config"], "voice.json")
+    if not os.path.exists(settings):
+        with open(settings, "w", encoding="utf8") as f: json.dump({"speak": True, "preset": "robot", "wake": True}, f, indent=2)
+
+
+def voice_env(repo, paths, versions):
+    """The VOICE_* lines of the env file"""
+    models = speech_models(repo, paths)
+    values = {"VOICE_STT": "auto", "VOICE_PRESET": "robot", "VOICE_DOMAINS": "electronics embedded computing",
+              "VOICE_MODEL": models["base"][1], "VOICE_VAD": models["vad"][1], **library.voice_folders(paths["home"], versions)}
+    return "".join(f'{name}="{value}"\n' for name, value in values.items())
+
+
 def library_models(repo, paths):
     """[(address, path, sha256)] of the lookup's own small models."""
     return [(r[1], os.path.join(paths["models"], "lookup", r[0]), r[2])
@@ -365,7 +405,7 @@ def answers_text(chosen):
     """~/.config/cos/answers.env, the file install.sh keeps its answers in: what cos-doctor expects to find."""
     yes = {True: "yes", False: "no"}
     return "\n".join(["# written by COS install.ps1", f"DATA_DIR={chosen['data']}", f"BOOKS_DIR={chosen['books']}",
-                      f"KIWIX={' '.join(chosen['archives'])}", f"LOOKUP_BUILD={yes[chosen['index']]}", "VOICE=no",
+                      f"KIWIX={' '.join(chosen['archives'])}", f"LOOKUP_BUILD={yes[chosen['index']]}", f"VOICE={yes[chosen['voice']]}",
                       "DEVTOOLS=no", "DESKTOP=no"]) + "\n"
 
 
@@ -432,6 +472,10 @@ def launchers(paths):
     lookup = os.path.join(paths["cartridges"], "lookup", "bin", "lookup")
     out[os.path.join(paths["cartridges"], *LOOKUP_LINK.split("/")) + ".exe"] = SCRIPT_MAIN.format(script=repr(lookup))
     train = os.path.join(paths["home"], ".local", "share", *COS_TRAIN_DIR)
+    name, script = VOICE_COMMAND
+    if os.path.isdir(os.path.join(paths["agent"], "extensions", "voice")):
+        out[os.path.join(paths["bin"], name + ".exe")] = SCRIPT_MAIN.format(
+            script=repr(os.path.join(paths["cartridges"], *script.split("/"))))
     out[os.path.join(paths["bin"], "cos-train.exe")] = ("import runpy, sys\n"
                         f"sys.path.insert(0, {train!r})\n"
                         "sys.argv[0] = 'cos-train'\n"
@@ -527,14 +571,16 @@ def choices(saved, args, home):
     (the choices, the names of the given ones)."""
     out = {"backend": saved.get("backend") or "auto", "slots": dict(saved.get("slots") or DEFAULT_SLOTS),
            "data": saved.get("data") or os.path.join(home, "cos-data"), "books": saved.get("books") or "",
-           "archives": list(saved.get("archives") or []), "index": bool(saved.get("index"))}
-    given = {name for name in ("data", "books", "archives", "index") if getattr(args, name) is not None}
+           "archives": list(saved.get("archives") or []), "index": bool(saved.get("index")),
+           "voice": bool(saved.get("voice"))}
+    given = {name for name in ("data", "books", "archives", "index", "voice") if getattr(args, name) is not None}
     if args.backend != "auto": out["backend"] = args.backend
     for name in ("data", "books"):
         if name in given: out[name] = os.path.abspath(os.path.expanduser(getattr(args, name))) if getattr(args, name) else ""
     if out["books"] and not os.path.isdir(out["books"]): sys.exit(f"--books: there is no folder {out['books']}")
     if "archives" in given: out["archives"] = [k for item in args.archives for k in item.split(",") if k]
-    if "index" in given: out["index"] = args.index
+    for name in ("index", "voice"):
+        if name in given: out[name] = getattr(args, name)
     for pair in args.model:
         given.add("slots")
         for item in pair.split(","):
@@ -552,6 +598,7 @@ def ask_choices(repo, chosen, given, saved, memory):
         for slot in SLOTS: print(f"  {slot:<9}{chosen['slots'].get(slot, 'skip')}")
         for name in ("data", "books"): print(f"  {name:<9}{chosen[name] or 'none'}")
         print(f"  {'archives':<9}{' '.join(chosen['archives']) or 'none'}")
+        print(f"  {'voice':<9}{'yes' if chosen['voice'] else 'no'}")
         if not wizard.ask_yes("Change them?", False): return chosen
     return wizard.run(chosen, given, [r for r in read_tsv(os.path.join(repo, "manifests", "models.tsv")) if len(r) >= 10],
                       read_tsv(os.path.join(repo, "manifests", "kiwix.tsv")), memory)
@@ -605,6 +652,7 @@ def install(args):
     if "models" in run: install_models(repo, paths, slots, vram, args.ram_mib, args.cores, args.dry_run)
     if "search_tools" in run: install_search_tools(repo, paths, versions, arch, args.lookup_tools, args.dry_run)
     if "sandbox" in run: install_sandbox(paths, args.dry_run)
+    if "voice" in run: install_voice(repo, paths, versions, chosen["voice"], args.dry_run)
     if args.dry_run:
         if "archives" in run: log(f"[dry-run] archives in {where['zims']}: {' '.join(chosen['archives']) or 'none'}")
         log("[dry-run] nothing was changed"); return
@@ -612,6 +660,7 @@ def install(args):
         os.makedirs(where["data"], exist_ok=True)
         with open(os.path.join(paths["config"], "env"), "w", encoding="utf8") as f:
             f.write(env_text(paths, llama_folder, device, tier, chosen, poppler_dir(paths, versions)))
+            if chosen["voice"]: f.write(voice_env(repo, paths, versions))
         with open(os.path.join(paths["config"], "answers.env"), "w", encoding="utf8") as f: f.write(answers_text(chosen))
     if "launchers" in run:
         launcher = find_console_launcher(paths, arch)
@@ -644,6 +693,7 @@ def main(argv):
     i.add_argument("--books", help="your books folder, read where it is (empty: none)")
     i.add_argument("--archives", action="append", help="Kiwix archives, KEYs of manifests/kiwix.tsv, comma-separated or repeated")
     i.add_argument("--index", action=argparse.BooleanOptionalAction, default=None, help="build the archives' indexes now")
+    i.add_argument("--voice", action=argparse.BooleanOptionalAction, default=None, help="dictation and spoken replies")
     i.add_argument("--lookup-tools", default="", help="a folder with search tools built from cartridges/lookup/src")
     i.add_argument("--skip", action="append", default=[], choices=STEPS, help="a step to leave out")
     i.add_argument("--dry-run", action="store_true", help="say what would be done; change nothing")

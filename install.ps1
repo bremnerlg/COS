@@ -36,12 +36,16 @@
     Build the archives' search indexes when the downloads are done (hours for Wikipedia and Stack Overflow). -Index:$false
     leaves that to cos-index.
 
+.PARAMETER Voice
+    Dictation and spoken replies (whisper.cpp, espeak-ng and sox, all on the CPU). While COS is open it listens for the
+    assistant's name; /voice wake turns that off. -Voice:$false removes voice again.
+
 .PARAMETER LookupTools
     A folder with search tools built from cartridges/lookup/src, used in place of the published ones.
 
 .PARAMETER Skip
-    Steps to leave out: files, python, llama, node_pi, git_bash, models, search_tools, sandbox, env, launchers, path,
-    archives, index.
+    Steps to leave out: files, python, llama, node_pi, git_bash, models, search_tools, sandbox, voice, env, launchers,
+    path, archives, index.
 
 .PARAMETER DryRun
     Say what would be done and change nothing.
@@ -62,6 +66,7 @@ param(
     [AllowEmptyString()][string]$Books,
     [string[]]$Archives,
     [switch]$Index,
+    [switch]$Voice,
     [string]$LookupTools,
     [string[]]$Skip = @(),
     [switch]$DryRun
@@ -133,6 +138,7 @@ if ($PSBoundParameters.ContainsKey("Data")) { $arguments += "--data=$Data" }
 if ($PSBoundParameters.ContainsKey("Books")) { $arguments += "--books=$Books" }
 if ($PSBoundParameters.ContainsKey("Archives")) { $arguments += "--archives=$($Archives -join ',')" }
 if ($PSBoundParameters.ContainsKey("Index")) { $arguments += $(if ($Index) { "--index" } else { "--no-index" }) }
+if ($PSBoundParameters.ContainsKey("Voice")) { $arguments += $(if ($Voice) { "--voice" } else { "--no-voice" }) }
 if ($LookupTools) { $arguments += "--lookup-tools=$LookupTools" }
 if ($DryRun) { $arguments += "--dry-run" }
 if ($Yes) { $arguments += "--yes" }

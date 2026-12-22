@@ -74,7 +74,7 @@ def ask_archives(rows, current, read=input):
 
 
 def run(choices, given, models, archives, memory, read=input):
-    """Ask about everything in CHOICES (slots, data, books, archives, index) that was not GIVEN on the command line, and
+    """Ask about everything in CHOICES (slots, data, books, archives, index, voice) that was not GIVEN on the command line, and
     return the new choices. MODELS and ARCHIVES are the manifests' rows, MEMORY the MiB a model may use."""
     out = dict(choices)
     if "slots" not in given:
@@ -91,4 +91,7 @@ def run(choices, given, models, archives, memory, read=input):
     if "index" not in given and (out["archives"] or out["books"]):
         out["index"] = ask_yes("\nBuild the search indexes now? Hours for Wikipedia and Stack Overflow; `cos-index` does it later",
                                choices["index"], read)
+    if "voice" not in given:
+        print("\nVoice: COS types what you say (alt+v), speaks its replies, and listens for its name while it is open.")
+        out["voice"] = ask_yes("Install voice?", choices["voice"], read)
     return out
