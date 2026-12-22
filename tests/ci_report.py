@@ -24,7 +24,11 @@ def annotate(title, text):
 
 def run(title, argv, cwd):
     """Run one suite; on failure annotate its failing tests (the lines naming them) and its output's end."""
-    p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    try:
+        p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    except OSError as e:                                     # the program itself is missing
+        annotate(title, f"could not start {argv[0]}: {e}")
+        return False
     out = p.stdout + p.stderr
     print(f"::group::{title} (exit {p.returncode})\n{out}\n::endgroup::", flush=True)
     if p.returncode == 0: return True

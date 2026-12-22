@@ -114,7 +114,8 @@ jobs:
       - name: Extension tests
         continue-on-error: true
         run: |
-          export PATH="$(ls -d "$HOME"/.local/opt/node-v*-win-*):$PATH"
+          export PATH="$(ls -d "$(cygpath -u "$USERPROFILE")"/.local/opt/node-v*-win-*):$PATH"
+          node --version
           python tests/ci_report.py node tests/*.test.ts
 
   msi:

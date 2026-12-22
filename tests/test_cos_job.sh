@@ -25,10 +25,11 @@ SH
   chmod +x "$TMP/fakecos" "$HOME/.local/bin/books-index"
 }
 
-# job_wait ID: wait until the job is done or failed (at most 10 s) and print its state
+# job_wait ID: wait until the job is done or failed and print its state. At most 60 s: jobs run one at a time, so a
+# second job waits for the first, and a busy CI container can take more than 10 s for both
 job_wait() {
   local s
-  for _ in $(seq 100); do
+  for _ in $(seq 600); do
     s=$(cat "$HOME/.local/state/cos/jobs/$1/state" 2>/dev/null || true)
     case "$s" in done | failed) break ;; esac
     sleep 0.1
