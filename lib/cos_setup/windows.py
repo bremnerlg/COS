@@ -21,7 +21,7 @@ runs them like any program, Node's spawn included: the extensions start ~/.local
 qwen-server.exe.
 Every download is checked against the sha256 its manifest pins. Standard library only.
 """
-import argparse, hashlib, importlib.util, io, json, os, shutil, subprocess, sys, urllib.request, zipfile
+import argparse, hashlib, importlib.util, io, json, os, re, shutil, subprocess, sys, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -34,7 +34,11 @@ BACKENDS = ("auto", "cpu", "vulkan", "cuda12", "cuda13")
 CUDA13_DRIVER = 580                                       # the oldest NVIDIA driver (major version) CUDA 13 runs on
 PI_PROMPT_TOKENS = 8000                                   # Pi's fixed prompt, as lib/steps.sh counts it
 CHUNK = 1 << 20                                           # download and hashing block size
-TIER_OF_BACKEND = {"cpu": "cpu"}                          # COS_TIER: cpu, or gpu for any GPU build
+SYSTEM_RAM_MIB = 4096                                     # memory a GPU that shares RAM always leaves to the system
+# llama-server --verbose --list-devices: "ggml_vulkan: 0 = NAME (DRIVER) | uma: 1 | ..." (uma: it shares the RAM), and
+# "  Vulkan0: NAME (18408 MiB, 17640 MiB free)"
+VULKAN_UMA = re.compile(r"ggml_vulkan: (\d+) = .*\| uma: ([01]) ")
+VULKAN_MEMORY = re.compile(r"^\s*Vulkan(\d+): .*\((\d+) MiB, \d+ MiB free\)\s*$", re.M)
 # the scripts of the repo's bin/ that run on Windows, each started by NAME.exe beside it in ~/.local/bin
 COMMANDS = ("cos", "qwen-server", "cos-job")
 COS_TRAIN_DIR = ("cartridges", "train")                   # cos-train.exe runs python -m ct.cli from this folder
@@ -159,6 +163,37 @@ def llama_runs(folder):
         return subprocess.run([exe, "--version"], capture_output=True, timeout=60).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def list_devices(folder):
+    """What llama-server.exe in FOLDER says about the GPUs it sees; "" when it does not run."""
+    try:
+        p = subprocess.run([os.path.join(folder, "llama-server.exe"), "--verbose", "--list-devices"], capture_output=True,
+                           text=True, encoding="utf8", errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return p.stdout + "\n" + p.stderr
+
+
+def vulkan_gpu(devices):
+    """The GPU the Vulkan build should use, from list_devices' text: (llama.cpp's device name, whether it shares the
+    RAM, its memory in MiB). A card comes before graphics built into the CPU, then the one with the most memory. None
+    when Vulkan sees no GPU."""
+    shared = {m[1]: m[2] == "1" for m in VULKAN_UMA.finditer(devices)}
+    found = [(f"Vulkan{m[1]}", shared.get(m[1], False), int(m[2])) for m in VULKAN_MEMORY.finditer(devices)]
+    return min(found, key=lambda gpu: (gpu[1], -gpu[2]), default=None)
+
+
+def model_device(flavor, folder, nvidia, ram_mib, devices=list_devices):
+    """Where the models run with the installed build: (LLAMA_DEVICE, COS_TIER, the memory in MiB a model may use there).
+    A card gives its VRAM; graphics that share the RAM give half of it and leave SYSTEM_RAM_MIB to the system (as
+    lib/sys.sh's gpu_budget). LLAMA_DEVICE is "" where llama.cpp's own choice is right (CUDA, or no GPU)."""
+    if flavor.startswith("cuda"): return "", "gpu", nvidia[0] if nvidia else 0
+    gpu = vulkan_gpu(devices(folder)) if flavor == "vulkan" else None
+    if not gpu: return "", "cpu", 0
+    name, shares_ram, memory = gpu
+    if shares_ram: return name, "igpu", max(0, min(memory, ram_mib // 2, ram_mib - SYSTEM_RAM_MIB))
+    return name, "gpu", memory
 
 
 def install_llama(repo, paths, versions, arch, backend, dry_run=False, runs=llama_runs):
@@ -300,10 +335,10 @@ def install_node_pi(repo, paths, versions, arch):
                     "--no-fund"], check=True, env=env)
 
 
-def env_text(paths, llama_folder, tier):
+def env_text(paths, llama_folder, device, tier):
     """~/.config/cos/env: the settings COS's commands read (cosplat.setting)."""
     lines = ["# written by COS install.ps1",
-             f'LLAMA_DIR="{llama_folder}"', 'LLAMA_DEVICE=""',
+             f'LLAMA_DIR="{llama_folder}"', f'LLAMA_DEVICE="{device}"',
              f'COS_NODE="{paths["node"]}"', f'COS_AGENT_DIR="{paths["agent"]}"', f'COS_TIER="{tier}"']
     return "\n".join(lines) + "\n"
 
@@ -457,28 +492,33 @@ def install(args):
         saved = {}
     backend, slots = choices(saved, args.backend, args.model)
     run = [s for s in STEPS if s not in args.skip]
-    for d in (paths["config"], paths["cache"], paths["bin"]):
-        os.makedirs(d, exist_ok=True)
+    if not args.dry_run:
+        for d in (paths["config"], paths["cache"], paths["bin"]):
+            os.makedirs(d, exist_ok=True)
     nvidia = nvidia_gpu()
-    vram = nvidia[0] if nvidia and backend != "cpu" else 0
-    log(f"COS for Windows ({arch}): {args.cores} cores, {args.ram_mib} MiB RAM, "
-        f"{f'NVIDIA GPU with {vram} MiB' if vram else 'no NVIDIA GPU'}; steps: {', '.join(run)}")
+    log(f"COS for Windows ({arch}): {args.cores} cores, {args.ram_mib} MiB RAM; steps: {', '.join(run)}")
 
     if "files" in run and not args.dry_run: install_files(repo, paths)
-    if "python" in run and not args.dry_run: install_python(repo, paths)
+    if "python" in run and not args.dry_run:
+        log("installing the cartridges' Python packages (a few minutes)")
+        install_python(repo, paths)
     flavor, llama_folder = saved.get("flavor", "cpu"), saved.get("llama_dir", os.path.join(paths["llama"], "cpu"))
     if "llama" in run:
         flavor, llama_folder = install_llama(repo, paths, versions, arch, choose_backend(backend, nvidia, vulkan_present()),
                                              args.dry_run)
-    if flavor == "cpu": vram = 0                                    # the CPU build puts no layer on a GPU
-    if "node_pi" in run and not args.dry_run: install_node_pi(repo, paths, versions, arch)
+    device, tier, vram = model_device(flavor, llama_folder, nvidia, args.ram_mib)
+    if not args.dry_run:                                            # a dry run has no llama.cpp to ask
+        log(f"the models run on the {'CPU' if tier == 'cpu' else f'GPU ({device or flavor}), using up to {vram} MiB'}")
+    if "node_pi" in run and not args.dry_run:
+        log("installing Node and Pi")
+        install_node_pi(repo, paths, versions, arch)
     if "git_bash" in run and not args.dry_run: install_git_bash(paths, args.yes)
     if "models" in run: install_models(repo, paths, slots, vram, args.ram_mib, args.cores, args.dry_run)
     if args.dry_run:
         log("[dry-run] nothing was changed"); return
     if "env" in run:
         with open(os.path.join(paths["config"], "env"), "w", encoding="utf8") as f:
-            f.write(env_text(paths, llama_folder, TIER_OF_BACKEND.get(flavor, "gpu")))
+            f.write(env_text(paths, llama_folder, device, tier))
     if "launchers" in run:
         launcher = find_console_launcher(paths, arch)
         if not launcher: sys.exit("no pip in this Python or the cartridges' venv, so COS's commands cannot be made")

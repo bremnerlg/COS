@@ -26,11 +26,11 @@ offers to install one with winget. It then runs `lib/cos_setup/windows.py`, whic
 |---|---|
 | `files` | copies the cartridges, COS's commands and Pi's settings into place; the person's `settings.json` and `AGENTS.md` are merged into the new ones (`lib/cos_setup/agent.py`, shared with `install.sh`) |
 | `python` | the cartridges' environment, `~/.local/share/cartridges/venv`, from `manifests/requirements.txt` (every package pinned by hash) |
-| `llama` | llama.cpp's prebuilt Windows build, pinned by sha256 in `manifests/llama-assets-windows.tsv`: CUDA 13 on an NVIDIA driver 580 or newer, CUDA 12 on older drivers, Vulkan when `vulkan-1.dll` is installed, else the CPU build. A build that does not run falls back to the next one |
+| `llama` | llama.cpp's prebuilt Windows build, pinned by sha256 in `manifests/llama-assets-windows.tsv`: CUDA 13 on an NVIDIA driver 580 or newer, CUDA 12 on older drivers, Vulkan when `vulkan-1.dll` is installed, else the CPU build. A build that does not run falls back to the next one. On Vulkan the installer asks llama.cpp for its GPUs and picks a card before graphics built into the CPU; built-in graphics may use half of the RAM, leaving at least 4 GB to the system |
 | `node_pi` | COS's own Node (pinned by `NODE_SHA256_WIN_*`) and Pi from `manifests/pi/package-lock.json` |
 | `git_bash` | Git Bash for Pi's `bash` tool: found where Pi looks (Program Files, PATH) or in a per-user Git for Windows (`%LOCALAPPDATA%\Programs\Git`, which Pi is pointed at with `shellPath` in COS's Pi settings); when there is none, Git for Windows is installed for the user with winget (asked first, unless `-Yes`) |
 | `models` | each slot's model (by default the core slot's Qwen3.5-4B) and its llama-server profile, rendered from the same templates and rules as on Linux; Pi's `/model` picker lists the slots that have one |
-| `env` | `~/.config/cos/env`: `LLAMA_DIR`, `COS_NODE`, `COS_AGENT_DIR`, `COS_TIER` |
+| `env` | `~/.config/cos/env`: `LLAMA_DIR`, `LLAMA_DEVICE` (the Vulkan GPU), `COS_NODE`, `COS_AGENT_DIR`, `COS_TIER` (`gpu`, `igpu` or `cpu`). `cos` passes them on to Pi |
 | `launchers` | `cos.exe`, `qwen-server.exe`, `cos-job.exe` and `cos-train.exe` in `~/.local/bin`, made the way pip makes its own commands (distlib's launcher from pip with a zipped `__main__.py`): each runs the script of the same name beside it, and `cos-train.exe` runs the training cartridge's CLI |
 | `path` | adds `~/.local/bin` to the user's PATH |
 

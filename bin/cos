@@ -64,7 +64,7 @@ def main(args):
         tour = cosplat.home(".local", "bin", "cos-tour")
         cosplat.replace_process(([sys.executable] if cosplat.WINDOWS else []) + [tour, *args[1:]])
     pi = pi_command()
-    env = dict(os.environ)
+    env = {**cosplat.env_file(), **os.environ}            # the installer's settings, for Pi's extensions (COS_TIER, ...)
     env["PI_CODING_AGENT_DIR"] = cosplat.setting("COS_AGENT_DIR", cosplat.home(".local", "share", "cos", "agent"))
     env["PATH"] = cosplat.path_list(cosplat.cartridges_dir("bin"), cosplat.setting("COS_NODE", ""),
                                     cosplat.home(".cargo", "bin"), cosplat.home(".local", "bin"), env.get("PATH", ""))

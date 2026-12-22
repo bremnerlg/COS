@@ -36,10 +36,13 @@ from . import dataset, deploy, evalgate, feedback, hints, jobs, paths, retrain, 
 def confirm(question, yes):
     """True when the person agrees: --yes, or an answer of y on a terminal. Without a terminal and --yes, False."""
     if yes: return True
-    if not sys.stdin.isatty():
-        print(f"{question} Pass --yes to agree (the train mode asks you first).", file=sys.stderr)
-        return False
-    return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    if sys.stdin.isatty():
+        try:
+            return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+        except EOFError:                             # no person there: Windows calls the NUL device a terminal too
+            pass
+    print(f"{question} Pass --yes to agree (the train mode asks you first).", file=sys.stderr)
+    return False
 
 
 def emit(obj, as_json, text=None):

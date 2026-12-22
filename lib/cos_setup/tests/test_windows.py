@@ -66,6 +66,31 @@ class Installer(unittest.TestCase):
         self.assertEqual(windows.backend_chain("vulkan"), ["vulkan", "cpu"])
         self.assertEqual(windows.backend_chain("cpu"), ["cpu"])
 
+    def test_a_vulkan_gpu_runs_the_models_with_its_vram_or_half_the_ram_it_shares(self):
+        uma = "0.00.161 D ggml_vulkan: {} = {} (driver) | uma: {} | rebar: 1 | fp16: 1\n"
+        memory = "  Vulkan{}: {} ({} MiB, {} MiB free)\n"
+        arc = uma.format(0, "Intel(R) Arc(TM) 140V GPU (16GB)", 1)
+        arc_memory = memory.format(0, "Intel(R) Arc(TM) 140V GPU (16GB)", 18408, 17640)
+        card, card_memory = uma.format(1, "AMD Radeon RX 7600", 0), memory.format(1, "AMD Radeon RX 7600", 8176, 7900)
+        on = lambda text, flavor="vulkan", nvidia=None, ram=32295: windows.model_device(
+            flavor, "folder", nvidia, ram, devices=lambda folder: text)
+        head = "Available devices:\n"
+        self.assertEqual(on(arc + head + arc_memory), ("Vulkan0", "igpu", 16147))             # half the RAM
+        self.assertEqual(on(arc + head + arc_memory, ram=6000), ("Vulkan0", "igpu", 1904))    # 4 GB left to the system
+        self.assertEqual(on(arc + card + head + arc_memory + card_memory), ("Vulkan1", "gpu", 8176))    # the card wins
+        self.assertEqual(on(head), ("", "cpu", 0))                                            # Vulkan sees no GPU
+        self.assertEqual(on(arc + head + arc_memory, flavor="cpu"), ("", "cpu", 0))
+        self.assertEqual(on("", flavor="cuda13", nvidia=(8192, 581)), ("", "gpu", 8192))
+
+    def test_a_dry_run_of_the_install_makes_no_folders(self):
+        for name in ("llama-assets-windows.tsv", "models.tsv"):
+            shutil.copy(os.path.join(REPO, "manifests", name), os.path.join(self.repo, "manifests"))
+        home = os.path.join(self.tmp, "untouched")
+        os.makedirs(home)
+        with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
+            quiet(windows.main, ["install", "--repo", self.repo, "--cores", "2", "--ram-mib", "8192", "--dry-run"])
+        self.assertEqual(os.listdir(home), [])
+
     def test_the_windows_llama_manifest_pins_every_build_for_the_pinned_tag(self):
         rows = windows.read_tsv(os.path.join(REPO, "manifests", "llama-assets-windows.tsv"))
         self.assertEqual({(r[0], r[1]) for r in rows} >= {(f, "x64") for f in ("cpu", "vulkan", "cuda12", "cuda13")}, True)
@@ -178,10 +203,10 @@ class Installer(unittest.TestCase):
     def test_the_env_file_and_launchers_point_at_what_was_installed(self):
         llama = os.path.join(self.paths["llama"], "cpu")
         path = os.path.join(self.paths["config"], "env")
-        with open(path, "w", encoding="utf8") as f: f.write(windows.env_text(self.paths, llama, "cpu"))
+        with open(path, "w", encoding="utf8") as f: f.write(windows.env_text(self.paths, llama, "Vulkan1", "igpu"))
         env = cosplat.env_file(path)
-        self.assertEqual((env["LLAMA_DIR"], env["COS_NODE"], env["COS_AGENT_DIR"], env["COS_TIER"]),
-                         (llama, self.paths["node"], self.paths["agent"], "cpu"))
+        self.assertEqual((env["LLAMA_DIR"], env["LLAMA_DEVICE"], env["COS_NODE"], env["COS_AGENT_DIR"], env["COS_TIER"]),
+                         (llama, "Vulkan1", self.paths["node"], self.paths["agent"], "igpu"))
 
     def test_each_command_is_an_exe_that_runs_the_script_beside_it_and_cos_train_runs_the_cli(self):
         os.makedirs(self.paths["bin"])

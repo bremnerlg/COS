@@ -8,9 +8,10 @@ $ErrorActionPreference = "Stop"
 $bin = Join-Path $HOME ".local\bin"
 
 function Invoke-Checked([string]$Name, [string[]]$Arguments) {
-    <# Run one installed command (NAME.exe); stop the test when it fails. Returns its output. #>
-    $out = & (Join-Path $bin "$Name.exe") @Arguments 2>&1 | Out-String
-    Write-Output "> $Name $($Arguments -join ' ')`n$out"
+    <# Run one installed command (NAME.exe); stop the test when it fails. Returns its output. Its input is empty and
+       closed: cos -p reads piped input to its end, and would wait forever on this script's own when that stays open. #>
+    $out = $null | & (Join-Path $bin "$Name.exe") @Arguments 2>&1 | Out-String
+    Write-Host "> $Name $($Arguments -join ' ')`n$out"        # shown, not returned: the arguments are no answer
     if ($LASTEXITCODE -ne 0) { throw "$Name $($Arguments -join ' ') failed (exit $LASTEXITCODE)" }
     return $out
 }
@@ -36,7 +37,7 @@ Invoke-Checked "qwen-server" @("start") | Out-Null
 try {
     Invoke-Checked "qwen-server" @("status") | Out-Null
     $reply = Invoke-Checked "cos" @("--thinking", "off", "--no-tools", "-p", "Reply with the single word OK and nothing else.")
-    if ($reply -notmatch "OK") { throw "cos did not answer OK: $reply" }
+    if ($reply.Trim() -notmatch '^OK\W*$') { throw "cos did not answer OK: $reply" }
     Write-Output "cos answered: $($reply.Trim())"
 } finally {
     & (Join-Path $bin "qwen-server.exe") stop
