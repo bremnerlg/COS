@@ -42,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # the suite, install.sh check and install.sh --yes --dry-run in a fresh container of this image
-      - run: bash tests/containers.sh "${{ matrix.image }}"
+      - run: python3 tests/ci_report.py run "${{ matrix.image }}" bash tests/containers.sh "${{ matrix.image }}"
 
   extensions:
     name: extension and Python tests

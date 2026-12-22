@@ -11,7 +11,9 @@ Exits 1 when any suite failed. Standard library only (it also runs on the Window
 import os, re, subprocess, sys
 
 REPORT_CHARS = 6000          # most characters of a failing suite's output put in its annotation
-FAILURE_LINE = re.compile(r"^(?:FAIL|ERROR): .*$|^not ok .*$|^\w*(?:Error|Exception)\b.*$", re.M)
+# the lines naming a failure: unittest, node --test, a Python traceback's last line, tests/run.sh's FAIL and "failed at"
+FAILURE_LINE = re.compile(r"^(?:FAIL|ERROR): .*$|^not ok .*$|^\w*(?:Error|Exception)\b.*$|^\s*FAIL \w+.*$|^\s*failed at .*$",
+                          re.M)
 
 
 def annotate(title, text):
