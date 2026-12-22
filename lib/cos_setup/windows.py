@@ -351,8 +351,9 @@ def launchers(paths):
 
 
 def write_launchers(paths, python, launcher):
-    """NAME.exe for each command (see launchers), replacing the .cmd launchers of earlier installs. A running .exe
-    cannot be overwritten but can be renamed, so one in use is moved aside to NAME.exe.old (removed next time)."""
+    """NAME.exe for each command (see launchers), from LAUNCHER (the launcher program's bytes) and PYTHON, replacing
+    the .cmd launchers of earlier installs. A running .exe cannot be overwritten but can be renamed, so one in use is
+    moved aside to NAME.exe.old (removed next time)."""
     for name, main in launchers(paths).items():
         dest = os.path.join(paths["bin"], name + ".exe")
         for stale in (dest + ".old", os.path.join(paths["bin"], name + ".cmd")):
@@ -481,7 +482,8 @@ def install(args):
     if "launchers" in run:
         launcher = find_console_launcher(paths, arch)
         if not launcher: sys.exit("no pip in this Python or the cartridges' venv, so COS's commands cannot be made")
-        write_launchers(paths, venv_python(paths) if os.path.isfile(venv_python(paths)) else sys.executable, launcher)
+        with open(launcher, "rb") as f:
+            write_launchers(paths, venv_python(paths) if os.path.isfile(venv_python(paths)) else sys.executable, f.read())
     if "path" in run and add_to_user_path(paths["bin"]):
         log(f"{paths['bin']} is on your PATH from the next terminal you open")
     with open(state_file, "w", encoding="utf8") as f:

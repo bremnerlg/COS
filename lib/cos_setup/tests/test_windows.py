@@ -1,7 +1,7 @@
 """The Windows installer's steps (lib/cos_setup/windows.py), run on Linux and Windows against a scratch home folder and
 a small repo of fake downloads (file:// URLs with their real sha256), plus parity with the Linux installer's profile
 rendering (lib/catalog.sh) where bash is available."""
-import hashlib, io, json, os, shutil, subprocess, sys, tempfile, unittest, zipfile
+import hashlib, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, unittest, zipfile
 from contextlib import redirect_stdout
 from unittest import mock
 
@@ -211,6 +211,16 @@ class Installer(unittest.TestCase):
         script = os.path.join(self.paths["bin"], "cos")
         self.assertEqual(got, {"argv": [script, "--version", "two words"], "file": script})
         self.assertEqual(run(os.path.join(self.paths["bin"], "cos-train.exe"), "status")["argv"][1:], ["status"])
+
+    @unittest.skipUnless(importlib.util.find_spec("pip"), "the launcher comes from pip")
+    def test_the_install_command_makes_the_exes_from_pips_launcher(self):
+        others = [s for s in windows.STEPS if s != "launchers"]
+        with mock.patch.dict(os.environ, {"HOME": self.home, "USERPROFILE": self.home}):
+            quiet(windows.main, ["install", "--repo", self.repo, "--cores", "2", "--ram-mib", "8192",
+                                 *[a for s in others for a in ("--skip", s)]])
+        exe = os.path.join(self.paths["bin"], "cos.exe")
+        launcher = open(windows.find_console_launcher(self.paths, windows.machine_arch()), "rb").read()
+        self.assertTrue(open(exe, "rb").read().startswith(launcher + b'#!"'))
 
     def test_git_bash_is_found_where_pi_looks_and_in_a_per_user_git(self):
         env = {"ProgramFiles": "/pf", "ProgramFiles(x86)": "/pf86", "LOCALAPPDATA": "/lad", "SystemRoot": "/win"}
