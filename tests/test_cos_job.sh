@@ -87,8 +87,11 @@ t_cos_job_runs_jobs_one_at_a_time_in_order() {
   job_setup
   a=$(python3 "$CJ" add "first question"); b=$(python3 "$CJ" add "second question")
   jobs_done "$a" "$b" || return 1
-  eq "$(grep '^cos ' "$JOB_LOG" | sed 's/ (mode: research, notebook off: 1)//' | tr '\n' '|')" \
-     "cos --mode json -- first question|cos --mode json -- second question|"
+  local asked
+  asked=$(grep '^cos ' "$JOB_LOG" | sed 's/ (mode: research, notebook off: 1)//' | tr '\n' '|')
+  if [ "$asked" != "cos --mode json -- first question|cos --mode json -- second question|" ]; then
+    echo "COS was asked, in order: [$asked]"; job_report; return 1
+  fi
 }
 
 t_cos_job_numbers_the_same_question_asked_twice_in_a_second() {
