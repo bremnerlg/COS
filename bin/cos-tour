@@ -76,9 +76,9 @@ CORE_STEPS = [
         "goal": "Teach preferences, keep facts, and see your training state.",
         "run": "prefs",
         "explain": "Rate an answer with /good, /bad WHY, or /better THE REPLY YOU WANTED (or Ctrl+G / Ctrl+X in the "
-                   "panel). /pref RULE adds a rule for every answer; /train turns feedback into tested rules or, when "
-                   "a rule is not enough, a tuned adapter behind an evaluation gate. /training runs each of those steps "
-                   "yourself, with no model involved.\n\n"
+                   "panel). /pref RULE adds a rule for every answer. /train retrains the model's weights on the feedback "
+                   "saved so far and makes the result your assistant only if it passes an evaluation. /training runs "
+                   "each step yourself, with no model involved.\n\n"
                    "/remember FACT saves a fact for later conversations and /recall shows saved facts. Your feedback "
                    "and rules stay in ~/.local/share/cos/training.",
     },

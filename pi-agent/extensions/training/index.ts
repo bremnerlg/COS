@@ -2,10 +2,12 @@
  * training: COS learns the person's preferences.
  *   /good [NOTE]     the last answer was good          /bad [WHY]   it was not (offers to answer again, fixing WHY)
  *   /better REPLY    the reply that was wanted instead  /pref RULE   a rule for every answer (proposed, tested, then active)
+ *   /train [SLOT]    retrain the weights from the feedback saved so far (fix /bad reasons, train, evaluate, deploy if
+ *                    it passed), in the background; /train status shows how the newest one went
  *   /feedback        the newest records; /feedback forget N deletes one
  *   /training STEP   run any training step yourself, no model involved (/training alone lists the steps)
  * Active rules reach every conversation in its system prompt and beside each question, re-read when they change. In
- * the train mode (/mode train, or /train PROMPT for one prompt) COS gets tools that run cos-train: summarise feedback,
+ * the train mode (/mode train) COS gets tools that run cos-train: summarise feedback,
  * draft rules from /bad notes, propose and test rules, build datasets, train, evaluate and deploy adapters. /training
  * runs the same tools directly. Steps that stop the model server, train or deploy ask first.
  * COS_TRAIN_DUMP_PROMPT=FILE writes the system prompt to FILE (cos-train's over-refusal benchmark uses COS's own).

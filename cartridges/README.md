@@ -10,7 +10,7 @@ checking its work with real tools (compilers, assemblers, ESP32/ESP32-C3 emulato
 Ask normally: each prompt gets a mode and the packs it needs (docs/MODES.md); every tool and every source (books,
 ESP-IDF docs, cards, Wikipedia, Stack Exchange) is always available. In Pi:
     /mode research              # pin a mode (quick, research, design, math, code, train); /mode auto lets prompts choose
-    /code PROMPT                # one prompt in a mode (also /quick, /research, /design, /math, /train)
+    /code PROMPT                # one prompt in a mode (also /quick, /research, /design, /math)
     /model                      # Normal (core) | Normal (fast: 2x code/maths) | Abliterated | Ultra-abliterated:
                                 # picking one switches the model server (footer shows "model: <profile>")
     /doctor                     # every part checked, with the fix for each problem (cos-doctor in a shell)
@@ -18,6 +18,7 @@ ESP-IDF docs, cards, Wikipedia, Stack Exchange) is always available. In Pi:
     /notebook                   # notes kept from cited searches, newest first; /notebook forget N deletes one
     /good, /bad WHY, /better R  # rate the last answer (train/: feedback for rules and adapters, docs/TRAINING.md)
     /pref RULE                  # a rule for every answer, tested before it is used; /feedback lists the records
+    /train                      # retrain the weights from your feedback (fix, train, evaluate, deploy if it passed)
     /training STEP              # any training step, run directly (/training lists them: draft, test, dataset, eval, ...)
 The mode's and packs' PROMPT.md are sent as hidden notes (CART_DOCTRINE=0 cos turns that off).
 

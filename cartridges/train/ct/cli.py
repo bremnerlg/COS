@@ -1,5 +1,8 @@
-"""cos-train: COS learns your preferences. Rules first (no GPU, at once), adapters last (trained, evaluated, reversible).
+"""cos-train: COS learns your preferences: rules in its prompt (/pref) and new weights trained from your feedback (/train).
 
+  cos-train train [--slot S] [--yes]    retrain an assistant's weights from your feedback, in the background: fix each
+                                        /bad reason, build the dataset, train, evaluate, deploy only when it passed
+  cos-train train --plan | --status     what it would train on, or how the newest one went
   cos-train status                      feedback, rules, the trainer, jobs and deployments at a glance
   cos-train feedback [summary|list]     what /good, /bad and /better recorded, and the /bad notes not yet a rule
   cos-train rules list
@@ -27,7 +30,7 @@ State: ~/.local/share/cos/training (COS_TRAIN_HOME moves it). See docs/TRAINING.
 """
 import argparse, json, os, subprocess, sys
 
-from . import dataset, deploy, evalgate, feedback, hints, jobs, paths, rules
+from . import dataset, deploy, evalgate, feedback, hints, jobs, paths, retrain, rules
 
 
 def confirm(question, yes):
@@ -55,6 +58,56 @@ def status():
             "deployed": deploy.check()}
 
 
+def plan_text(p):
+    """A /train plan as the person reads it: what it trains on, or what is missing."""
+    what = (f"{p['examples']} answers to learn from for {p['assistant']} ({p['slot']}): {p['pairs']} preference pairs, "
+            f"{p['notes']} of them from /bad reasons to fix first")
+    if not p["enough"]:
+        return (f"{what}. {p['need']} are needed: rate more answers with /good, /better REPLY or /bad WHY "
+                "(each is saved as you go).")
+    return f"{what}. It trains with {p['method'].upper()}."
+
+
+def train_question(p):
+    """What /train asks before it starts (cos-train asks it on a terminal; COS shows it in its own dialog)."""
+    return (f"{plan_text(p)} The model server is switched and stopped for about an hour (COS cannot answer meanwhile); "
+            "the new weights become your default assistant only if they pass their evaluation. Start?")
+
+
+def train(a, js):
+    """cos-train train: the plan (--plan, with the words COS shows), the newest one's outcome (--status), or start it
+    (in the background unless --wait). Returns the exit code."""
+    if a.status:
+        d = retrain.state()
+        said = retrain.summary(d)
+        emit({**d, "running": retrain.running(), "summary": said}, js, said)
+        return 0
+    p = retrain.plan(a.slot)
+    if a.plan:
+        emit({**p, "running": retrain.running(), "text": plan_text(p), "question": train_question(p)}, js, plan_text(p))
+        return 0
+    if retrain.running(): raise RuntimeError("a /train is already running: wait for its notification (/train status)")
+    if not p["enough"]: raise ValueError(plan_text(p))
+    if not confirm(train_question(p), a.yes): return 1
+    if a.wait:
+        d = retrain.run(p["slot"])
+        emit(d, js, retrain.summary(d))
+        return 0 if d.get("stage") == "done" else 1
+    child = jobs.spawn_cli("train", "--slot", p["slot"], "--yes", "--wait")
+    retrain.begin(p["slot"], child.pid, "starting")              # never the last /train's outcome, even if it dies at once
+    status = "/train status" if os.environ.get(hints.ENV) == "1" else "cos-train train --status"
+    emit({"started": True, "slot": p["slot"], "method": p["method"]}, js,
+         f"/train started for {p['assistant']}: a notification says how it went ({status}).")
+    return 0
+
+
+def uses_server(a):
+    """True for the commands that switch or stop the model server, or train on the GPU (refused while a /train runs)."""
+    action = getattr(a, "action", "")
+    return (a.cmd in ("eval", "deploy", "rollback", "selftest") or (a.cmd, action) in (("rules", "test"), ("job", "run"),
+            ("job", "worker")) or (a.cmd, action) == ("dataset", "build") and bool(a.replay or a.preserve))
+
+
 def main(argv=None):
     """Parse the command line and run one command; the exit code is 0 on success, 1 on a refusal or failure."""
     ap = argparse.ArgumentParser(prog="cos-train", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -62,6 +115,9 @@ def main(argv=None):
     ap.add_argument("--in-cos", action="store_true", help="name the next step as a /training command (the Pi extension)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status")
+    p = sub.add_parser("train"); p.add_argument("--slot", choices=list(paths.SLOTS)); p.add_argument("--yes", action="store_true")
+    p.add_argument("--plan", action="store_true"); p.add_argument("--status", action="store_true")
+    p.add_argument("--wait", action="store_true", help="run here until it ends instead of in the background")
     p = sub.add_parser("feedback"); p.add_argument("what", nargs="?", default="summary", choices=["summary", "list"])
     p = sub.add_parser("rules"); rsub = p.add_subparsers(dest="action", required=True)
     rsub.add_parser("list")
@@ -98,6 +154,8 @@ def main(argv=None):
     if a.in_cos: os.environ[hints.ENV] = "1"                   # the training worker started below inherits it
 
     try:
+        if uses_server(a) and retrain.running():
+            raise RuntimeError("a /train is running and uses the model server: wait for its notification (/train status)")
         if a.cmd == "status":
             s = status()
             emit(s, js, "\n".join([f"feedback records: {s['feedback']} ({s['pending_bad']} /bad notes not yet a rule)",
@@ -105,6 +163,8 @@ def main(argv=None):
                                    f"trainer environment: {'ready' if s['venv'] else 'not made (made on first local training job)'}",
                                    "jobs: " + (", ".join(f"{n} {k}" for k, n in s["jobs"].items()) or "none"),
                                    "deployed: " + (", ".join(f"{d['name']}{'' if d['ok'] else ' (' + d['why'] + ')'}" for d in s["deployed"]) or "none")]))
+        elif a.cmd == "train":
+            return train(a, js)
         elif a.cmd == "feedback":
             if a.what == "list":
                 rs = feedback.records()[-20:]

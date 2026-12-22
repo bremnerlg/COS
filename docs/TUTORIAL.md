@@ -25,8 +25,8 @@ Where a step asks a question, you can type your own prompt instead of the exampl
    failures before answering. Use `/code QUESTION`; C, assembly, circuit simulation and ESP32 tools are in More topics.
 5. **Make COS yours.** Rate answers with `/good`, `/bad WHY` or `/better THE REPLY YOU WANTED` (or Ctrl+G / Ctrl+X in
    the panel). After `/bad WHY`, COS offers to answer again with that fixed. `/pref RULE` adds a rule for every
-   answer; `/train` turns feedback, `/bad` reasons included, into tested rules or an evaluated, reversible adapter,
-   and `/training` runs each of those steps yourself. `/remember FACT` and `/recall` keep persistent facts.
+   answer; `/train` retrains the model's weights on the feedback saved so far, `/bad` reasons included, and makes the
+   result your assistant only if it passes its evaluation; `/training` runs each step yourself. `/remember FACT` and `/recall` keep persistent facts.
 6. **Check everything works.** `cos-doctor` checks the model server, library, tools, desktop, voice and training and
    prints the command that fixes each problem. Inside COS, `/doctor` shows the same report.
 
@@ -67,7 +67,7 @@ The core tour ends with a list of optional live topics, or run `cos tour --more`
 | Use the panel | SUPER + ALT + A; selection SUPER + ALT + E; screen region SUPER + ALT + R |
 | Dictate or hear replies | Alt+V; Alt+S; `/voice` |
 | Remember a fact | `/remember FACT`; `/recall` |
-| Rate or teach | `/good`, `/bad WHY`, `/better REPLY`, `/pref RULE`, `/train …`, `/feedback` |
+| Rate or teach | `/good`, `/bad WHY`, `/better REPLY`, `/pref RULE`, `/train`, `/feedback` |
 | Check the installation | `/doctor` or `cos-doctor` |
 | Quit / continue later | Ctrl+D; `cos -c` |
 

@@ -9,6 +9,10 @@ DATASETS = os.path.join(STATE, "datasets")
 JOBS = os.path.join(STATE, "jobs")
 ADAPTERS = os.path.join(STATE, "adapters")
 EVALS = os.path.join(STATE, "evals")
+FIXES = os.path.join(STATE, "fixes.jsonl")          # answers fixed by their /bad notes, for training (fixes.py)
+RETRAIN = os.path.join(STATE, "retrain.json")       # where the newest /train is: its stage and its outcome
+RETRAIN_LOCK = os.path.join(STATE, "retrain.lock")  # held while a /train runs
+WORKER_LOCK = os.path.join(JOBS, "worker.lock")     # held while a job trains on the GPU (the queue worker or /train)
 DEPLOYED = os.path.join(STATE, "deployed.json")      # tuned picker entries and the rollback pointer
 VENV = os.path.join(STATE, "venv")                    # the trainer's own Python (PyTorch, Unsloth), made on first use
 

@@ -250,7 +250,7 @@ class Jobs(TrainCase):
     def test_a_second_worker_leaves_the_queue_to_the_first(self):
         import fcntl
         os.makedirs(paths.JOBS, exist_ok=True)
-        lock = open(os.path.join(paths.JOBS, "worker.lock"), "w")
+        lock = open(paths.WORKER_LOCK, "w")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         ds = self.make_dataset()
         j = jobs.create("abl", "sft", ds); jobs.queue(j["id"])
@@ -262,7 +262,7 @@ class Jobs(TrainCase):
         import fcntl
         ds = self.make_dataset()
         j = jobs.create("abl", "sft", ds); j["status"] = "running"; jobs.save(j)
-        lock = open(os.path.join(paths.JOBS, "worker.lock"), "w")
+        lock = open(paths.WORKER_LOCK, "w")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with self.assertRaises(ValueError): jobs.queue(j["id"])                  # a live worker: it is training
         self.assertEqual(jobs.load(j["id"])["status"], "running")

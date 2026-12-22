@@ -3,7 +3,7 @@
  *  - Loads ~/.local/share/cartridges/<mode>/{cartridge.json, PROMPT.md} (kind "mode") and
  *    ~/.local/share/cartridges/{packs/<pack>,desktop}/{cartridge.json, PROMPT.md} (kind "pack").
  *  - Each user prompt gets a mode: a pinned one (/mode, or COS_MODE in the environment for the whole session), a
- *    one-shot command (/quick, /research, /design, /math, /code, /train), or the mode whose trigger regexes match best (a
+ *    one-shot command (/quick, /research, /design, /math, /code), or the mode whose trigger regexes match best (a
  *    matching pack counts half towards its own mode). The one-shot commands start their prompt after the command
  *    returns, so a print or json run (cos -p, cos --mode json) ends without it: those runs pin with COS_MODE. Every
  *    mode but quick stays for follow-ups that match nothing else. Packs load in any mode: each whose triggers match
@@ -356,8 +356,7 @@ export default function (pi: ExtensionAPI) {
   });
   for (const [cmd, mode, what] of [["quick", "quick", "a fast answer, looked up, with links"],
     ["research", "research", "a slow, thorough and cited answer"], ["design", "design", "creative options and a recommendation"],
-    ["math", "math", "exact maths, computed and checked"], ["code", "coding", "code, verified by running it"],
-    ["train", "train", "where COS works on your feedback with it (rules from /bad notes, datasets, adapters); it does not answer an earlier question again (/bad WHY does)"]] as const)
+    ["math", "math", "exact maths, computed and checked"], ["code", "coding", "code, verified by running it"]] as const)
     pi.registerCommand(cmd, {
       description: `This one prompt in ${mode} mode, ${what}: /${cmd} PROMPT`,
       handler: async (args: string, ctx: any) => {

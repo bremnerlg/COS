@@ -17,7 +17,9 @@ class TrainCase(unittest.TestCase):
         state = os.path.join(t, "training")
         for k, v in {"STATE": state, "FEEDBACK": f"{state}/feedback.jsonl", "RULES": f"{state}/rules.jsonl",
                      "DATASETS": f"{state}/datasets", "JOBS": f"{state}/jobs", "ADAPTERS": f"{state}/adapters",
-                     "EVALS": f"{state}/evals", "DEPLOYED": f"{state}/deployed.json", "VENV": f"{state}/venv",
+                     "EVALS": f"{state}/evals", "FIXES": f"{state}/fixes.jsonl", "RETRAIN": f"{state}/retrain.json",
+                     "RETRAIN_LOCK": f"{state}/retrain.lock", "WORKER_LOCK": f"{state}/jobs/worker.lock",
+                     "DEPLOYED": f"{state}/deployed.json", "VENV": f"{state}/venv",
                      "PROFILES": f"{t}/profiles", "PROFILE_STATE": f"{t}/profile", "SERVER_KEY": f"{t}/server.key",
                      "QWEN_SERVER": f"{t}/qwen-server", "AGENT_DIR": f"{t}/agent", "ENV_FILE": f"{t}/env",
                      "COS": f"{t}/cos", "CART_EVAL": f"{t}/cart-eval", "HOME": t}.items():

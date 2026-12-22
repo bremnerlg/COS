@@ -33,7 +33,6 @@ Type `/` to browse commands. Slash commands are case-insensitive where shown.
 | `/design QUESTION` | One prompt in design mode: distinct options and a recommendation. |
 | `/math QUESTION` | One prompt in maths mode: computes with SymPy/Python and checks it. |
 | `/code QUESTION` | One prompt in coding mode: writes, verifies, and tests code. |
-| `/train PROMPT` | One prompt in train mode: work on feedback (rules from `/bad` notes, datasets, adapters). It does not answer an earlier question again. |
 | `/mode quick\|research\|design\|math\|code\|train` | Pin a mode for every prompt until `/mode auto`. |
 | `/mode auto` | Let COS route each prompt automatically. |
 | `/model` | Pick an assistant (same as **Ctrl+L**): C3P0, WALL-E, COS, Skynet, or a deployed tuned model. |
@@ -67,11 +66,12 @@ Type `/` to browse commands. Slash commands are case-insensitive where shown.
 | `/pref RULE` | Propose a rule for every answer; confirm to activate it now or keep it proposed for testing. |
 | `/feedback` | List the newest feedback records. |
 | `/feedback forget N` | Delete the Nth record from the last `/feedback` list. |
-| `/train what does my feedback show?` | Use train mode to summarise feedback, turn `/bad` notes into tested rules, build datasets, train and evaluate adapters, or deploy/rollback. |
+| `/train` | Retrain the model's weights from your saved feedback, in the background: fix each `/bad` reason, build the dataset, train, evaluate, and make it your assistant only if it passed (`/training rollback` undoes it). `/train core\|fast\|abl\|uabl` picks the assistant; `/train status` shows how the newest one went. |
+| `/mode train` | Train mode: COS works on your feedback with you (rules from `/bad` notes, datasets, adapters, step by step). |
 | `/training STEP` | Run any training step yourself, no model involved: `status`, `feedback`, `draft`, `test rule-N`, `activate rule-N`, `dataset SLOT`, `job …`, `run job-N`, `eval job-N`, `deploy job-N NAME`, `rollback`, … (`/training` alone lists them all). Long steps run in the background. |
 
 Example: `/bad you skipped a question`, then `/training draft`, `/training test rule-1`, `/training activate rule-1`.
-Or `/pref Answer in British English.` then `/training test rule-1`, or ask `/train what does my feedback show?`.
+Or `/pref Answer in British English.` then `/training test rule-1`. To change the weights instead: rate answers as you go, then `/train`.
 
 ### Voice, desktop, and health
 

@@ -204,15 +204,10 @@ test("/mode pins a mode for every prompt until /mode auto; /code applies to one 
   assert.equal(status.get("cos-mode"), "mode: quick");
 });
 
-test("/train applies train mode to one prompt, and /mode train pins it", async () => {
+test("/mode train pins the train mode; /train is the training extension's, not a one-prompt mode", async () => {
   await emit("session_start", {}, undefined);
   const c = { isIdle: () => true, ui: { notify: () => {}, setStatus: (k: string, v: string | undefined) => status.set(k, v) } };
-  await commands.get("train").handler("what does my feedback show?", c);
-  assert.equal(sentPrompts.at(-1), "what does my feedback show?");
-  await ask(sentPrompts.at(-1)!);
-  assert.equal(status.get("cos-mode"), "mode: train");
-  await ask("Who was Ada Lovelace?");
-  assert.equal(status.get("cos-mode"), "mode: quick");
+  assert.equal(commands.get("train"), undefined);
   await commands.get("mode").handler("train", c);
   await ask("Who was Ada Lovelace?");
   assert.equal(status.get("cos-mode"), "mode: train (pinned)");

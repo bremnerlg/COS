@@ -184,7 +184,56 @@ test("the rules are in every run's system prompt; train tools only in the train 
     ["bad", "too long", "Explain this.", "It means X [1].", "quick", ["electronics"], true, logic.sessionKey("/s/2.jsonl")]);
   assert.match(saved.session, /^s-[0-9a-f]{16}$/);                  // the session file path itself is never stored
   assert.equal(f.sent.length, 0);                                    // no one to ask: nothing is sent on its own
-  assert.match(notes.at(-1)!, /\/training draft turns the reason into a rule/);
+  assert.match(notes.at(-1)!, /Saved for \/train, which fixes this answer by your reason/);
+});
+
+test("/train's words mean start, a slot, or status", () => {
+  assert.deepEqual(logic.trainArgs(""), { action: "start", slot: "" });
+  assert.deepEqual(logic.trainArgs(" Core "), { action: "start", slot: "core" });
+  assert.deepEqual(logic.trainArgs("status"), { action: "status" });
+  assert.match(logic.trainArgs("what does my feedback show?") as string, /^usage: \/train/);
+});
+
+test("/train plans, asks, starts cos-train train in the background and reports its outcome", async () => {
+  touchRules();
+  const f = fakePi(RULES);
+  ext(f.pi);
+  await f.emit("session_start");
+  const plan = { slot: "abl", enough: true, text: "12 answers to learn from for COS (abl).", question: "Retrain COS? Start?" };
+  let planned: any = plan;
+  f.pi.exec = async (_c: string, args: string[]) => {
+    f.execs.push(args);
+    const out = args.includes("--plan") ? JSON.stringify(planned) : args.includes("--status") ? "No /train has run yet."
+      : args.includes("train") ? "/train started for COS: a notification says how it went (/train status)." : "";
+    return { code: 0, stdout: out, stderr: "" };
+  };
+  const notes: string[] = [], asked: string[] = [], status = new Map<string, string | undefined>();
+  let agree = false;
+  const ctx = { hasUI: true, ui: { notify: (m: string) => notes.push(m), setStatus: (k: string, t?: string) => status.set(k, t),
+    confirm: async (_t: string, m: string) => { asked.push(m); return agree; } } };
+  const train = f.commands.get("train");
+  await train.handler("", ctx);
+  assert.deepEqual(f.execs.at(-1), ["--json", "--in-cos", "train", "--plan"]);
+  assert.equal(asked.at(-1), "Retrain COS? Start?");                          // cos-train's own question
+  assert.equal(notes.at(-1), "Nothing done.");                                  // declined: nothing started
+  agree = true;
+  await train.handler("abl", ctx);
+  assert.deepEqual(f.execs.at(-2), ["--json", "--in-cos", "train", "--plan", "--slot", "abl"]);
+  assert.deepEqual(f.execs.at(-1), ["--in-cos", "train", "--slot", "abl", "--yes"]);
+  assert.match(notes.at(-1)!, /^\/train started for COS/);
+  assert.equal(status.get("retrain"), "/train: starting");
+  planned = { ...plan, enough: false, text: "3 answers to learn from for COS (abl). 8 are needed." };
+  const runs = f.execs.length;
+  await train.handler("", ctx);
+  assert.equal(notes.at(-1), "3 answers to learn from for COS (abl). 8 are needed.");
+  assert.equal(f.execs.length, runs + 1);                                      // only the plan was read
+  await train.handler("status", ctx);
+  assert.equal(notes.at(-1), "No /train has run yet.");
+  await train.handler("now please", ctx);
+  assert.match(notes.at(-1)!, /^usage: \/train/);
+  mkdirSync(logic.TRAIN_HOME, { recursive: true });
+  writeFileSync(logic.RETRAIN_FILE, JSON.stringify({ stage: "done", deployed: "COS (tuned: job-1)", }));
+  assert.equal(logic.readRetrain().deployed, "COS (tuned: job-1)");
 });
 
 test("a rule changed anywhere reaches an open conversation at its next prompt, and no rules leave the prompt alone", async () => {

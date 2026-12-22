@@ -31,7 +31,7 @@ the train mode only; see [TRAINING.md](TRAINING.md).
 
 1. A mode pinned with `/mode research` (also `quick`, `design`, `math`, `code`, `train`) applies to every prompt until
    `/mode auto`; `COS_MODE=research` in the environment pins it from the start of a session. `/quick PROMPT`,
-   `/research PROMPT`, `/design PROMPT`, `/math PROMPT`, `/code PROMPT` and `/train PROMPT` apply to one prompt; the prompt after it is
+   `/research PROMPT`, `/design PROMPT`, `/math PROMPT`, and `/code PROMPT` apply to one prompt; the prompt after it is
    routed afresh. These commands start their prompt after they return, so `cos -p` and `cos --mode json` end before it
    runs: such runs use `COS_MODE` (cos-job does).
 2. Otherwise each mode scores one point per trigger regex its `cartridge.json` lists that matches the prompt. Each

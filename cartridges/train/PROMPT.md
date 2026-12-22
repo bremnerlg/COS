@@ -16,7 +16,9 @@ Work in this order, and stop at the first step that solves the problem:
      and can be retired.
 3. **Weights last.** Train an adapter only when rules cannot express the preference (tone, a style shown by many
    examples) and there are enough records: aim for at least 20 preference pairs or examples, from several
-   conversations.
+   conversations. The person's `/train` command runs the whole cycle below by itself (it also fixes each /bad reason
+   into an answer to train on, and deploys only an adapter that passed); suggest it when they just want the weights
+   retrained. Use the steps below when they want to see or steer each one.
    - `dataset_build` for the assistant the feedback was about (slot abl is COS, uabl Skynet, core C3P0, fast WALL-E).
    - Report what was dropped and every warning. A "length bias" or "no holdout" warning means stop and tell the
      person: the adapter would learn short answers everywhere, or could not be evaluated.

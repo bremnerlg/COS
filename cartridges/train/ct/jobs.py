@@ -129,16 +129,8 @@ def make_venv(log=log_stderr):
 
 
 def worker_running():
-    """True when a queue worker holds the lock (a job marked running is really training)."""
-    path = os.path.join(paths.JOBS, "worker.lock")
-    if not os.path.exists(path): return False
-    with open(path, "a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        fcntl.flock(lock, fcntl.LOCK_UN)
-        return False
+    """True when a worker holds the lock (a job marked running is really training)."""
+    return store.held(paths.WORKER_LOCK)
 
 
 def fail_stale(job):
@@ -162,27 +154,28 @@ def queue(jid):
     return job
 
 
+def spawn_cli(*args):
+    """Run cos-train ARGS in a new session that outlives the caller, with no terminal; returns its Popen."""
+    return subprocess.Popen([sys.executable, "-B", "-m", "ct.cli", *args], cwd=ROOT, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
 def start_worker(detach=True):
     """Run the queue: in a new session that outlives the caller (detach), or here until it is empty."""
     if not detach: return run_queue()
-    subprocess.Popen([sys.executable, "-B", "-m", "ct.cli", "job", "worker"], cwd=ROOT, stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    spawn_cli("job", "worker")
     return 0
 
 
 def run_queue():
     """Work through the queued jobs one at a time; a second worker exits at once (a lock file guards the queue). With
     the queue empty the lock is let go and the queue read once more, so a job queued meanwhile is not left waiting."""
-    os.makedirs(paths.JOBS, mode=0o700, exist_ok=True)
-    lock = open(os.path.join(paths.JOBS, "worker.lock"), "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return 0
+    lock = store.try_lock(paths.WORKER_LOCK)
+    if lock is None: return 0
     while True:
         waiting = [j for j in all_jobs() if j["status"] == "queued"]
         if waiting:
-            run_one(waiting[0]["id"])
+            announce(run_one(waiting[0]["id"]))
             continue
         fcntl.flock(lock, fcntl.LOCK_UN)
         if not any(j["status"] == "queued" for j in all_jobs()): return 0
@@ -190,6 +183,15 @@ def run_queue():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return 0
+
+
+def announce(job):
+    """Tell the person how a queued job's training went, and the next step."""
+    if job["status"] == "trained":
+        m = job.get("metrics", {})
+        notify("COS training done", f"{job['id']}: {m.get('steps')} steps, loss {m.get('loss')}. Next: {hints.cmd('eval', job['id'])}")
+    else:
+        notify("COS training failed", f"{job['id']}: {job.get('error', 'unknown')[:200]}")
 
 
 def notify(title, body):
@@ -202,8 +204,9 @@ def notify(title, body):
 
 
 def run_one(jid, trainer=None):
-    """Train one queued job: stop the model server, run the trainer under nice, keep the adapter, start the server's
-    profile again and announce the outcome. trainer(job_dir, log_file) -> exit code replaces the venv run (tests)."""
+    """Train one queued job: stop the model server, run the trainer under nice, keep the adapter and start the server's
+    profile again; returns the job (the caller tells the person). trainer(job_dir, log_file) -> exit code replaces the
+    venv run (tests)."""
     job = load(jid)
     job.update(status="running", started=store.now())
     save(job)
@@ -246,11 +249,8 @@ def run_one(jid, trainer=None):
         shutil.copyfile(adapter_from_trainer, adapter)
         job.update(status="trained", adapter=adapter, finished=store.now(),
                    metrics={k: result.get(k) for k in ("steps", "seconds_per_step", "peak_vram_mib", "loss", "max_seq_length")})
-        notify("COS training done", f"{jid}: {result.get('steps')} steps, loss {result.get('loss')}. "
-               f"Next: {hints.cmd('eval', jid)}")
     else:
         job.update(status="failed", error=result.get("error", "unknown"), finished=store.now())
-        notify("COS training failed", f"{jid}: {job['error'][:200]}")
     save(job)
     return job
 

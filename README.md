@@ -133,7 +133,7 @@ See [docs/TUTORIAL.md](docs/TUTORIAL.md) for the written walkthrough.
 | Say the last answer was good or not (**Ctrl+G** / **Ctrl+X** in the panel) | `/good`, `/bad why` |
 | Show the answer you wanted instead | `/better the reply you wanted` |
 | Give COS a rule for every answer | `/pref Give units with every number` |
-| Turn your feedback into tested rules, or train COS on it | `/train what does my feedback show?`, or each step yourself: `/training` |
+| Retrain COS's weights on your feedback (`/good`, `/better`, `/bad WHY`) | `/train`, or each step yourself: `/training` |
 | Quit | **Ctrl+D**, or **Ctrl+C** twice |
 | Carry on the last conversation later | `cos -c` |
 

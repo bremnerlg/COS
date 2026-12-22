@@ -9,6 +9,11 @@
  * folders or books). Everything else (rules, datasets, jobs, deployment) is cos-train's, which the tools run with
  * --json.
  *
+ * /train retrains the weights: cos-train train compiles the feedback saved so far (each /bad reason is fixed by the
+ * model first), trains a LoRA adapter, evaluates it and deploys it only when it passed, all in the background, with the
+ * model server switched and stopped meanwhile. /train asks first, then watches retrain.json and reports the outcome.
+ * /pref adds a rule to the prompt instead: rules are never trained into the weights.
+ *
  * Every training step can be run inside COS in two ways: the train mode's model calls a tool, or the person types
  * /training STEP, which runs the same tool spec directly, with no model involved. Steps that take minutes run in the
  * background (one at a time, shown in the status line) and report when they finish, so the conversation stays usable.
@@ -31,6 +36,9 @@ import { remind } from "../persona/index.ts";
 export const TRAIN_HOME = process.env.COS_TRAIN_HOME || join(homedir(), ".local/share/cos/training");
 export const FEEDBACK_FILE = join(TRAIN_HOME, "feedback.jsonl");
 export const RULES_FILE = join(TRAIN_HOME, "rules.jsonl");
+export const RETRAIN_FILE = join(TRAIN_HOME, "retrain.json");       // the newest /train: its stage and outcome (ct/retrain.py)
+export const RETRAIN_ENDED = ["done", "failed"];                     // the stages a /train ends in
+const RETRAIN_WATCH_MS = 30_000;                                     // how often a running /train's stage is read
 export const COS_TRAIN = join(homedir(), ".local/bin/cos-train");
 export const NOTE_TYPE = "training-rules";                           // the custom message type older sessions hold the rules in
 const MODE_EVENT = "cos:mode";                                      // the cartridges extension's mode for each prompt
@@ -164,6 +172,35 @@ export function makeRecord(
     ...(ex.context.length ? { context: ex.context } : {}),
     ...(rating === "good" && ex.revises ? { revises: ex.revises } : {}),       // the answer given again after that /bad
   };
+}
+
+/** What /train's words ask for: nothing (or an assistant's slot) starts it, "status" shows the newest one; anything
+ *  else gives the usage to show. */
+export function trainArgs(args: string): { action: "start"; slot: string } | { action: "status" } | string {
+  const w = args.trim().toLowerCase();
+  if (!w) return { action: "start", slot: "" };
+  if (w === "status") return { action: "status" };
+  if (SLOTS.includes(w)) return { action: "start", slot: w };
+  return "usage: /train [core|fast|abl|uabl] retrains the weights from your feedback; /train status shows how it went. "
+    + "/pref RULE sets a rule instead.";
+}
+
+/** The parts of cos-train train --plan's answer /train uses (ct/cli.py train): the slot, whether there is enough
+ *  feedback, whether a /train runs already, what to say when there is not enough (text), and what to ask (question). */
+export type TrainPlan = { slot: string; enough: boolean; running?: boolean; text: string; question: string };
+
+/** True while the process running the /train in retrain.json d (its pid) is still running (ct/retrain.py alive). */
+export function retrainAlive(d: Record<string, any>): boolean {
+  if (!Number.isInteger(d.pid) || d.pid <= 0) return false;
+  try { process.kill(d.pid, 0); return true; } catch (e: any) { return e?.code === "EPERM"; }
+}
+
+/** The newest /train's record (retrain.json), or {} before the first or when it cannot be read. */
+export function readRetrain(file = RETRAIN_FILE): Record<string, any> {
+  try {
+    const d = JSON.parse(readFileSync(file, "utf8"));
+    return d && typeof d === "object" ? d : {};
+  } catch { return {}; }
 }
 
 /** Add a record (the folder is made private to the person). */
@@ -394,7 +431,29 @@ export function wire(pi: any, params: Record<string, unknown>): void {
   const seen = (ctx: any) => { if (ctx?.ui) uiCtx = ctx; };
   // a captured context goes stale after /new; a background step's report is then dropped, never thrown
   const report = (text: string, kind: "info" | "warning") => { try { uiCtx?.ui.notify(text, kind); } catch { /* stale */ } };
-  const showBusy = (text: string | undefined) => { try { uiCtx?.ui.setStatus?.("training", text); } catch { /* stale */ } };
+  const showBusy = (text: string | undefined, key = "training") => { try { uiCtx?.ui.setStatus?.(key, text); } catch { /* stale */ } };
+  // a running /train is watched until it ends (or its process is gone: interrupted): its stage in the status line,
+  // then its outcome once, in cos-train's words (cos-train train --status)
+  let watch: ReturnType<typeof setInterval> | null = null;
+  let shownStage = "";
+  const watchRetrain = () => {
+    if (watch) return;
+    const look = () => {
+      const d = readRetrain();
+      if (!d.stage) return;
+      if (!RETRAIN_ENDED.includes(d.stage) && retrainAlive(d)) {
+        if (d.stage !== shownStage) { shownStage = d.stage; showBusy(`/train: ${d.stage}`, "retrain"); }
+        return;
+      }
+      if (watch) clearInterval(watch);
+      watch = null; shownStage = "";
+      showBusy(undefined, "retrain");
+      const kind = d.stage === "done" && d.deployed ? "info" : "warning";
+      void exec(COS_TRAIN, ["--in-cos", "train", "--status"], 30_000).then((r) => report(r.out.trim() || `/train ${d.stage}.`, kind));
+    };
+    watch = setInterval(look, RETRAIN_WATCH_MS);
+    watch.unref?.();
+  };
   const exec: Exec = async (cmd: string, args: string[], timeout: number, signal?: AbortSignal) => {
     try {
       const r = await pi.exec(cmd, args, { timeout, ...(signal ? { signal } : {}) });
@@ -418,6 +477,8 @@ export function wire(pi: any, params: Record<string, unknown>): void {
     last = freshExchange(); current = freshExchange(); shownIds = []; runFailed = false; retryOf = ""; retryText = "";
     trainToolsApplied = null;
     await refreshNote(true);
+    const d = readRetrain();
+    if (d.stage && !RETRAIN_ENDED.includes(d.stage) && retrainAlive(d)) watchRetrain();  // started elsewhere, or before /new
   });
 
   // the train mode's tools are offered only in the train mode, so other modes' prompts stay short
@@ -503,16 +564,53 @@ export function wire(pi: any, params: Record<string, unknown>): void {
       }
     }
     const next = rating === "bad"
-      ? (r.note ? "/training draft turns the reason into a rule to test." : "Say why (/bad WHY): a reason can become a rule.")
-      : r.revises ? `Paired with ${r.revises}: this answer over the one you rated bad.` : "/training lists the steps that turn feedback into rules or training.";
+      ? (r.note ? "Saved for /train, which fixes this answer by your reason and learns from it (/pref RULE sets a rule "
+        + "instead; /training draft turns the reason into a rule to test)." : "Say why (/bad WHY): /train can only learn from a reason.")
+      : r.revises ? `Paired with ${r.revises}: this answer over the one you rated bad. Saved for /train.` : "Saved for /train.";
     ctx.ui.notify(`Noted (${r.id}, ${rating}). ${next}`, "info");
   };
   pi.registerCommand("good", { description: "The last answer was good (usage: /good [what was good])", handler: record("good") });
   pi.registerCommand("bad", { description: "The last answer was not good (usage: /bad [why])", handler: record("bad") });
   pi.registerCommand("better", { description: "The reply you wanted instead of the last one (usage: /better REPLY)", handler: record("better") });
 
+  // /train: the feedback saved so far becomes new weights, in the background (cos-train train)
+  pi.registerCommand("train", {
+    description: "Retrain the model's weights from your feedback (/good, /better, /bad WHY): /train [core|fast|abl|uabl], /train status",
+    getArgumentCompletions: (prefix: string) => ["status", ...SLOTS].filter((w) => w.startsWith(prefix.trim()))
+      .map((w) => ({ value: w, label: w })),
+    handler: async (args: string, ctx: any) => {
+      seen(ctx);
+      const want = trainArgs(args);
+      if (typeof want === "string") { ctx.ui.notify(want, "warning"); return; }
+      if (want.action === "status") {
+        const r = await exec(COS_TRAIN, ["--in-cos", "train", "--status"], 30_000);
+        ctx.ui.notify((r.code === 0 ? r.out : [r.out, r.err].filter(Boolean).join("\n")).trim() || "No /train has run yet.", "info");
+        return;
+      }
+      if (busy) { ctx.ui.notify(`${busy} is still running: /train when it has finished.`, "warning"); return; }
+      const r = await exec(COS_TRAIN, ["--json", "--in-cos", "train", "--plan", ...(want.slot ? ["--slot", want.slot] : [])], 60_000);
+      let plan: TrainPlan;
+      try { plan = JSON.parse(r.out); } catch {
+        ctx.ui.notify(`/train could not read your feedback: ${[r.out, r.err].filter(Boolean).join("\n").trim().slice(0, 300) || "no response"}`, "warning");
+        return;
+      }
+      if (plan.running) { ctx.ui.notify("A /train is already running: its outcome is shown when it ends (/train status).", "warning"); watchRetrain(); return; }
+      if (!plan.enough) { ctx.ui.notify(plan.text, "warning"); return; }
+      if (!ctx.hasUI) { ctx.ui.notify("/train needs your agreement, and there is no one to ask here: run cos-train train.", "warning"); return; }
+      if (!(await ctx.ui.confirm("COS /train", plan.question))) { ctx.ui.notify("Nothing done.", "info"); return; }
+      const started = await exec(COS_TRAIN, ["--in-cos", "train", "--slot", plan.slot, "--yes"], 60_000);
+      if (started.code !== 0) {
+        ctx.ui.notify(`/train did not start: ${[started.out, started.err].filter(Boolean).join("\n").trim().slice(0, 300) || "no response"}`, "warning");
+        return;
+      }
+      ctx.ui.notify(started.out.trim(), "info");
+      showBusy("/train: starting", "retrain");
+      watchRetrain();
+    },
+  });
+
   pi.registerCommand("pref", {
-    description: "A rule for every answer, e.g. /pref Give units with every number (/training test checks it before it is used)",
+    description: "A rule for every answer, e.g. /pref Give units with every number (a rule in the prompt, not training: /train changes the weights)",
     handler: async (args: string, ctx: any) => {
       const text = args.trim();
       if (!text) { ctx.ui.notify("usage: /pref RULE", "warning"); return; }

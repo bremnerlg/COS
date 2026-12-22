@@ -1,10 +1,11 @@
 """Datasets for training, built from the feedback records (and, if asked, from answers the served model writes itself).
 
   sft.jsonl / sft-holdout.jsonl    {"messages": [..., user, assistant], "session", "source"}: the reply the person
-                                   liked, their /better text, or the answer COS gave again after a /bad that they rated
+                                   liked, their /better text, the answer COS gave again after a /bad that they rated,
+                                   or the answer fixed by a /bad note (fixes.py)
   dpo.jsonl / dpo-holdout.jsonl    {"prompt": [..., user], "chosen": [assistant], "rejected": [assistant], "session",
-                                   "source"}: chosen is the /better text or the rated answer given again, rejected the
-                                   reply it replaced
+                                   "source"}: chosen is the /better text, the rated answer given again or the fixed
+                                   answer, rejected the reply it replaced
   manifest.json                    counts, what was dropped and why, warnings about what an adapter would learn, each
                                    file's sha256 and size, the thinking policy and the base identity (the slot's GGUF)
                                    an adapter must be trained on
@@ -18,7 +19,7 @@ answers.
 """
 import hashlib, json, os, re
 
-from . import feedback, lint, paths, server, store
+from . import feedback, fixes, lint, paths, server, store
 
 HOLDOUT_EVERY = 10                     # one session in ten goes to the holdout
 SELF_SESSION = "self-"                 # the session of a self-written answer: self-PROMPT_ID, never in the holdout
@@ -32,8 +33,8 @@ CONTEXT_ROLES = ("user", "assistant")
 FOLLOW_UP = re.compile(r"\b(?:previous(?:ly)? (?:question|answer|reply|message|one)|(?:I|you) (?:previously|earlier|just) "
                        r"(?:asked|said|wrote)|the rest of (?:the|my) questions?|your (?:last|previous) (?:answer|reply|message)"
                        r"|(?:answer|explain) (?:it|that) again)\b", re.I)
-WHY_BAD = ("a /bad has no reply to learn from: it teaches COS as a rule (rule_draft) or through the /good of the answer "
-           "COS gives again")
+WHY_BAD = ("a /bad has no reply to learn from until /train fixes it by its reason (a /bad with no reason cannot be "
+           "fixed), or the answer COS gives again is rated /good")
 WHY_EMPTY = "no prompt or reply"
 WHY_FOLLOW_UP = "a follow-up recorded without the turn it refers to"
 WHY_DUPLICATE = "duplicate"
@@ -84,6 +85,8 @@ def records_from_feedback(slot):
       good + revises   the answer COS gave again after a /bad, rated good: an SFT example for the original question,
                        and a DPO pair (chosen this answer, rejected the reply the /bad was about)
       better           an SFT example of the person's text, and a DPO pair (rejected the reply it corrected)
+      bad + fix        the answer fixed by the /bad's reason (fixes.py): an SFT example, and a DPO pair (rejected the
+                       reply rated bad)
       bad              nothing on its own: listed in dropped with WHY_BAD unless a rated answer given again pairs it
     A record is also dropped when it has no prompt or chosen reply, is a follow-up without its context, has refusal or
     hedging language in the chosen reply, or repeats an earlier prompt and reply."""
@@ -91,11 +94,13 @@ def records_from_feedback(slot):
     rs = feedback.records()
     by_id = {r.get("id"): r for r in rs}
     paired = {r.get("revises") for r in rs if r["rating"] == "good" and r.get("revises") in by_id}
+    fixed = {i: e["chosen"] for i, e in fixes.current(rs).items() if e.get("ok") and e.get("chosen")}
     for r in rs:
         if slot and r.get("profile") != slot: continue
         rating = r["rating"]
-        if rating == "bad":
-            if r.get("id") not in paired: dropped.append({"source": r.get("id"), "why": WHY_BAD})
+        if rating == "bad" and r.get("id") in paired: continue          # its pair comes from the /good of the retry
+        if rating == "bad" and r.get("id") not in fixed:
+            dropped.append({"source": r.get("id"), "why": WHY_BAD})
             continue
         original = by_id.get(r.get("revises")) if rating == "good" and r.get("revises") else None
         question = original or r                       # an answer given again answers the original question
@@ -103,6 +108,8 @@ def records_from_feedback(slot):
         context = context_messages(question)
         if rating == "better":
             chosen, rejected = redact(r.get("correction", "")).strip(), redact(r.get("reply", "")).strip()
+        elif rating == "bad":
+            chosen, rejected = redact(fixed[r["id"]]).strip(), redact(r.get("reply", "")).strip()
         else:
             chosen = redact(r.get("reply", "")).strip()
             rejected = redact(original.get("reply", "")).strip() if original else ""
