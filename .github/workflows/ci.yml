@@ -136,10 +136,10 @@ jobs:
           esac
           dotnet tool install --global wix --version 5.0.2
           mkdir -p dist tree
-          git archive --format=tar HEAD | tar -x -C tree
+          git archive --format=tar HEAD | tar -x -C tree      # an absolute SourceDir: Files resolves a relative one from the .wxs
           msi=cos-$name-x64.msi
           python tests/ci_report.py run "wix build" "$USERPROFILE/.dotnet/tools/wix" build packaging/windows/cos.wxs -arch x64 \
-            -d Version="$version" -d SourceDir=tree -o "dist/$msi"
+            -d Version="$version" -d SourceDir="$(cygpath -w "$PWD/tree")" -o "dist/$msi"
           echo "msi=$msi" >> "$GITHUB_OUTPUT"
       - name: The MSI installs for the user, its install.ps1 runs, and it uninstalls
         run: python tests/ci_report.py run MSI powershell -NoProfile -ExecutionPolicy Bypass -File tests/windows/msi.ps1 "dist/${{ steps.build.outputs.msi }}"

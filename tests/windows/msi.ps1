@@ -20,6 +20,9 @@ function Invoke-Msiexec([string]$Action, [string]$Log) {
 }
 
 Invoke-Msiexec "/i" "msi-install.log"
+# where Windows Installer put the tree, and how many files the package holds (both from its log)
+Select-String -Path "msi-install.log" -Pattern "Property\(S\): INSTALLFOLDER = |Product: COS" | Select-Object -First 3 |
+    ForEach-Object { Write-Output $_.Line }
 foreach ($f in @("$dir\install.ps1", "$dir\lib\cos_setup\windows.py", "$dir\bin\cos", "$menu\COS.lnk", "$menu\COS Setup.lnk")) {
     if (-not (Test-Path $f)) { throw "not installed: $f" }
 }
