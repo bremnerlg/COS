@@ -1,11 +1,13 @@
 /**
  * training: COS learns the person's preferences.
- *   /good [NOTE]     the last answer was good          /bad [WHY]   it was not
+ *   /good [NOTE]     the last answer was good          /bad [WHY]   it was not (offers to answer again, fixing WHY)
  *   /better REPLY    the reply that was wanted instead  /pref RULE   a rule for every answer (proposed, tested, then active)
  *   /feedback        the newest records; /feedback forget N deletes one
- * Active rules reach every conversation as one hidden note (notes-first puts it before the question). In the train
- * mode (/train, /mode train) COS gets tools that run cos-train: summarise feedback, propose and test rules, build
- * datasets, train and deploy adapters. Tools that stop the model server, train or deploy ask first.
+ *   /training STEP   run any training step yourself, no model involved (/training alone lists the steps)
+ * Active rules reach every conversation in its system prompt and beside each question, re-read when they change. In
+ * the train mode (/mode train, or /train PROMPT for one prompt) COS gets tools that run cos-train: summarise feedback,
+ * draft rules from /bad notes, propose and test rules, build datasets, train, evaluate and deploy adapters. /training
+ * runs the same tools directly. Steps that stop the model server, train or deploy ask first.
  * COS_TRAIN_DUMP_PROMPT=FILE writes the system prompt to FILE (cos-train's over-refusal benchmark uses COS's own).
  * The behaviour lives in logic.ts (wire); this file gives it the tools' parameter schemas.
  */
@@ -15,6 +17,9 @@ import { wire } from "./logic.ts";
 
 const PARAMS: Record<string, ReturnType<typeof Type.Object>> = {
   feedback_summary: Type.Object({}),
+  rule_draft: Type.Object({
+    ids: Type.Optional(Type.Array(Type.String(), { description: "fb-N ids of /bad notes (default: every /bad note that is not a rule yet)" })),
+  }),
   rule_list: Type.Object({}),
   rule_propose: Type.Object({
     text: Type.String({ description: "the rule, one sentence" }),
@@ -39,6 +44,7 @@ const PARAMS: Record<string, ReturnType<typeof Type.Object>> = {
   }),
   job_run: Type.Object({ id: Type.String({ description: "job-N" }) }),
   job_status: Type.Object({ id: Type.Optional(Type.String()) }),
+  job_eval: Type.Object({ id: Type.String({ description: "job-N, trained" }) }),
   deploy: Type.Object({ id: Type.String({ description: "job-N" }), name: Type.String({ description: "short name: lower-case letters, digits, dashes" }) }),
   rollback: Type.Object({}),
 };

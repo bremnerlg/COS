@@ -18,6 +18,7 @@ ESP-IDF docs, cards, Wikipedia, Stack Exchange) is always available. In Pi:
     /notebook                   # notes kept from cited searches, newest first; /notebook forget N deletes one
     /good, /bad WHY, /better R  # rate the last answer (train/: feedback for rules and adapters, docs/TRAINING.md)
     /pref RULE                  # a rule for every answer, tested before it is used; /feedback lists the records
+    /training STEP              # any training step, run directly (/training lists them: draft, test, dataset, eval, ...)
 The mode's and packs' PROMPT.md are sent as hidden notes (CART_DOCTRINE=0 cos turns that off).
 
 ## Model server (qwen-server)

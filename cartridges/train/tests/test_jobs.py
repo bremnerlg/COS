@@ -257,3 +257,39 @@ class Jobs(TrainCase):
         self.assertEqual(jobs.run_queue(), 0)
         self.assertEqual(jobs.load(j["id"])["status"], "queued")                 # untouched: the lock holder runs it
         lock.close()
+
+    def test_a_job_left_running_by_a_dead_worker_runs_again_but_not_while_a_worker_trains(self):
+        import fcntl
+        ds = self.make_dataset()
+        j = jobs.create("abl", "sft", ds); j["status"] = "running"; jobs.save(j)
+        lock = open(os.path.join(paths.JOBS, "worker.lock"), "w")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with self.assertRaises(ValueError): jobs.queue(j["id"])                  # a live worker: it is training
+        self.assertEqual(jobs.load(j["id"])["status"], "running")
+        lock.close()
+        self.assertEqual(jobs.queue(j["id"])["status"], "queued")                 # the worker died: it can run again
+
+    def test_make_venv_clears_a_half_made_environment_and_keeps_stdout_free(self):
+        import sys
+        os.makedirs(paths.VENV)
+        runs = []
+        def run(cmd, **kw): runs.append((cmd, kw)); return type("Result", (), {"returncode": 0})()
+        with mock.patch.object(jobs.shutil, "which", return_value="/usr/bin/uv"), mock.patch.object(jobs.subprocess, "run", run):
+            jobs.make_venv(log=lambda *_: None)
+        self.assertEqual(runs[0][0][:3], ["uv", "venv", "--clear"])
+        self.assertTrue(all(kw.get("stdout") is sys.stderr for _, kw in runs))
+
+    def test_an_import_never_replaces_the_adapter_of_a_deployed_job(self):
+        ds = self.make_dataset()
+        j = jobs.create("abl", "sft", ds, target="colab"); j["status"] = "deployed"; jobs.save(j)
+        with self.assertRaises(ValueError) as c: jobs.import_result(j["id"], "/no/such.zip")
+        self.assertIn("is deployed", str(c.exception))
+
+    def test_an_imported_adapter_needs_its_own_evaluation(self):
+        ds = self.make_dataset()
+        j = jobs.create("abl", "dpo", ds, target="colab"); j.update(status="evaluated", gate="passed"); jobs.save(j)
+        res = os.path.join(self.tmp, "result.zip")
+        with zipfile.ZipFile(res, "w") as z:
+            z.writestr("result.json", json.dumps({"ok": True, "job": j["id"], "base_identity": j["base_identity"]}))
+            z.writestr("adapter.gguf", b"another lora")
+        self.assertEqual(jobs.import_result(j["id"], res)["gate"], "")          # the earlier pass was for another adapter

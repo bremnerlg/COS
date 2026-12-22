@@ -1,12 +1,13 @@
 """cos-train: COS learns your preferences. Rules first (no GPU, at once), adapters last (trained, evaluated, reversible).
 
   cos-train status                      feedback, rules, the trainer, jobs and deployments at a glance
-  cos-train feedback [summary|list]     what /good, /bad and /better recorded
+  cos-train feedback [summary|list]     what /good, /bad and /better recorded, and the /bad notes not yet a rule
   cos-train rules list
   cos-train rules propose TEXT [--must RE] [--must-not RE] [--judge QUESTION] [--prompt P ...]
+  cos-train rules from-feedback [FB_ID ...]   draft a rule from each /bad note (tested on the question it was about)
   cos-train rules test ID [--no-eval]   ask COS the test prompts with the rule, then the quick eval set
   cos-train rules activate ID [--force] | retire ID
-  cos-train rules note [--try ID]       the hidden note COS gets (the Pi extension asks for it)
+  cos-train rules note [--try ID]       the active rules for COS's system prompt (the Pi extension asks for them)
   cos-train dataset build --slot S [--replay N] [--preserve N]
   cos-train dataset list | show ID
   cos-train job create --slot S --method sft|dpo --dataset ID [--target local|colab] [--rank R] [--lr X]
@@ -15,16 +16,18 @@
   cos-train job list | show ID | import ID ZIP
   cos-train venv [--yes]                make the trainer's environment (asked for on first use)
   cos-train selftest                    the ablation hooks against their maths, in the trainer's environment
-  cos-train eval JOB [--yes] [--skip kl,capability,persona]   optional diagnostics (not needed to deploy)
-  cos-train deploy JOB --name NAME [--yes] | rollback [--yes] | deployed
+  cos-train eval JOB [--yes] [--skip kl,capability,persona]   the evaluation a job must pass before it is deployed
+  cos-train deploy JOB --name NAME [--yes] [--force] | rollback [--yes] | deployed
+                                        --force deploys a job that has not passed its evaluation
 
---json prints machine-readable output (the train mode's tools use it). --yes answers the questions about stopping the
-model server, installing the trainer, uploading and deploying: the train mode asks the person first, then passes it.
+--json prints machine-readable output (the train mode's tools use it). --in-cos names the next step as the /training
+command that runs it inside COS (the Pi extension passes it). --yes answers the questions about stopping the model
+server, installing the trainer, uploading and deploying: COS asks the person first, then passes it.
 State: ~/.local/share/cos/training (COS_TRAIN_HOME moves it). See docs/TRAINING.md.
 """
 import argparse, json, os, subprocess, sys
 
-from . import dataset, deploy, evalgate, feedback, jobs, paths, rules
+from . import dataset, deploy, evalgate, feedback, hints, jobs, paths, rules
 
 
 def confirm(question, yes):
@@ -45,7 +48,8 @@ def status():
     """The state of every part, for cos-train status and cos-doctor."""
     rs = rules.state().values()
     js = jobs.all_jobs()
-    return {"feedback": len(feedback.records()), "rules_active": sum(r["status"] == "active" for r in rs),
+    return {"feedback": len(feedback.records()), "pending_bad": len(feedback.pending_bad()),
+            "rules_active": sum(r["status"] == "active" for r in rs),
             "rules_proposed": sum(r["status"] == "proposed" for r in rs), "venv": bool(jobs.venv_python()),
             "jobs": {s: sum(j["status"] == s for j in js) for s in sorted({j["status"] for j in js})},
             "deployed": deploy.check()}
@@ -55,6 +59,7 @@ def main(argv=None):
     """Parse the command line and run one command; the exit code is 0 on success, 1 on a refusal or failure."""
     ap = argparse.ArgumentParser(prog="cos-train", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--in-cos", action="store_true", help="name the next step as a /training command (the Pi extension)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status")
     p = sub.add_parser("feedback"); p.add_argument("what", nargs="?", default="summary", choices=["summary", "list"])
@@ -62,6 +67,7 @@ def main(argv=None):
     rsub.add_parser("list")
     q = rsub.add_parser("propose"); q.add_argument("text", nargs="+"); q.add_argument("--must"); q.add_argument("--must-not")
     q.add_argument("--judge"); q.add_argument("--prompt", action="append", default=[]); q.add_argument("--source", default="pref")
+    q = rsub.add_parser("from-feedback"); q.add_argument("ids", nargs="*")
     q = rsub.add_parser("test"); q.add_argument("id"); q.add_argument("--no-eval", action="store_true")
     q = rsub.add_parser("activate"); q.add_argument("id"); q.add_argument("--force", action="store_true")
     q = rsub.add_parser("retire"); q.add_argument("id")
@@ -84,15 +90,18 @@ def main(argv=None):
     sub.add_parser("selftest")
     p = sub.add_parser("eval"); p.add_argument("job"); p.add_argument("--yes", action="store_true"); p.add_argument("--skip", default="")
     p = sub.add_parser("deploy"); p.add_argument("job"); p.add_argument("--name", required=True); p.add_argument("--yes", action="store_true")
+    p.add_argument("--force", action="store_true")
     p = sub.add_parser("rollback"); p.add_argument("--yes", action="store_true")
     sub.add_parser("deployed")
     a = ap.parse_args(argv)
     js = a.json
+    if a.in_cos: os.environ[hints.ENV] = "1"                   # the training worker started below inherits it
 
     try:
         if a.cmd == "status":
             s = status()
-            emit(s, js, "\n".join([f"feedback records: {s['feedback']}", f"rules: {s['rules_active']} active, {s['rules_proposed']} proposed",
+            emit(s, js, "\n".join([f"feedback records: {s['feedback']} ({s['pending_bad']} /bad notes not yet a rule)",
+                                   f"rules: {s['rules_active']} active, {s['rules_proposed']} proposed",
                                    f"trainer environment: {'ready' if s['venv'] else 'not made (made on first local training job)'}",
                                    "jobs: " + (", ".join(f"{n} {k}" for k, n in s["jobs"].items()) or "none"),
                                    "deployed: " + (", ".join(f"{d['name']}{'' if d['ok'] else ' (' + d['why'] + ')'}" for d in s["deployed"]) or "none")]))
@@ -110,10 +119,20 @@ def main(argv=None):
             elif a.action == "propose":
                 check = {k: v for k, v in (("must", a.must), ("must_not", a.must_not), ("judge", a.judge)) if v}
                 rid = rules.propose(" ".join(a.text), check, a.prompt, a.source)
-                emit({"id": rid}, js, f"{rid} proposed. Next: cos-train rules test {rid}")
+                emit({"id": rid}, js, f"{rid} proposed. Next: {hints.cmd('test', rid)}")
+            elif a.action == "from-feedback":
+                drafts = rules.draft_from_feedback(a.ids)
+                emit(drafts, js, "\n".join(
+                    f"{d['rule']} from {', '.join(d['feedback'])}: {d['text']}  (next: {hints.cmd('test', d['rule'])})"
+                    if d.get("rule") else f"{', '.join(d['feedback'])}: {d['error']}" for d in drafts) or "no /bad notes without a rule")
             elif a.action == "test":
                 e = rules.test(a.id, quick_eval=not a.no_eval)
-                lines = [f"{'PASS' if x['pass'] else 'FAIL' if x['pass'] is False else '?   '}  {x['prompt'][:60]}  ({x['why']})" for x in e["detail"]["prompts"]]
+                lines = []
+                for x in e["detail"]["prompts"]:
+                    asked = x["prompt"].rsplit(rules.NOW_MARK, 1)[-1]         # its own question, without the turn before
+                    lines.append(f"{'PASS' if x['pass'] else 'FAIL' if x['pass'] is False else '?   '}  {asked[:60]}  ({x['why']})")
+                    if "before" in x:
+                        lines += [f"      before: {' '.join(x['before'].split())[:200]}", f"      after:  {' '.join(x['answer'].split())[:200]}"]
                 qe = e["detail"].get("quick_eval")
                 if qe: lines.append(f"quick eval: {qe.get('with')}/{qe.get('total')} with the rule, {qe.get('without')} without" if "with" in qe else f"quick eval did not run: {qe.get('error', '')[:200]}")
                 lines.append(f"{a.id}: {'PASSED' if e['passed'] else 'FAILED'} (score {e['score']})")
@@ -129,7 +148,8 @@ def main(argv=None):
                 m = dataset.build(a.slot, replay=a.replay, preserve=a.preserve)
                 emit(m, js, "\n".join([f"{m['id']} for {m['assistant']}: " + ", ".join(f"{f['file']} {f['rows']}" for f in m["files"]),
                                        f"{len(m['dropped'])} dropped" + "".join(f"\n  {d['source']}: {d['why']}" for d in m["dropped"][:10]),
-                                       f"{m['bytes']} bytes, holdout {m['holdout_sessions']} of {m['sessions']} sessions"]))
+                                       f"{m['bytes']} bytes, holdout {m['holdout_sessions']} of {m['sessions']} sessions",
+                                       *(f"warning: {w}" for w in m["warnings"])]))
             elif a.action == "list":
                 ids = sorted(os.listdir(paths.DATASETS)) if os.path.isdir(paths.DATASETS) else []
                 emit(ids, js, "\n".join(ids) or "no datasets yet")
@@ -138,26 +158,27 @@ def main(argv=None):
         elif a.cmd == "job":
             if a.action == "create":
                 manifest = dataset.load(a.dataset) if a.target == "colab" else None
+                if a.target == "colab":                                  # asked before the job exists: no means nothing is made
+                    size = sum(f["bytes"] for f in manifest["files"])
+                    if not confirm(f"The Colab bundle holds {size} bytes of your conversations (redacted). You upload it "
+                                   "to Google Colab yourself. Write it?", a.yes):
+                        emit({"id": None, "bundle": None}, js, "No job created and no bundle written."); return 1
                 j = jobs.create(a.slot, a.method, a.dataset, a.target, manifest=manifest, rank=a.rank, learning_rate=a.lr,
                                 epochs=a.epochs, max_steps=a.max_steps, direction=a.direction)
                 text = f"{j['id']} created ({j['method']} for {paths.SLOTS[j['slot']]}, {j['target']})."
                 if a.target == "colab":
-                    size = sum(f["bytes"] for f in manifest["files"])
-                    if not confirm(f"The Colab bundle holds {size} bytes of your conversations (redacted). You upload it "
-                                   "to Google Colab yourself. Write it?", a.yes):
-                        emit({"id": j["id"], "bundle": None}, js, text + " No bundle written."); return 1
                     b = jobs.colab_bundle(j["id"]); j["bundle"] = b
                     text += f"\nOpen {b['notebook']} in Colab and upload {b['zip']} ({b['bytes']} bytes) when it asks.\n" \
-                            f"Then: cos-train job import {j['id']} result-{j['id']}.zip"
+                            f"Then: {hints.cmd('import', j['id'], 'result-' + j['id'] + '.zip')}"
                 else:
-                    text += f" Next: cos-train job run {j['id']}"
+                    text += f" Next: {hints.cmd('run', j['id'])}"
                 emit(j, js, text)
             elif a.action == "run":
                 job = jobs.load(a.id)
                 if not jobs.venv_python():
                     if not confirm("Training needs its own Python environment with PyTorch and Unsloth (several GB, "
                                    f"in {paths.VENV}). Make it now?", a.yes): return 1
-                    if not jobs.make_venv(lambda m: print(m, file=sys.stderr)): return 1
+                    if not jobs.make_venv(): return 1
                 if not confirm("Training stops the model server (COS and the panel cannot answer) until it is done, "
                                "then starts it again. Start?", a.yes): return 1
                 jobs.queue(job["id"])
@@ -166,14 +187,14 @@ def main(argv=None):
                     emit(j, js, f"{a.id}: {j['status']}" + (f" ({j.get('error')})" if j["status"] == "failed" else f" {j.get('metrics', '')}"))
                     return 0 if j["status"] == "trained" else 1
                 jobs.start_worker()
-                emit({"id": a.id, "status": "queued"}, js, f"{a.id} queued: a notification says when it is done (cos-train job show {a.id}).")
+                emit({"id": a.id, "status": "queued"}, js, f"{a.id} queued: a notification says when it is done ({hints.cmd('show', a.id)}).")
             elif a.action == "list":
                 js_ = jobs.all_jobs()
                 emit(js_, js, "\n".join(f"{j['id']:8s} {j['status']:10s} {j['method']} {j['slot']} {j['target']} {j['dataset']}" for j in js_) or "no jobs yet")
             elif a.action == "show":
                 j = jobs.load(a.id); emit(j, js, json.dumps(j, indent=1))
             elif a.action == "import":
-                j = jobs.import_result(a.id, a.zip); emit(j, js, f"{a.id}: adapter imported. Next: cos-train eval {a.id}")
+                j = jobs.import_result(a.id, a.zip); emit(j, js, f"{a.id}: adapter imported. Next: {hints.cmd('eval', a.id)}")
             elif a.action == "worker":
                 return jobs.run_queue()
         elif a.cmd == "venv":
@@ -182,7 +203,7 @@ def main(argv=None):
             return 0 if jobs.make_venv() else 1
         elif a.cmd == "selftest":
             py = jobs.venv_python()
-            if not py: print("the trainer's environment is not made: cos-train venv", file=sys.stderr); return 1
+            if not py: print(f"the trainer's environment is not made: {hints.cmd('venv')}", file=sys.stderr); return 1
             return subprocess.run([py, os.path.join(jobs.ROOT, "ablation", "selftest.py")]).returncode
         elif a.cmd == "eval":
             if not confirm("The evaluation switches the model server to the candidate and stops it for a while (COS and "
@@ -192,8 +213,9 @@ def main(argv=None):
             return 0 if r["passed"] else 1
         elif a.cmd == "deploy":
             if not confirm(f"Deploy {a.job} as '{a.name}' and make it the default assistant?", a.yes): return 1
-            e = deploy.deploy(a.job, a.name)
-            emit(e, js, f"deployed: {e['name']} ({e['id']}). Undo with: cos-train rollback")
+            e = deploy.deploy(a.job, a.name, force=a.force)
+            emit(e, js, f"deployed: {e['name']} ({e['id']}){' without a passed evaluation' if e['forced'] else ''}. "
+                        f"Undo with: {hints.cmd('rollback')}")
         elif a.cmd == "rollback":
             if not confirm("Undo the newest deployment?", a.yes): return 1
             e = deploy.rollback(); emit(e, js, f"rolled back: {e['name']}")

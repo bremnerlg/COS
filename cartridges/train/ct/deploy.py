@@ -2,15 +2,17 @@
 
 A deployment is a new profile, tuned-NAME (the slot's profile plus 'lora ADAPTER'), and a picker entry such as
 "COS (tuned: NAME)" with the id qwen3.5-4b-abl-tuned-NAME. deployed.json is the record every reader shares:
-  {"entries": [{"id", "name", "profile", "slot", "adapter", "base_identity", "job", "time"}],
-   "history": [{"action": "deploy"|"rollback", "id", "previous_default", "previous_profile", "time"}]}
+  {"entries": [{"id", "name", "profile", "slot", "adapter", "base_identity", "job", "gate", "forced", "time"}],
+   "history": [{"action": "deploy"|"rollback", "id", "previous_default", "previous_profile", "forced", "time"}]}
+Only a job whose evaluation passed (cos-train eval: gate "passed") is deployed; --force deploys an untested or failed
+one when the person asks for it outright, and the entry and history record that it was forced.
 The cartridges extension maps each entry's id to its profile (so /model switches the server to it), and install.sh
 keeps the entries in models.json. Rollback undoes the newest deployment: its entry and profile go, the default model and
 the server's profile return to what they were before it.
 """
 import json, os, re
 
-from . import evalgate, jobs, paths, server, store
+from . import evalgate, hints, jobs, paths, server, store
 
 
 def read():
@@ -52,15 +54,19 @@ def save_json(path, doc):
     os.replace(path + ".tmp", path)
 
 
-def deploy(jid, name, switch=True):
-    """Deploy a job's trained adapter as a tuned assistant. Refuses when the job has no trained adapter, the slot's
-    model is no longer the one the adapter was trained on, or the name is deployed already (for any slot: the profile
-    is named after it). Returns the new entry."""
+def deploy(jid, name, switch=True, force=False):
+    """Deploy a job's trained adapter as a tuned assistant. Refuses when the job has no trained adapter, its evaluation
+    has not passed (unless force), the slot's model is no longer the one the adapter was trained on, or the name is
+    deployed already (for any slot: the profile is named after it). Returns the new entry."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name or ""): raise ValueError("the name is 1-31 lower-case letters, digits or dashes")
     job = jobs.load(jid)
     adapter = job.get("adapter", "")
     if not adapter or not os.path.exists(adapter):
-        raise ValueError(f"{jid} has not been trained yet: cos-train job run {jid}")
+        raise ValueError(f"{jid} has not been trained yet: {hints.cmd('run', jid)}")
+    gate = job.get("gate", "")
+    if gate != "passed" and not force:
+        why = "failed its evaluation (see its report in evals/)" if gate == "failed" else "has not been evaluated"
+        raise ValueError(f"{jid} {why}: {hints.cmd('eval', jid)} (about half an hour), or deploy --force to use it anyway")
     slot = job["slot"]
     identity = server.base_identity(slot)
     if identity["sha256"] != job["base_identity"]["sha256"]:
@@ -79,7 +85,8 @@ def deploy(jid, name, switch=True):
     if base is None: raise ValueError(f"{paths.SLOTS[slot]} ({base_id}) is not in the model picker")
     assistant = base["name"].split(" (")[0]
     entry = {"id": entry_id, "name": f"{assistant} (tuned: {name})", "profile": profile, "slot": slot,
-             "adapter": job["adapter"], "base_identity": identity, "job": jid, "time": store.now()}
+             "adapter": job["adapter"], "base_identity": identity, "job": jid, "gate": gate, "forced": gate != "passed",
+             "time": store.now()}
     server.write_profile(profile, slot, job["adapter"])
     picker = {**base, "id": entry_id, "name": entry["name"]}
     if isinstance(picker.get("contextWindow"), (int, float)):
@@ -97,7 +104,7 @@ def deploy(jid, name, switch=True):
     previous_profile = server.running_profile()
     doc["entries"].append(entry)
     doc["history"].append({"action": "deploy", "id": entry_id, "previous_default": previous_default,
-                           "previous_profile": previous_profile, "time": store.now()})
+                           "previous_profile": previous_profile, "forced": entry["forced"], "time": store.now()})
     write(doc)
     if switch and server.healthy() and previous_profile in (slot, *(e["profile"] for e in doc["entries"])):
         server.qwen("switch", profile)

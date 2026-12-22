@@ -357,9 +357,9 @@ export default function (pi: ExtensionAPI) {
   for (const [cmd, mode, what] of [["quick", "quick", "a fast answer, looked up, with links"],
     ["research", "research", "a slow, thorough and cited answer"], ["design", "design", "creative options and a recommendation"],
     ["math", "math", "exact maths, computed and checked"], ["code", "coding", "code, verified by running it"],
-    ["train", "train", "improving COS from your feedback: rules first, adapters last"]] as const)
+    ["train", "train", "where COS works on your feedback with it (rules from /bad notes, datasets, adapters); it does not answer an earlier question again (/bad WHY does)"]] as const)
     pi.registerCommand(cmd, {
-      description: `Answer this one prompt in ${mode} mode, ${what}: /${cmd} PROMPT`,
+      description: `This one prompt in ${mode} mode, ${what}: /${cmd} PROMPT`,
       handler: async (args: string, ctx: any) => {
         const text = args.trim();
         if (!text) { ctx.ui.notify(`usage: /${cmd} PROMPT`, "warning"); return; }
@@ -433,7 +433,10 @@ export default function (pi: ExtensionAPI) {
     const afterTool = msgs.length > 0 && msgs[msgs.length - 1].role === "tool";
     logRequest(p, !agentTurn ? "summary" : afterTool ? "tool" : "turn", ctx);
     const kwargs = (p.chat_template_kwargs ?? {}) as Record<string, unknown>;
-    const thinkingAllowed = kwargs.enable_thinking !== false;       // Pi's thinking level "off" always wins
+    // a LoRA adapter is trained on replies after an empty think block (cartridges/train, thinking "empty"): asked with
+    // thinking on, a tuned model can write its whole answer inside the thinking and the person sees nothing
+    if (tuned) out.chat_template_kwargs = { ...kwargs, enable_thinking: false };
+    const thinkingAllowed = !tuned && kwargs.enable_thinking !== false;   // Pi's thinking level "off" always wins
     if (!agentTurn) {
       // a summary needs no reasoning, and reading the whole conversation is slow enough already
       if (thinkingAllowed && "enable_thinking" in kwargs) out.chat_template_kwargs = { ...kwargs, enable_thinking: false };

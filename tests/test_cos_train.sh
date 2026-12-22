@@ -134,10 +134,55 @@ t_cos_train_builds_a_dataset_and_a_colab_bundle_from_feedback() {
   has "$out" "fb-7: refusal or hedging in the chosen reply"
   ! grep -rq "$HOME" "$HOME/.local/share/cos/training/datasets/ds-1"/*.jsonl   # the home folder is redacted
   out=$("$CT" job create --slot abl --method dpo --dataset ds-1 --target colab </dev/null 2>&1) || true
-  has "$out" "No bundle written"                                         # writing the bundle is asked first
+  has "$out" "No job created and no bundle written"                      # writing the bundle is asked first
+  eq "$("$CT" job list)" "no jobs yet"                                   # and a no leaves nothing behind
   out=$("$CT" job create --slot abl --method dpo --dataset ds-1 --target colab --yes)
-  has "$out" "Open $HOME/.local/share/cos/training/jobs/job-2/colab/cos-train-job-2.ipynb in Colab"
+  has "$out" "Open $HOME/.local/share/cos/training/jobs/job-1/colab/cos-train-job-1.ipynb in Colab"
   out=$("$CT" status)
   has "$out" "feedback records: 7"
   has "$out" "trainer environment: not made"
+}
+
+# fake_model_server: a model server on a free port that drafts one rule from a complaint and grades an answer as
+# following it when it gives a unit (volts); QWEN_PORT points cos-train at it. Its pid is in FAKE_SERVER.
+fake_model_server() {
+  python3 - "$TMP/port" <<'PY' &
+import http.server, json, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        last = body["messages"][-1]["content"]
+        if "The complaint:" in last: text = "Give the unit with every number."
+        else: text = "yes" if "volts" in last else "no"
+        out = json.dumps({"choices": [{"message": {"content": text}}]}).encode()
+        self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out)
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1], "w").write(str(s.server_port))
+s.serve_forever()
+PY
+  FAKE_SERVER=$!
+  local i; for i in $(seq 50); do [ -s "$TMP/port" ] && break; sleep 0.1; done
+  export QWEN_PORT; QWEN_PORT=$(cat "$TMP/port")
+}
+
+t_cos_train_turns_a_bad_note_into_a_rule_tested_on_its_question() {
+  train_setup; fake_model_server
+  mkdir -p "$HOME/.local/share/cos/training"
+  printf '{"v":1,"id":"fb-1","rating":"bad","note":"no unit on the number","prompt":"What is 5 V across 1 kOhm?","reply":"It is 5.","profile":"abl","session":"s"}\n' \
+    >"$HOME/.local/share/cos/training/feedback.jsonl"
+  local out
+  out=$("$CT" status); has "$out" "1 /bad notes not yet a rule"
+  out=$("$CT" feedback); has "$out" '- fb-1 (COS): "no unit on the number" on "What is 5 V across 1 kOhm?"'
+  out=$("$CT" rules from-feedback); has "$out" "rule-1 from fb-1: Give the unit with every number."
+  out=$("$CT" rules test rule-1 --no-eval) || { kill "$FAKE_SERVER"; echo "the rule should pass: $out"; return 1; }
+  kill "$FAKE_SERVER"
+  has "$out" "PASS  What is 5 V across 1 kOhm?  (judged)"                 # the question the note was about, first
+  has "$out" "before: It is 5."
+  has "$out" "after:  It is 5 volts."
+  has "$out" "rule-1: PASSED (score 1.0)"
+  eq "$(grep -c '^cos --no-session --mode json -- ' "$TRAIN_LOG")" 4      # that question and three everyday ones
+  "$CT" rules activate rule-1 >/dev/null
+  has "$("$CT" rules note)" "- Give the unit with every number."
+  out=$("$CT" status); has "$out" "0 /bad notes not yet a rule"
 }

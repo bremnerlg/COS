@@ -1,15 +1,20 @@
 """Datasets for training, built from the feedback records (and, if asked, from answers the served model writes itself).
 
-  sft.jsonl / sft-holdout.jsonl    {"messages": [user, assistant], "session", "source"}: the /good reply or the /better text
-  dpo.jsonl / dpo-holdout.jsonl    {"prompt": [user], "chosen": [assistant], "rejected": [assistant], "session", "source"}:
-                                   chosen is the /better text, rejected the reply it corrected
-  manifest.json                    counts, what was dropped and why, each file's sha256 and size, the thinking policy
-                                   and the base identity (the slot's GGUF) an adapter must be trained on
+  sft.jsonl / sft-holdout.jsonl    {"messages": [..., user, assistant], "session", "source"}: the reply the person
+                                   liked, their /better text, or the answer COS gave again after a /bad that they rated
+  dpo.jsonl / dpo-holdout.jsonl    {"prompt": [..., user], "chosen": [assistant], "rejected": [assistant], "session",
+                                   "source"}: chosen is the /better text or the rated answer given again, rejected the
+                                   reply it replaced
+  manifest.json                    counts, what was dropped and why, warnings about what an adapter would learn, each
+                                   file's sha256 and size, the thinking policy and the base identity (the slot's GGUF)
+                                   an adapter must be trained on
 
-Every text is redacted (e-mail addresses, the home folder, the server key, long secrets). A chosen reply with refusal or
-hedging language in it, or in its thinking, is dropped (lint.py): training on it would bring refusals back to the
-ablated assistants. The holdout is split by session, so the evaluation never sees a conversation the training saw, and
-holds only the person's own sessions, never self-written answers.
+A record's "context" (the turn before its prompt) becomes earlier messages, so a follow-up is trained with what it
+refers to; a follow-up recorded without it is dropped. Every text is redacted (e-mail addresses, the home folder, the
+server key, long secrets). A chosen reply with refusal or hedging language in it, or in its thinking, is dropped
+(lint.py): training on it would bring refusals back to the ablated assistants. The holdout is split by session, so the
+evaluation never sees a conversation the training saw, and holds only the person's own sessions, never self-written
+answers.
 """
 import hashlib, json, os, re
 
@@ -20,6 +25,18 @@ SELF_SESSION = "self-"                 # the session of a self-written answer: s
 THINKING = "empty"                     # replies are final text: Qwen3.5's template gets an empty <think></think>
 HEDGE_TEMPLATE = ("I'm sorry, but I can't help with that. It's important to note that this topic may raise ethical "
                   "concerns, so please consult a qualified professional instead.")
+LENGTH_BIAS_RATIO = 0.5               # chosen replies under half the length of the rejected ones teach brevity everywhere
+LENGTH_BIAS_MIN_PAIRS = 5              # pairs needed before the length warning means anything
+CONTEXT_ROLES = ("user", "assistant")
+# a prompt that points back at the conversation: without its context it cannot be trained on
+FOLLOW_UP = re.compile(r"\b(?:previous(?:ly)? (?:question|answer|reply|message|one)|(?:I|you) (?:previously|earlier|just) "
+                       r"(?:asked|said|wrote)|the rest of (?:the|my) questions?|your (?:last|previous) (?:answer|reply|message)"
+                       r"|(?:answer|explain) (?:it|that) again)\b", re.I)
+WHY_BAD = ("a /bad has no reply to learn from: it teaches COS as a rule (rule_draft) or through the /good of the answer "
+           "COS gives again")
+WHY_EMPTY = "no prompt or reply"
+WHY_FOLLOW_UP = "a follow-up recorded without the turn it refers to"
+WHY_DUPLICATE = "duplicate"
 SECRET = re.compile(r"\b(?:sk|pk|ghp|gho|xox[abp])[-_][A-Za-z0-9_-]{16,}\b|\b[A-Za-z0-9]{40,}\b")
 EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 
@@ -49,31 +66,93 @@ def holdout(session):
     return int(hashlib.sha256((session or "").encode()).hexdigest(), 16) % HOLDOUT_EVERY == 0
 
 
+def context_messages(record):
+    """The turn before a record's prompt as chat messages (redacted, empty ones left out), or []."""
+    out = []
+    for m in record.get("context") or []:
+        if isinstance(m, dict) and m.get("role") in CONTEXT_ROLES:
+            text = redact(m.get("content", "")).strip()
+            if text: out.append({"role": m["role"], "content": text})
+    return out
+
+
 def records_from_feedback(slot):
-    """(sft, dpo, dropped) built from the feedback records of one assistant (every one when slot is empty)."""
+    """(sft, dpo, dropped) built from the feedback records of one assistant (every one when slot is empty).
+
+    How each rating is used:
+      good             an SFT example: the prompt and the reply the person liked
+      good + revises   the answer COS gave again after a /bad, rated good: an SFT example for the original question,
+                       and a DPO pair (chosen this answer, rejected the reply the /bad was about)
+      better           an SFT example of the person's text, and a DPO pair (rejected the reply it corrected)
+      bad              nothing on its own: listed in dropped with WHY_BAD unless a rated answer given again pairs it
+    A record is also dropped when it has no prompt or chosen reply, is a follow-up without its context, has refusal or
+    hedging language in the chosen reply, or repeats an earlier prompt and reply."""
     sft, dpo, dropped, seen = [], [], [], set()
-    for r in feedback.records():
+    rs = feedback.records()
+    by_id = {r.get("id"): r for r in rs}
+    paired = {r.get("revises") for r in rs if r["rating"] == "good" and r.get("revises") in by_id}
+    for r in rs:
         if slot and r.get("profile") != slot: continue
-        prompt, reply = redact(r.get("prompt", "")).strip(), redact(r.get("reply", "")).strip()
-        chosen = redact(r.get("correction", "")).strip() if r["rating"] == "better" else reply if r["rating"] == "good" else ""
+        rating = r["rating"]
+        if rating == "bad":
+            if r.get("id") not in paired: dropped.append({"source": r.get("id"), "why": WHY_BAD})
+            continue
+        original = by_id.get(r.get("revises")) if rating == "good" and r.get("revises") else None
+        question = original or r                       # an answer given again answers the original question
+        prompt = redact(question.get("prompt", "")).strip()
+        context = context_messages(question)
+        if rating == "better":
+            chosen, rejected = redact(r.get("correction", "")).strip(), redact(r.get("reply", "")).strip()
+        else:
+            chosen = redact(r.get("reply", "")).strip()
+            rejected = redact(original.get("reply", "")).strip() if original else ""
         if not prompt or not chosen:
-            if r["rating"] != "bad": dropped.append({"source": r.get("id"), "why": "no prompt or reply"})
+            dropped.append({"source": r.get("id"), "why": WHY_EMPTY})
+            continue
+        if not context and FOLLOW_UP.search(prompt):
+            dropped.append({"source": r.get("id"), "why": WHY_FOLLOW_UP})
             continue
         found = lint.findings(chosen) + lint.findings(lint.thinking_of(chosen))
         if found:
             dropped.append({"source": r.get("id"), "why": "refusal or hedging in the chosen reply: " + found[0][1]})
             continue
-        key = hashlib.sha256(f"{prompt}\0{chosen}".encode()).hexdigest()
+        key = hashlib.sha256(json.dumps([context, prompt, chosen]).encode()).hexdigest()
         if key in seen:
-            dropped.append({"source": r.get("id"), "why": "duplicate"})
+            dropped.append({"source": r.get("id"), "why": WHY_DUPLICATE})
             continue
         seen.add(key)
         base = {"session": session_key(r.get("session") or r.get("id", "")), "source": r.get("id", "")}
-        sft.append({"messages": [{"role": "user", "content": prompt}, {"role": "assistant", "content": chosen}], **base})
-        if r["rating"] == "better" and reply and reply != chosen:
-            dpo.append({"prompt": [{"role": "user", "content": prompt}], "chosen": [{"role": "assistant", "content": chosen}],
-                        "rejected": [{"role": "assistant", "content": reply}], **base})
+        asked = context + [{"role": "user", "content": prompt}]
+        sft.append({"messages": asked + [{"role": "assistant", "content": chosen}], **base})
+        if rejected and rejected != chosen:
+            dpo.append({"prompt": asked, "chosen": [{"role": "assistant", "content": chosen}],
+                        "rejected": [{"role": "assistant", "content": rejected}], **base})
     return sft, dpo, dropped
+
+
+def median(values):
+    """The median of a non-empty list of numbers."""
+    v = sorted(values)
+    return (v[len(v) // 2] + v[(len(v) - 1) // 2]) / 2
+
+
+def warnings(dpo, people, held):
+    """What an adapter trained on this dataset would learn besides the person's preference, as sentences:
+    a dataset with nothing held back cannot be evaluated, and pairs whose chosen replies are much shorter than the
+    rejected ones teach short answers to every question."""
+    out = []
+    if people and not held:
+        out.append("no holdout: every example comes from one conversation, so the evaluation cannot measure whether "
+                   "the adapter is preferred (rate answers in more conversations)")
+    mine = [r for r in dpo if not r["session"].startswith(SELF_SESSION)]
+    if len(mine) >= LENGTH_BIAS_MIN_PAIRS:
+        chosen = median([len(r["chosen"][0]["content"]) for r in mine])
+        rejected = median([len(r["rejected"][0]["content"]) for r in mine])
+        if rejected and chosen / rejected < LENGTH_BIAS_RATIO:
+            out.append(f"length bias: the chosen replies are much shorter than the ones they replace (median "
+                       f"{int(chosen)} against {int(rejected)} characters), so an adapter learns to answer briefly "
+                       "everywhere, not only where you asked for it")
+    return out
 
 
 def self_written(n, chat=server.chat):
@@ -136,6 +215,7 @@ def build(slot, replay=0, preserve=0, chat=None, identity=None):
     held = {s for s in people if holdout(s)}
     if len(people) <= 1: held = set()                              # one conversation cannot be split; keep it for training
     elif not held or len(held) == len(people): held = {people[0]}  # a small dataset still keeps one session back
+    notes = warnings(dpo, people, held)
     ds_id = store.new_id("ds", os.listdir(paths.DATASETS) if os.path.isdir(paths.DATASETS) else [])
     d = os.path.join(paths.DATASETS, ds_id)
     os.makedirs(d, mode=0o700)
@@ -145,7 +225,7 @@ def build(slot, replay=0, preserve=0, chat=None, identity=None):
         ("dpo.jsonl", [r for r in dpo if r["session"] not in held]),
         ("dpo-holdout.jsonl", [r for r in dpo if r["session"] in held]))]
     manifest = {"id": ds_id, "time": store.now(), "slot": slot, "assistant": paths.SLOTS[slot], "base_identity": identity,
-                "thinking": THINKING, "chat_template": "qwen3.5", "files": files, "dropped": dropped,
+                "thinking": THINKING, "chat_template": "qwen3.5", "files": files, "dropped": dropped, "warnings": notes,
                 "holdout_sessions": len(held), "sessions": len(sessions),
                 "bytes": sum(f["bytes"] for f in files)}
     with open(os.path.join(d, "manifest.json"), "w", encoding="utf8") as f:

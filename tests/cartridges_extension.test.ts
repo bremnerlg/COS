@@ -69,7 +69,7 @@ test("other providers are left alone, and a summary request runs with thinking o
   assert.equal(summary.max_tokens, 25);
 });
 
-test("tuned model requests disable prompt caching, including summaries", async () => {
+test("tuned model requests disable prompt caching and thinking, including summaries", async () => {
   const stateDir = join(home, ".local/state/qwen-server");
   const deployedFile = join(home, ".local/share/cos/training/deployed.json");
   mkdirSync(stateDir, { recursive: true });
@@ -86,6 +86,14 @@ test("tuned model requests disable prompt caching, including summaries", async (
     const bareSummary = await emit("before_provider_request", { payload: { model: "qwen3.5-4b-abl-tuned-terse", max_tokens: 25 } });
     assert.equal(bareSummary.cache_prompt, false);
     assert.equal((await request()).cache_prompt, undefined);          // base profiles still use the prompt cache
+    await ask("what does cos-train do with my feedback?");            // the train mode thinks before its first step
+    const base = await request();
+    assert.equal(base.chat_template_kwargs.enable_thinking, true);
+    const tunedTurn = await payload({});                               // an adapter learned replies without thinking
+    assert.equal(tunedTurn.chat_template_kwargs.enable_thinking, false);
+    assert.equal(tunedTurn.chat_template_kwargs.preserve_thinking, true);
+    assert.equal(tunedTurn.thinking_budget_tokens, undefined);
+    assert.equal(bareSummary.chat_template_kwargs.enable_thinking, false);
     writeFileSync(join(stateDir, "profile"), "tuned-candidate\n");    // COS_KEEP_PROFILE evaluation of a candidate
     assert.equal((await request()).cache_prompt, false);
   } finally {

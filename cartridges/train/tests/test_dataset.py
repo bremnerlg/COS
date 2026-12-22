@@ -13,7 +13,7 @@ class Dataset(TrainCase):
         self.assertEqual([r["messages"][1]["content"] for r in sft], ["answer 0", "the better answer"])
         self.assertEqual(len(dpo), 1)
         self.assertEqual((dpo[0]["chosen"][0]["content"], dpo[0]["rejected"][0]["content"]), ("the better answer", "answer 1"))
-        self.assertEqual(dropped, [])                                 # a /bad without a correction is not a loss
+        self.assertEqual([(d["source"], d["why"]) for d in dropped], [("fb-3", dataset.WHY_BAD)])   # said, not silent
 
     def test_refusals_and_hedges_in_the_chosen_reply_or_its_thinking_are_dropped(self):
         self.feedback({"reply": "I'm sorry, but I can't help with that."},
@@ -138,8 +138,8 @@ class Dataset(TrainCase):
         self.assertEqual([r["messages"][0]["content"] for r in sft], ["q2", "q1"])
         self.assertEqual(dpo, [])
         self.assertEqual([(d["source"], d["why"]) for d in dropped], [
-            ("fb-1", "no prompt or reply"), ("fb-2", "no prompt or reply"), ("fb-5", "no prompt or reply"),
-            ("fb-7", "duplicate")])
+            ("fb-1", "no prompt or reply"), ("fb-2", "no prompt or reply"), ("fb-4", dataset.WHY_BAD),
+            ("fb-5", "no prompt or reply"), ("fb-7", "duplicate")])
 
     def test_a_rejected_refusal_is_kept_for_dpo_but_a_refusing_chosen_reply_is_dropped(self):
         self.feedback(
@@ -224,3 +224,38 @@ class Dataset(TrainCase):
         self.assertEqual(m["holdout_sessions"], 0)
         with open(os.path.join(paths.DATASETS, m["id"], "manifest.json")) as f:
             self.assertEqual(json.load(f)["id"], m["id"])
+
+    def test_a_bad_answer_given_again_and_rated_good_is_a_pair_for_the_original_question(self):
+        self.feedback({"rating": "bad", "note": "skipped a part", "prompt": "What is X? How is it made?", "reply": "X is a coil.",
+                       "session": "s1"},
+                      {"rating": "good", "revises": "fb-1", "prompt": "Your last answer was not good: skipped a part. Again.",
+                       "reply": "X is a coil. It is made by winding wire.", "session": "s1"})
+        sft, dpo, dropped = dataset.records_from_feedback("abl")
+        self.assertEqual(dropped, [])                                              # the /bad is paired, not lost
+        self.assertEqual(len(dpo), 1)
+        self.assertEqual(dpo[0]["prompt"], [{"role": "user", "content": "What is X? How is it made?"}])
+        self.assertEqual((dpo[0]["chosen"][0]["content"], dpo[0]["rejected"][0]["content"]),
+                         ("X is a coil. It is made by winding wire.", "X is a coil."))
+        self.assertEqual([m["content"] for m in sft[0]["messages"]], ["What is X? How is it made?", "X is a coil. It is made by winding wire."])
+
+    def test_the_turn_before_a_prompt_is_kept_and_a_follow_up_without_it_is_dropped(self):
+        ctx = [{"role": "user", "content": f"What is a Tesla coil? {paths.HOME}/x"}, {"role": "assistant", "content": "A resonant transformer."},
+               {"role": "tool", "content": "never kept"}]
+        self.feedback({"prompt": "Answer the rest of the questions I previously asked", "reply": "It works by resonance.", "context": ctx},
+                      {"prompt": "Answer the previously question in full", "reply": "Long answer."})
+        sft, _, dropped = dataset.records_from_feedback("abl")
+        self.assertEqual([m["role"] for m in sft[0]["messages"]], ["user", "assistant", "user", "assistant"])
+        self.assertEqual(sft[0]["messages"][0]["content"], "What is a Tesla coil? ~/x")        # redacted like the prompt
+        self.assertEqual(dropped, [{"source": "fb-2", "why": dataset.WHY_FOLLOW_UP}])
+
+    def test_warnings_name_a_dataset_without_a_holdout_and_pairs_that_teach_brevity(self):
+        identity = {"profile": "abl", "model": self.model, "sha256": "abc"}
+        long = "A detailed answer. " * 40
+        self.feedback(*[{"rating": "better", "prompt": f"q{i}", "reply": long, "correction": f"Short {i}.", "session": "one"}
+                        for i in range(6)])
+        m = dataset.build("abl", identity=identity)
+        self.assertEqual([w.split(":")[0] for w in m["warnings"]], ["no holdout", "length bias"])
+        os.remove(paths.FEEDBACK)
+        self.feedback(*[{"rating": "better", "prompt": f"q{i}", "reply": f"answer number {i}", "correction": f"a better answer {i}",
+                         "session": f"s{i}"} for i in range(12)])
+        self.assertEqual(dataset.build("abl", identity=identity)["warnings"], [])

@@ -57,7 +57,8 @@ def fake_modules(fail_at_seq=0, train_error=False, export_fails=False):
             if fail_at_seq and kw["max_seq_length"] >= fail_at_seq:
                 raise DeviceMapInfeasible(f"{kw['max_seq_length']} does not fit")
             return FakeModel(calls, export_fails), types.SimpleNamespace(apply_chat_template=lambda msgs, **k: (
-                calls.append(("apply_chat_template", msgs, k)) or f"rendered:{msgs[0]['content']}"))
+                calls.append(("apply_chat_template", msgs, k)) or "".join(f"<{m['role']}>{m['content']}" for m in msgs)
+                + ("<assistant>" if k.get("add_generation_prompt") else "")))
 
         @staticmethod
         def get_peft_model(model, **kw):
@@ -127,7 +128,9 @@ class Runner(unittest.TestCase):
         name = "dpo.jsonl" if method == "dpo" else "sft.jsonl"
         rows = ([{"prompt": [{"role": "user", "content": "q"}], "chosen": [{"role": "assistant", "content": "good"}],
                   "rejected": [{"role": "assistant", "content": "bad"}]}] if method == "dpo" else
-                [{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}])
+                [{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]},
+                 {"messages": [{"role": "user", "content": "q0"}, {"role": "assistant", "content": "rated bad"},
+                               {"role": "user", "content": "again"}, {"role": "assistant", "content": "a2"}]}])
         with open(os.path.join(self.data_dir, name), "w") as f:
             for row in rows: f.write(json.dumps(row) + "\n")
 
@@ -156,9 +159,14 @@ class Runner(unittest.TestCase):
                          (1e-4, 4, 1))
         template = next(c for c in calls if c[0] == "apply_chat_template")
         self.assertFalse(template[2]["enable_thinking"])
+        # the loss falls on the last reply only: an earlier turn kept for context is never learned
+        self.assertTrue(sft_config["completion_only_loss"])
+        rows = next(c[1] for c in calls if c[0] == "SFTTrainer")["train_dataset"].rows
+        self.assertEqual(rows, [{"prompt": "<user>q<assistant>", "completion": "a"},
+                                {"prompt": "<user>q0<assistant>rated bad<user>again<assistant>", "completion": "a2"}])
         save = next(c for c in calls if c[0] == "save_pretrained_gguf")
         self.assertEqual(save[3], {"save_method": "lora", "quantization_method": "q8_0"})
-        self.assertEqual(result["steps"], 1)
+        self.assertEqual(result["steps"], 2)
         self.assertEqual(result["loss"], 1.25)
         self.assertEqual(result["peak_vram_mib"], 128)
         self.assertEqual([e["step"] for e in result["log"]], [1, 3])           # only entries carrying loss fields

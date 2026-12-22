@@ -33,7 +33,7 @@ Type `/` to browse commands. Slash commands are case-insensitive where shown.
 | `/design QUESTION` | One prompt in design mode: distinct options and a recommendation. |
 | `/math QUESTION` | One prompt in maths mode: computes with SymPy/Python and checks it. |
 | `/code QUESTION` | One prompt in coding mode: writes, verifies, and tests code. |
-| `/train PROMPT` | One prompt in train mode: inspect feedback, test rules, or train/deploy an adapter. |
+| `/train PROMPT` | One prompt in train mode: work on feedback (rules from `/bad` notes, datasets, adapters). It does not answer an earlier question again. |
 | `/mode quick\|research\|design\|math\|code\|train` | Pin a mode for every prompt until `/mode auto`. |
 | `/mode auto` | Let COS route each prompt automatically. |
 | `/model` | Pick an assistant (same as **Ctrl+L**): C3P0, WALL-E, COS, Skynet, or a deployed tuned model. |
@@ -62,14 +62,16 @@ Type `/` to browse commands. Slash commands are case-insensitive where shown.
 | `/remember FACT` | Save a fact in persistent memory for later conversations. |
 | `/recall` | Show the current persistent memory. |
 | `/good [what was good]` | Record that the last answer was good. |
-| `/bad [why]` | Record that the last answer was not good. |
+| `/bad [why]` | Record that the last answer was not good; with a reason, COS offers to answer again with it fixed (`/good` on that answer teaches the difference). |
 | `/better THE REPLY YOU WANTED` | Record a preferred reply instead of the last answer (a training pair). |
 | `/pref RULE` | Propose a rule for every answer; confirm to activate it now or keep it proposed for testing. |
 | `/feedback` | List the newest feedback records. |
 | `/feedback forget N` | Delete the Nth record from the last `/feedback` list. |
-| `/train what does my feedback show?` | Use train mode to summarise feedback, propose/test rules, build datasets, train adapters, or deploy/rollback. |
+| `/train what does my feedback show?` | Use train mode to summarise feedback, turn `/bad` notes into tested rules, build datasets, train and evaluate adapters, or deploy/rollback. |
+| `/training STEP` | Run any training step yourself, no model involved: `status`, `feedback`, `draft`, `test rule-N`, `activate rule-N`, `dataset SLOT`, `job …`, `run job-N`, `eval job-N`, `deploy job-N NAME`, `rollback`, … (`/training` alone lists them all). Long steps run in the background. |
 
-Example: `/pref Answer in British English.` then `/train test rule-1` or `/train what does my feedback show?`.
+Example: `/bad you skipped a question`, then `/training draft`, `/training test rule-1`, `/training activate rule-1`.
+Or `/pref Answer in British English.` then `/training test rule-1`, or ask `/train what does my feedback show?`.
 
 ### Voice, desktop, and health
 
@@ -188,11 +190,14 @@ cos-chat serve                  # run the chat server
 
 ### `cos-train` — feedback, rules, datasets, adapters
 
+The same steps as `/training` inside COS, for a terminal or a script.
+
 ```bash
 cos-train status
 cos-train feedback [summary|list]
 cos-train rules list
 cos-train rules propose TEXT [--must RE] [--must-not RE] [--judge QUESTION] [--prompt P ...]
+cos-train rules from-feedback [FB_ID ...]   # a rule from /bad notes, tested on their question
 cos-train rules test ID [--no-eval]
 cos-train rules activate ID [--force]
 cos-train rules retire ID
@@ -206,15 +211,15 @@ cos-train job run ID [--yes] [--wait]
 cos-train job list | show ID | import ID ZIP
 cos-train venv [--yes]          # make/check the trainer's Python environment
 cos-train selftest              # check ablation hooks in the trainer environment
-cos-train eval JOB [--yes] [--skip kl,capability,persona]   # optional diagnostics
-cos-train deploy JOB --name NAME [--yes]
+cos-train eval JOB [--yes] [--skip kl,capability,persona]   # must pass before deploy
+cos-train deploy JOB --name NAME [--yes] [--force]          # --force: deploy without a passed eval
 cos-train rollback [--yes]
 cos-train deployed
 ```
 
 - Slots: `core` (C3P0), `fast` (WALL-E), `abl` (COS), `uabl` (Skynet).
 - `--json` prints machine-readable output; `--yes` answers confirmations without prompting.
-- `deploy` needs a trained adapter and matching base model; it does not require `eval`.
+- `deploy` needs a trained adapter, a matching base model and a passed `eval` (or `--force`).
 - State lives in `~/.local/share/cos/training`; `COS_TRAIN_HOME` moves it.
 
 ### `cos-voice` — dictation and speech

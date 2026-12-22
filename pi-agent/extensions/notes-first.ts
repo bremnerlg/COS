@@ -5,6 +5,8 @@
  * them word for word. Before each request this moves each such note to just before the question it came with and
  * labels it as standing instructions. The move depends only on the stored order, so every request sends the same
  * messages for the same history and the cached prefix stays valid.
+ * Training rules live in the system prompt (the training extension), so a training-rules note an older conversation
+ * still holds is left out: its rules may have been retired since.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -22,16 +24,14 @@ function labelled(m: Msg): Msg {
   return m;
 }
 
-/** the messages with every note that follows a user message (directly, or after other such notes) moved before it; only
- *  the latest training-rules note is kept, since a newer one replaces the earlier rules */
+/** the messages with every note that follows a user message (directly, or after other such notes) moved before it, and
+ *  without training-rules notes (the system prompt holds the current rules) */
 export function notesFirst(messages: Msg[]): Msg[] {
   const isTraining = (m: Msg) => m.role === "custom" && m.customType === "training-rules";
-  let latestTraining = -1;
-  messages.forEach((m, i) => { if (isTraining(m)) latestTraining = i; });
   const out: Msg[] = [];
   let lastUser = -1;                                  // where the latest user message sits in out
-  for (const [i, m] of messages.entries()) {
-    if (isTraining(m) && i !== latestTraining) continue;
+  for (const m of messages) {
+    if (isTraining(m)) continue;
     if (isNote(m) && lastUser >= 0) { out.splice(lastUser, 0, labelled(m)); lastUser++; continue; }
     if (isNote(m)) { out.push(labelled(m)); continue; }
     lastUser = m.role === "user" ? out.length : -1;

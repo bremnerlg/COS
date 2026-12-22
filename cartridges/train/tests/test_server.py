@@ -111,3 +111,15 @@ class Server(TrainCase):
         with mock.patch.object(server.urllib.request, "urlopen", lambda *a, **k: Response()):
             body_empty = server.chat([{"role": "user", "content": "x"}])
             self.assertEqual(body_empty, "hello")
+
+    def test_running_adapter_and_a_profile_fingerprint_that_follows_its_adapter(self):
+        self.assertEqual(server.running_adapter(), "")
+        adapter = os.path.join(self.tmp, "a.gguf")
+        with open(adapter, "wb") as f: f.write(b"one")
+        server.write_profile("tuned-x", "abl", adapter)
+        with open(paths.PROFILE_STATE, "w") as f: f.write("tuned-x\n")
+        self.assertEqual(server.running_adapter(), adapter)
+        before = server.profile_fingerprint("tuned-x")
+        self.assertEqual(before, server.profile_fingerprint("tuned-x"))
+        with open(adapter, "wb") as f: f.write(b"another adapter")
+        self.assertNotEqual(before, server.profile_fingerprint("tuned-x"))

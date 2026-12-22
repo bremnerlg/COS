@@ -24,8 +24,9 @@ Where a step asks a question, you can type your own prompt instead of the exampl
 4. **Write and verify code.** Coding mode writes code to a temporary folder, tests it with `verify`, and fixes
    failures before answering. Use `/code QUESTION`; C, assembly, circuit simulation and ESP32 tools are in More topics.
 5. **Make COS yours.** Rate answers with `/good`, `/bad WHY` or `/better THE REPLY YOU WANTED` (or Ctrl+G / Ctrl+X in
-   the panel). `/pref RULE` adds a rule for every answer; `/train` turns feedback into tested rules or a tuned adapter
-   reversibly. `/remember FACT` and `/recall` keep persistent facts.
+   the panel). After `/bad WHY`, COS offers to answer again with that fixed. `/pref RULE` adds a rule for every
+   answer; `/train` turns feedback, `/bad` reasons included, into tested rules or an evaluated, reversible adapter,
+   and `/training` runs each of those steps yourself. `/remember FACT` and `/recall` keep persistent facts.
 6. **Check everything works.** `cos-doctor` checks the model server, library, tools, desktop, voice and training and
    prints the command that fixes each problem. Inside COS, `/doctor` shows the same report.
 

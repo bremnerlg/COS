@@ -383,7 +383,8 @@ def check_training():
         s = json.loads(out)
     except ValueError:
         add("BROKEN", "training", (out.splitlines() or [f"exit {code}"])[-1][:120], "cos-train status (details)"); return
-    add("OK", "training", f"{s['feedback']} feedback records, {s['rules_active']} active rules, {s['rules_proposed']} proposed")
+    pending = f", {s['pending_bad']} /bad notes not yet a rule (/training draft)" if s.get("pending_bad") else ""
+    add("OK", "training", f"{s['feedback']} feedback records, {s['rules_active']} active rules, {s['rules_proposed']} proposed{pending}")
     if s["venv"]: add("OK", "trainer", "environment ready (PyTorch, Unsloth)")
     else: add("OFF", "trainer", "environment not made (the first local training job asks to make it)")
     for d in s["deployed"]:

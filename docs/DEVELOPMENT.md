@@ -103,8 +103,10 @@ head of a prompt make it reread the whole conversation:
 - Training recipes leave residual writers out of ablated slots unless a refusal direction protects them.
 - The local runner selects the largest sequence length that fits (down to `MIN_SEQ = 256`), records
   `max_seq_length`, and writes `result.json` even on failure.
-- `cos-train deploy` requires a trained adapter and matching base model; it is reversible with `cos-train rollback`.
-  `cos-train eval` is optional diagnostics and does not gate deployment.
+- `cos-train deploy` requires a trained adapter, a matching base model and a passed `cos-train eval` (the job's
+  `gate`), unless `--force`; it is reversible with `cos-train rollback`.
+- A `/bad` is never training data on its own: `rules from-feedback` drafts a rule from it (tested on its question), and
+  the `/good` of the answer given again (`revises`) makes a preference pair.
 - Tuned profiles are per-name and shared across slots; `rollback` restores the previous default/profile and job status.
 
 ### Extension UI and safety

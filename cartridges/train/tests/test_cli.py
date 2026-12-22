@@ -104,6 +104,35 @@ printf '{"ok":true,"adapter":"%s/adapter/a.gguf","steps":2,"seconds_per_step":0.
         code, out, _ = self.call(["rules", "activate", "rule-1", "--force"])
         self.assertEqual(code, 0)
 
+    def test_from_feedback_status_warnings_and_a_declined_colab_bundle_makes_no_job(self):
+        self.feedback({"id": "fb-1", "rating": "bad", "note": "skipped a question", "prompt": "Who? How?", "reply": "Tesla."})
+        code, out, _ = self.call(["--json", "status"])
+        self.assertEqual(json.loads(out)["pending_bad"], 1)
+        with mock.patch.object(rules, "draft_text", lambda *a, **k: "Answer every question."):
+            code, out, _ = self.call(["--json", "rules", "from-feedback"])
+            self.assertEqual((code, json.loads(out)[0]["feedback"], json.loads(out)[0]["rule"]), (0, ["fb-1"], "rule-1"))
+            code, out, _ = self.call(["rules", "from-feedback"])
+            self.assertEqual(out.strip(), "no /bad notes without a rule")
+            code, out, _ = self.call(["--json", "rules", "from-feedback", "fb-1"])
+            self.assertEqual(code, 1); self.assertIn("is not a /bad note without a rule", json.loads(out)["error"])
+        self.feedback(*[{"id": f"fb-{i + 2}", "rating": "better", "prompt": f"q{i}", "reply": "A detailed answer. " * 30,
+                         "correction": f"Short {i}.", "session": "one"} for i in range(6)])
+        code, out, _ = self.call(["dataset", "build", "--slot", "abl"])
+        self.assertIn("warning: no holdout", out); self.assertIn("warning: length bias", out)
+        code, out, err = self.call(["job", "create", "--slot", "abl", "--method", "sft", "--dataset", "ds-1", "--target", "colab"])
+        self.assertEqual(code, 1); self.assertIn("No job created", out)
+        self.assertEqual(jobs.all_jobs(), [])
+
+    def test_the_next_step_is_named_where_the_person_is(self):
+        with mock.patch.dict(os.environ, {"COS_TRAIN_IN_COS": ""}):
+            code, out, _ = self.call(["rules", "propose", "Use SI units."])
+            self.assertIn("Next: cos-train rules test rule-1", out)              # in a terminal
+            code, out, _ = self.call(["--in-cos", "rules", "propose", "Use metres."])
+            self.assertIn("Next: /training test rule-2", out)                    # inside COS
+            self.assertEqual(os.environ["COS_TRAIN_IN_COS"], "1")                # and the worker it starts inherits it
+            code, out, _ = self.call(["--in-cos", "--json", "rules", "activate", "rule-2"])
+            self.assertEqual(code, 1); self.assertIn("/training test rule-2", json.loads(out)["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

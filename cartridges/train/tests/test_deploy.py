@@ -6,10 +6,13 @@ from tests.base import TrainCase
 
 
 class Deploy(TrainCase):
-    def trained_job(self, passed=True, jid="job-1", slot="abl"):
+    def trained_job(self, passed=True, jid="job-1", slot="abl", gate=None):
+        """A trained job for SLOT whose evaluation passed (or failed); gate="" makes one that was never evaluated."""
         os.makedirs(f"{paths.JOBS}/{jid}", exist_ok=True); os.makedirs(paths.ADAPTERS, exist_ok=True); os.makedirs(paths.EVALS, exist_ok=True)
         adapter = f"{paths.ADAPTERS}/{jid}.gguf"; open(adapter, "wb").write(b"lora")
-        jobs.save({"id": jid, "slot": slot, "status": "evaluated", "adapter": adapter, "base_identity": server.base_identity(slot)})
+        gate = ("passed" if passed else "failed") if gate is None else gate
+        jobs.save({"id": jid, "slot": slot, "status": "evaluated" if gate else "trained", "adapter": adapter,
+                   "base_identity": server.base_identity(slot), "gate": gate})
         json.dump({"passed": passed, "reasons": [] if passed else ["refusals: 5 against the base's 1"]}, open(f"{paths.EVALS}/{jid}.json", "w"))
 
     def agent(self, name):
@@ -41,13 +44,21 @@ class Deploy(TrainCase):
         self.assertEqual(self.qwen_calls()[-1], "switch abl")
         with self.assertRaises(ValueError): deploy.rollback()                    # nothing left to undo
 
-    def test_a_trained_job_deploys_without_an_eval_report_and_another_base_model_is_refused(self):
-        self.trained_job()
-        os.remove(f"{paths.EVALS}/job-1.json")                                  # no evaluation gate
-        deploy.deploy("job-1", "terse", switch=False)
+    def test_only_a_passed_evaluation_deploys_unless_forced_and_another_base_model_is_refused(self):
+        self.trained_job(gate="")                                               # trained, never evaluated
+        with self.assertRaises(ValueError) as c: deploy.deploy("job-1", "terse", switch=False)
+        self.assertIn("has not been evaluated: cos-train eval job-1", str(c.exception))
+        self.assertFalse(os.path.exists(f"{paths.PROFILES}/tuned-terse.conf"))  # a refusal changes nothing
+        self.trained_job(passed=False)
+        with self.assertRaises(ValueError) as c: deploy.deploy("job-1", "terse", switch=False)
+        self.assertIn("failed its evaluation", str(c.exception))
+        e = deploy.deploy("job-1", "terse", switch=False, force=True)           # the person asked for it outright
+        self.assertEqual((e["gate"], e["forced"]), ("failed", True))
+        self.assertTrue(deploy.read()["history"][-1]["forced"])
         deploy.rollback(switch=False)
-        self.trained_job(passed=False)                                          # a failed optional report is not a gate
-        deploy.deploy("job-1", "terse", switch=False)
+        self.trained_job()
+        e = deploy.deploy("job-1", "terse", switch=False)
+        self.assertEqual((e["gate"], e["forced"]), ("passed", False))
         deploy.rollback(switch=False)
         with open(self.model, "ab") as f: f.write(b"another model")             # the slot now serves another file
         with self.assertRaises(ValueError) as c: deploy.deploy("job-1", "x")
@@ -64,8 +75,8 @@ class Deploy(TrainCase):
         self.trained_job()
         deploy.deploy("job-1", "terse", switch=False)
         os.makedirs(f"{paths.JOBS}/job-2"); adapter = f"{paths.ADAPTERS}/job-2.gguf"; open(adapter, "wb").write(b"lora core")
-        jobs.save({"id": "job-2", "slot": "core", "status": "evaluated", "adapter": adapter, "base_identity": server.base_identity("core")})
-        json.dump({"passed": True, "reasons": []}, open(f"{paths.EVALS}/job-2.json", "w"))
+        jobs.save({"id": "job-2", "slot": "core", "status": "evaluated", "adapter": adapter, "base_identity": server.base_identity("core"),
+                   "gate": "passed"})
         with self.assertRaises(ValueError) as c: deploy.deploy("job-2", "terse", switch=False)   # tuned-terse is abl's
         self.assertIn("already deployed", str(c.exception))
         self.assertTrue(open(f"{paths.PROFILES}/tuned-terse.conf").read().rstrip().endswith("lora " + f"{paths.ADAPTERS}/job-1.gguf"))

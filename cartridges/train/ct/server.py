@@ -28,14 +28,16 @@ def chat(messages, max_tokens=512, temperature=0.0, lora_scale=None, thinking=Fa
     return ((doc.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
 
 
-def judge(question, adapter_loaded=False, timeout=120):
+def judge(question, adapter_loaded=None, timeout=120):
     """True when the model answers a yes/no question with yes, False for no, None when the server cannot be asked.
-    With a candidate adapter loaded, the base model judges (the adapter is off for the request)."""
+    With an adapter loaded (adapter_loaded, or by default whenever the running profile has one), the base model judges:
+    the adapter is off for the request."""
+    if adapter_loaded is None: adapter_loaded = bool(running_adapter())
     try:
         reply = chat([{"role": "system", "content": "You are a strict grader. Answer with one word: yes or no."},
                       {"role": "user", "content": question}], max_tokens=4,
                      lora_scale=0 if adapter_loaded else None, timeout=timeout)
-    except OSError:
+    except (OSError, ValueError):
         return None
     return reply.strip().lower().startswith("yes")
 
@@ -105,6 +107,22 @@ def running_profile():
             return f.read().strip()
     except OSError:
         return ""
+
+
+def running_adapter():
+    """The LoRA adapter the running profile loads (its 'lora' line), or "" for a plain profile. A request may set
+    lora_scale only when there is one: llama-server rejects an adapter id it does not have."""
+    profile = running_profile()
+    return profile_value(profile, "lora") if profile else ""
+
+
+def profile_fingerprint(name):
+    """A short hash of what a profile serves: its text and, when it loads an adapter, the adapter's sha256. A profile
+    name reused for another model or adapter gets a new fingerprint, so results kept per profile are not reused."""
+    h = hashlib.sha256("\n".join(profile_lines(name)).encode("utf8"))
+    adapter = profile_value(name, "lora")
+    if adapter and os.path.isfile(adapter): h.update(sha256(adapter).encode())
+    return h.hexdigest()[:12]
 
 
 def healthy():

@@ -114,6 +114,7 @@ class Rules(TrainCase):
             rid4 = rules.propose("Be kind.", {"judge": "Is this polite?"}, prompts=["p"])
             self.assertTrue(rules.test(rid4, ask=lambda p, env: "fine", quick_eval=False)["passed"])
             self.assertIn("Is this polite?", asked[0])
+            self.assertIn("Request:\np", asked[0])                               # the judge reads what was asked
         finally:
             server.judge = saved
 
@@ -164,3 +165,84 @@ class Rules(TrainCase):
             self.assertEqual(rules.quick_eval_with("rule-x"), {"ok": False, "error": "bad candidate"})
         finally:
             cos_run.cart_eval_quick = saved
+
+    def test_bad_notes_on_one_question_become_one_rule_tested_on_that_question(self):
+        from ct import feedback
+        self.feedback({"rating": "bad", "note": "You didn't answer all of the questions.", "prompt": "Who? How? Why?", "reply": "Tesla."},
+                      {"rating": "bad", "note": "didn't answer the full question", "prompt": "Who?  How? Why?", "reply": "Tesla."},
+                      {"rating": "bad", "note": "too long", "prompt": "List files", "reply": "Many ways..."})
+        seen = []
+        def chat(msgs, **kw):
+            seen.append((msgs, kw)); return 'Rule: "Answer every question in the message."\nextra line'
+        drafts = rules.draft_from_feedback(chat=chat)
+        self.assertEqual([d["feedback"] for d in drafts], [["fb-1", "fb-2"], ["fb-3"]])
+        r = rules.state()[drafts[0]["rule"]]
+        self.assertEqual((r["text"], r["source"], r["status"]), ("Answer every question in the message.", "fb-1,fb-2", "proposed"))
+        self.assertEqual(r["prompts"][0], "Who? How? Why?")
+        self.assertEqual(len(r["prompts"]), 1 + rules.DRAFT_EXTRA_PROMPTS)
+        self.assertIn("didn't answer the full question", r["check"]["judge"])
+        self.assertIn("The complaint: You didn't answer all of the questions.; didn't answer the full question", seen[0][0][-1]["content"])
+        self.assertIsNone(seen[0][1]["lora_scale"])                                # a plain profile has no adapter to turn off
+        self.assertEqual(feedback.pending_bad(), [])
+        with self.assertRaises(KeyError): rules.draft_from_feedback(["fb-1"], chat=chat)      # already a rule
+
+        with open(f"{paths.PROFILES}/tuned-x.conf", "w") as f: f.write(f"model {self.model}\nlora /a.gguf\n")
+        with open(paths.PROFILE_STATE, "w") as f: f.write("tuned-x\n")
+        self.feedback({"id": "fb-4", "rating": "bad", "note": "no units", "prompt": "Current?", "reply": "5."})
+        rules.draft_from_feedback(chat=chat)
+        self.assertEqual(seen[-1][1]["lora_scale"], 0)                             # the base model writes the rule
+        self.feedback({"id": "fb-5", "rating": "bad", "note": "meh", "prompt": "p5", "reply": "r5"})
+        out = rules.draft_from_feedback(chat=lambda msgs, **kw: "")
+        self.assertEqual((out[0]["feedback"], out[0]["error"]), (["fb-5"], "the model wrote no rule for this note"))
+
+    def test_rules_drafted_before_the_model_server_stops_answering_are_still_reported(self):
+        self.feedback({"rating": "bad", "note": "no units", "prompt": "Current?", "reply": "5."},
+                      {"rating": "bad", "note": "too long", "prompt": "List files", "reply": "Many ways..."})
+        replies = iter(["Give the unit with every number."])
+        def chat(msgs, **kw):
+            try: return next(replies)
+            except StopIteration: raise OSError("connection refused")
+        out = rules.draft_from_feedback(chat=chat)
+        self.assertEqual((out[0]["feedback"], out[0]["rule"]), (["fb-1"], "rule-1"))
+        self.assertEqual(out[1]["feedback"], ["fb-2"])
+        self.assertIn("connection refused", out[1]["error"])
+        with self.assertRaises(RuntimeError): rules.draft_from_feedback(chat=chat)  # nothing proposed: the error itself
+
+    def test_a_drafted_rule_is_tested_on_its_question_with_the_turn_before_it(self):
+        self.feedback({"rating": "bad", "note": "still no units", "prompt": "Answer that question again, fixing this.",
+                       "reply": "It is 5.", "context": [{"role": "user", "content": "Current at 5 V over 1 kOhm?"},
+                                                        {"role": "assistant", "content": "5."}]})
+        rid = rules.draft_from_feedback(chat=lambda msgs, **kw: "Give the unit with every number.")[0]["rule"]
+        first = rules.state()[rid]["prompts"][0]
+        self.assertIn("I asked:\nCurrent at 5 V over 1 kOhm?", first)               # a fresh COS session sees what it refers to
+        self.assertIn("You answered:\n5.", first)
+        self.assertTrue(first.endswith("Now my message:\nAnswer that question again, fixing this."))
+        e = rules.test(rid, quick_eval=False, ask=lambda p, env: "It is 5 mA.")
+        self.assertEqual(e["detail"]["prompts"][0]["before"], "It is 5.")
+        self.assertEqual(rules.standalone({"prompt": "q", "context": []}), "q")      # no earlier turn: the question alone
+
+    def test_draft_text_takes_one_short_rule_and_refuses_an_essay(self):
+        self.assertEqual(rules.draft_text("q", "a", "c", chat=lambda m, **k: "- Give the unit with every number."),
+                         "Give the unit with every number.")
+        self.assertEqual(rules.draft_text("q", "a", "c", chat=lambda m, **k: "word " * (rules.DRAFT_MAX_WORDS + 1)), "")
+
+    def test_a_rule_from_a_bad_note_keeps_the_answer_before_beside_the_one_after(self):
+        self.feedback({"rating": "bad", "note": "skipped one", "prompt": "Who? How?", "reply": "Tesla."})
+        rid = rules.propose("Answer every question.", {"must": "How"}, ["Who? How?", "other"], source="fb-1")
+        e = rules.test(rid, quick_eval=False, ask=lambda p, env: f"{p} answered")
+        first, second = e["detail"]["prompts"]
+        self.assertEqual((first["before"], first["answer"]), ("Tesla.", "Who? How? answered"))
+        self.assertNotIn("before", second)
+
+    def test_the_kept_baseline_runs_again_when_the_profile_serves_another_adapter(self):
+        from unittest import mock
+        from ct import cos_run
+        calls = []
+        def quick(env_extra=None): calls.append(1); return 12, 16, ""
+        with mock.patch.object(cos_run, "cart_eval_quick", quick):
+            self.assertEqual(rules.baseline_quick("abl"), (12, 16, ""))
+            self.assertEqual(rules.baseline_quick("abl"), (12, 16, ""))
+            self.assertEqual(len(calls), 1)                                          # kept
+            with open(f"{paths.PROFILES}/abl.conf", "a") as f: f.write("lora /other.gguf\n")
+            rules.baseline_quick("abl")
+            self.assertEqual(len(calls), 2)                                          # the profile changed: measured again

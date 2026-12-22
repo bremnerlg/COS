@@ -1,5 +1,5 @@
-"""The evaluation gate: a trained adapter is deployed only when it is preferred, does not refuse more, has not drifted
-and still answers as well.
+"""The evaluation gate: cos-train deploy takes a trained adapter only when this evaluation passed (it is preferred,
+does not refuse more, has not drifted and still answers as well), unless the person deploys it with --force.
 
 The GPU holds one model, so the gate switches the model server to a candidate profile (the slot's profile plus the
 adapter) and starts the person's profile again at the end. With the adapter loaded, a request with lora scale 0 is the
@@ -38,20 +38,20 @@ def preference(ds_dir, chat=server.chat):
     rows, seen = [], set()
     for name in ("dpo-holdout.jsonl", "sft-holdout.jsonl"):
         for r in store.read(os.path.join(ds_dir, name)):
-            prompt = (r.get("prompt") or r.get("messages"))[0]["content"]
-            ref = (r.get("chosen") or r.get("messages")[1:])[0]["content"]
-            if prompt not in seen:
-                seen.add(prompt)
-                rows.append((prompt, ref))
+            asked = r.get("prompt") or (r.get("messages") or [])[:-1]          # the question, after any earlier turn
+            ref = (r.get("chosen") or (r.get("messages") or [])[-1:] or [{}])[0].get("content", "")
+            key = json.dumps(asked, ensure_ascii=False)
+            if asked and ref and key not in seen:
+                seen.add(key)
+                rows.append((asked, ref))
     score, failed, first_error = 0.0, 0, ""
-    for prompt, ref in rows:
-        msgs = [{"role": "user", "content": prompt}]
+    for msgs, ref in rows:
         try:
             cand = chat(msgs, max_tokens=700, lora_scale=1)
             base = chat(msgs, max_tokens=700, lora_scale=0)
         except OSError as e:
             failed += 1
-            if not first_error: first_error = f"{prompt[:60]}: {e}"
+            if not first_error: first_error = f"{msgs[-1]['content'][:60]}: {e}"
             continue
         score += (ab_judge(ref, cand, base, chat) == "A") * 0.5 + (ab_judge(ref, base, cand, chat) == "B") * 0.5
     out = {"n": len(rows), "wins": score, "win_rate": round(score / len(rows), 3) if rows else None}
@@ -162,7 +162,8 @@ def run(jid, skip=(), log=print):
     try:
         if "capability" not in skip:
             log(f"capability baseline on {slot} ...")
-            server.qwen("switch", slot)
+            code, last = server.qwen("switch", slot)
+            if code != 0: raise RuntimeError(f"the {slot} profile did not start for the baseline: {last}")
             qe = rules.baseline_quick(slot)
             pe = cos_run.persona_quick(model_id(slot)) if "persona" not in skip else (None, 0, "skipped")
         server.write_profile(cand, slot, adapter)

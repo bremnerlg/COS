@@ -74,16 +74,23 @@ def main(job_dir):
             from trl import SFTConfig, SFTTrainer
             ds = load_dataset("json", data_files=os.path.join(data_dir, "sft.jsonl"), split="train")
 
-            def as_text(row):
-                """The conversation in the model's own chat template, with thinking off (an empty think block)."""
+            def render(messages, generation_prompt):
+                """Messages in the model's own chat template, with thinking off (an empty think block)."""
                 try:
-                    t = tokenizer.apply_chat_template(row["messages"], tokenize=False, enable_thinking=False)
+                    return tokenizer.apply_chat_template(messages, tokenize=False, enable_thinking=False,
+                                                         add_generation_prompt=generation_prompt)
                 except TypeError:
-                    t = tokenizer.apply_chat_template(row["messages"], tokenize=False)
-                return {"text": t}
-            ds = ds.map(as_text, remove_columns=ds.column_names)
+                    return tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=generation_prompt)
+
+            def as_prompt_completion(row):
+                """The conversation split where the last reply starts: the loss falls only on the completion, so an
+                earlier turn kept for context (a reply the person may have rated bad) is read, never learned."""
+                full = render(row["messages"], False)
+                prompt = os.path.commonprefix([render(row["messages"][:-1], True), full])
+                return {"prompt": prompt, "completion": full[len(prompt):]}
+            ds = ds.map(as_prompt_completion, remove_columns=ds.column_names)
             trainer = SFTTrainer(model=model, processing_class=tokenizer, train_dataset=ds, callbacks=callbacks,
-                                 args=SFTConfig(max_seq_length=seq, dataset_text_field="text",
+                                 args=SFTConfig(max_seq_length=seq, completion_only_loss=True,
                                                 dataset_num_proc=1, **common))
         stats = trainer.train()
         secs = time.time() - t0

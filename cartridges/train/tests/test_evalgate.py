@@ -203,3 +203,17 @@ class Gate(TrainCase):
         self.assertEqual(calls[-1], "switch abl")
         self.assertFalse(os.path.exists(server.profile_path("cand-job-1")))
         self.assertEqual(jobs.load("job-1")["status"], "trained")             # not marked evaluated on a crash
+
+    def test_preference_asks_with_the_earlier_turn_and_judges_against_the_last_reply(self):
+        os.makedirs(f"{self.tmp}/ds2")
+        row = {"messages": [{"role": "user", "content": "first"}, {"role": "assistant", "content": "earlier"},
+                            {"role": "user", "content": "follow-up"}, {"role": "assistant", "content": "preferred"}]}
+        with open(f"{self.tmp}/ds2/sft-holdout.jsonl", "w") as f: f.write(json.dumps(row) + "\n")
+        asked, judged = [], []
+        def chat(msgs, max_tokens=0, lora_scale=None, **kw):
+            if msgs[0]["role"] == "system": judged.append(msgs[1]["content"]); return "A"
+            asked.append(msgs); return "reply"
+        r = evalgate.preference(f"{self.tmp}/ds2", chat)
+        self.assertEqual(asked[0], row["messages"][:-1])
+        self.assertIn("<reference>\npreferred\n</reference>", judged[0])
+        self.assertEqual(r["n"], 1)

@@ -11,7 +11,7 @@ starts the same profile again afterwards.
 """
 import fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, zipfile
 
-from . import dataset, paths, server, store
+from . import dataset, hints, paths, server, store
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))        # cartridges/train
 RUNNER = os.path.join(ROOT, "runner", "train_lora.py")
@@ -20,6 +20,7 @@ PYTHON_VERSION = "3.12"
 SAFE_MODULES = ["q_proj", "k_proj", "v_proj", "gate_proj", "up_proj", "in_proj_qkv", "in_proj_z"]
 RESIDUAL_WRITERS = ["o_proj", "down_proj", "out_proj"]                     # these can write the refusal direction back
 ABLATED = {"abl", "uabl"}
+STALE_ERROR = "the training worker stopped before the job finished (killed, or the computer restarted)"
 
 
 def recipe(slot, method, rank=8, learning_rate=None, epochs=2, max_steps=0, direction="", max_seq_length=1024):
@@ -101,29 +102,60 @@ def venv_python():
     return ""
 
 
-def make_venv(log=print):
+def log_stderr(message):
+    """Print a progress line to stderr (stdout is for results, and for --json output)."""
+    print(message, file=sys.stderr)
+
+
+def make_venv(log=log_stderr):
     """Make the trainer's venv: a Python 3.12 that uv manages, with the pinned packages of requirements.txt (every
-    file checked against its sha256). Several GB: PyTorch with CUDA. Returns True when it is ready."""
+    file checked against its sha256). Several GB: PyTorch with CUDA. Progress and uv's output go to stderr. Returns
+    True when it is ready."""
     if not shutil.which("uv"):
         log("uv is missing: install it with omarchy-pkg-add uv"); return False
     log(f"making the trainer's environment in {paths.VENV} (PyTorch, Unsloth; several GB) ...")
     marker = os.path.join(paths.VENV, ".ready")
     try: os.remove(marker)
     except OSError: pass
-    steps = [["uv", "venv", "--python", PYTHON_VERSION, paths.VENV],
+    # --clear: a half-made environment (an install that failed) is made again, never refused for being there
+    steps = [["uv", "venv", "--clear", "--python", PYTHON_VERSION, paths.VENV],
              ["uv", "pip", "install", "--python", os.path.join(paths.VENV, "bin", "python"), "--require-hashes",
               "-r", REQUIREMENTS]]
     for cmd in steps:
-        if subprocess.run(cmd).returncode != 0:
+        if subprocess.run(cmd, stdout=sys.stderr).returncode != 0:          # stdout stays free for --json output
             log(f"failed: {' '.join(cmd)}"); return False
     with open(marker, "w", encoding="utf8") as f: f.write("ready\n")
     return bool(venv_python())
 
 
+def worker_running():
+    """True when a queue worker holds the lock (a job marked running is really training)."""
+    path = os.path.join(paths.JOBS, "worker.lock")
+    if not os.path.exists(path): return False
+    with open(path, "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        return False
+
+
+def fail_stale(job):
+    """Mark a job failed when it is recorded as running but no worker holds the lock (the worker was killed, or the
+    computer restarted, while it trained). Returns True when it did."""
+    if job["status"] != "running" or worker_running(): return False
+    job.update(status="failed", error=STALE_ERROR, finished=store.now())
+    save(job)
+    return True
+
+
 def queue(jid):
-    """Mark a local job queued (it must have been created or have failed before)."""
+    """Mark a local job queued (it must have been created or have failed before; a job left running by a worker that
+    died is marked failed first, so it can run again)."""
     job = load(jid)
-    if job["target"] != "local": raise ValueError(f"{jid} is a Colab job: run its notebook, then cos-train job import")
+    if job["target"] != "local": raise ValueError(f"{jid} is a Colab job: run its notebook, then {hints.cmd('import', jid, 'ZIP')}")
+    fail_stale(job)
     if job["status"] not in ("created", "failed"): raise ValueError(f"{jid} is {job['status']}")
     job.update(status="queued", error="")
     save(job)
@@ -215,7 +247,7 @@ def run_one(jid, trainer=None):
         job.update(status="trained", adapter=adapter, finished=store.now(),
                    metrics={k: result.get(k) for k in ("steps", "seconds_per_step", "peak_vram_mib", "loss", "max_seq_length")})
         notify("COS training done", f"{jid}: {result.get('steps')} steps, loss {result.get('loss')}. "
-               f"Next: cos-train eval {jid}")
+               f"Next: {hints.cmd('eval', jid)}")
     else:
         job.update(status="failed", error=result.get("error", "unknown"), finished=store.now())
         notify("COS training failed", f"{jid}: {job['error'][:200]}")
@@ -319,8 +351,10 @@ def notebook(job):
 
 def import_result(jid, zpath):
     """Take a Colab job's result zip: its base identity must match the job's, then the adapter is kept like a local
-    job's. Returns the job record."""
+    job's, and any earlier evaluation is cleared (the new adapter must pass its own). Returns the job record."""
     job = load(jid)
+    if job["status"] == "deployed":
+        raise ValueError(f"{jid} is deployed: its adapter is in use ({hints.cmd('rollback')} first)")
     with tempfile.TemporaryDirectory() as tmp:
         try:
             with zipfile.ZipFile(zpath) as z:
@@ -344,7 +378,8 @@ def import_result(jid, zpath):
         shutil.copyfile(os.path.join(tmp, "adapter.gguf"), adapter)
     with open(adapter, "rb") as f:
         adapter_sha = hashlib.sha256(f.read()).hexdigest()
-    job.update(status="trained", adapter=adapter, finished=store.now(),
+    # gate "": an evaluation of an earlier adapter says nothing about this one, so deploy asks for a new one
+    job.update(status="trained", adapter=adapter, finished=store.now(), gate="",
                metrics={k: result.get(k) for k in ("steps", "seconds_per_step", "peak_vram_mib", "loss", "max_seq_length")},
                adapter_sha256=adapter_sha)
     save(job)

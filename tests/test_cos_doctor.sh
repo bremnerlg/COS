@@ -236,11 +236,11 @@ t_cos_doctor_reports_training_and_a_tuned_assistant_that_no_longer_fits() {
   doctor_run
   has "$out" "OK      training"; has "$out" "0 feedback records, 0 active rules"
   has "$out" "OFF     trainer"                                             # made on the first local job, not a problem
-  echo '{"feedback": 7, "rules_active": 2, "rules_proposed": 1, "venv": true, "jobs": {"trained": 1},
+  echo '{"feedback": 7, "pending_bad": 2, "rules_active": 2, "rules_proposed": 1, "venv": true, "jobs": {"trained": 1},
     "deployed": [{"id": "a", "name": "COS (tuned: terse)", "ok": true, "why": ""},
                  {"id": "b", "name": "COS (tuned: old)", "ok": false, "why": "the slot'"'"'s model changed"}]}' >"$TMP/train-status.json"
   doctor_run
-  has "$out" "7 feedback records, 2 active rules, 1 proposed"
+  has "$out" "7 feedback records, 2 active rules, 1 proposed, 2 /bad notes not yet a rule (/training draft)"
   has "$out" "OK      trainer"
   has "$out" "COS (tuned: terse)"
   has "$out" "COS (tuned: old): the slot's model changed"

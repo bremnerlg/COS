@@ -64,7 +64,8 @@ Each pack has `PROMPT.md` (its procedure and rules), `cards/` (reference notes t
 
 ## What the model sees
 
-The tool list and the system prompt are the same for the whole session. A mode's or pack's `PROMPT.md` is sent once
+The tool list and the system prompt are the same for the whole session; the system prompt changes only when a
+training rule is activated or retired (docs/TRAINING.md). A mode's or pack's `PROMPT.md` is sent once
 per session as a hidden note with the first prompt that needs it, and again after compaction; a later change back to
 a mode gets a one-line note. `notes-first.ts` places these notes just before the question they came with.
 `CART_DOCTRINE=0` sends no notes. The footer shows the mode and packs, for example `mode: coding · c99`.

@@ -160,7 +160,7 @@ shutil.copy(os.path.join(repo, "pi-agent", "models.json"), os.path.join(agent, "
 with open(os.path.join(agent, "settings.json"), "w") as f:
     json.dump({"defaultProvider": "local", "defaultModel": "qwen3.5-4b-abl"}, f)
 paths.AGENT_DIR = agent
-print(json.dumps(deploy.deploy(jid, name, switch=False)))
+print(json.dumps(deploy.deploy(jid, name, switch=False, force=True)))   # the mechanics only: no half-hour evaluation
 PY
 )
 python3 - "$DEPLOY_JSON" "$SMOKE_PROFILE" <<'PY'
