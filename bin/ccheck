@@ -1,44 +1,83 @@
-#!/usr/bin/env bash
-# ccheck FILE.c [FILE.c ...]: compile-check C code without building a project. Prints errors/warnings or OK.
-#   Plain C       -> host gcc, strict C99 (-std=c99 -Wall -Wextra -Wpedantic -Wshadow -Wconversion)
-#   ESP-IDF code  -> xtensa-esp32-elf-gcc (ESP32 target) with ESP-IDF v6.1 headers. IDF v6 headers need C11,
-#                    so this uses -std=gnu17 plus -Wc99-c11-compat (flags C11-only features in YOUR code)
-#                    (detected from #include of esp_*, driver/, freertos/, soc/, hal/, nvs*, sdkconfig.h)
-# Exit status is non-zero when there are errors or warnings.
-set -uo pipefail
-IDFC="$HOME/.local/share/llm-models/idf-check"
-[[ $# -ge 1 ]] || { sed -n '2,7p' "$0"; exit 2; }
-status=0
-diag="-fdiagnostics-color=never -fno-diagnostics-show-caret -fmax-errors=15"  # compact output for a small context
-for f in "$@"; do
-  [[ -f "$f" ]] || { echo "ccheck: no such file: $f"; status=1; continue; }
-  dir=$(cd "$(dirname "$f")" && pwd)
-  inc=(-I"$dir" -I"$dir/include" -I"$dir/../include")
-  if grep -qE '^[[:space:]]*#[[:space:]]*include[[:space:]]*[<"](esp_|driver/|freertos/|soc/|hal/|nvs|sdkconfig\.h|rom/|esp32/)' "$f"; then
-    mode="ESP32 / ESP-IDF v6.1, gnu17"
-    cc=$(head -1 "$IDFC/compiler.txt")
-    mapfile -t idf < "$IDFC/flags.txt"
-    flags=()
-    for a in "${idf[@]}"; do
-      [[ $a == -fdiagnostics-color* ]] && continue                      # IDF forces colour; we want plain text
-      [[ $a == -I* ]] && flags+=(-isystem "${a#-I}") || flags+=("$a")   # -isystem: no warnings from IDF headers
-    done
-    # Prefer the project's own sdkconfig.h when the file is inside a configured IDF project.
-    d="$dir"; while [[ "$d" != "/" ]]; do [[ -f "$d/build/config/sdkconfig.h" ]] && { inc=(-I"$d/build/config" "${inc[@]}"); break; }; d=$(dirname "$d"); done
-    out=$("$cc" -std=gnu17 -Wc99-c11-compat -Wall -Wextra -Wshadow $diag -fsyntax-only "${inc[@]}" "${flags[@]}" "$f" 2>&1)
-  else
-    mode="host gcc, C99"
-    out=$(gcc -std=c99 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes $diag -fsyntax-only "${inc[@]}" "$f" 2>&1)
-  fi
-  if [[ -z "$out" ]]; then
-    echo "OK: $f compiles with no errors or warnings ($mode)"
-  else
-    status=1
-    out=$(sed 's/\x1b\[[0-9;]*[mK]//g' <<<"$out")
-    n=$(grep -cE ': (error|warning):' <<<"$out")
-    echo "FAIL: $f ($mode): $n error/warning line(s). Fix the FIRST one, then run ccheck again:"
-    sed "s|$dir/||g" <<<"$out" | head -40
-    grep -q 'No such file or directory' <<<"$out" && echo "hint: ccheck knows host libc and ESP-IDF v6.1 headers only; for other SDKs build in the project."
-  fi
-done
-exit $status
+#!/usr/bin/env python3
+"""ccheck FILE.c [FILE.c ...]: compile-check C code without building a project. Prints errors/warnings or OK.
+  Plain C       -> host gcc, strict C99 (-std=c99 -Wall -Wextra -Wpedantic -Wshadow -Wconversion);
+                   on Windows Visual Studio's compiler, C11 with /W4
+  ESP-IDF code  -> xtensa-esp32-elf-gcc (ESP32 target) with ESP-IDF v6.1 headers. IDF v6 headers need C11,
+                   so this uses -std=gnu17 plus -Wc99-c11-compat (flags C11-only features in YOUR code)
+                   (detected from #include of esp_*, driver/, freertos/, soc/, hal/, nvs*, sdkconfig.h)
+Exit status is non-zero when there are errors or warnings."""
+import os, re, subprocess, sys
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__))
+for _lib in (os.path.join(HERE, "..", "cartridges", "lib"), os.path.join(os.path.expanduser("~"), ".local", "share", "cartridges", "lib")):
+    if os.path.isfile(os.path.join(_lib, "codebox.py")): sys.path.insert(0, _lib); break
+import codebox  # noqa: E402
+from codebox import cosplat  # noqa: E402
+
+IDF = cosplat.home(".local", "share", "llm-models", "idf-check")
+ESP_INCLUDE = re.compile(r'^\s*#\s*include\s*[<"](esp_|driver/|freertos/|soc/|hal/|nvs|sdkconfig\.h|rom/|esp32/)', re.M)
+COMPACT = ["-fdiagnostics-color=never", "-fno-diagnostics-show-caret", "-fmax-errors=15"]     # for a small context
+GCC = ["gcc", "-std=c99", "-Wall", "-Wextra", "-Wpedantic", "-Wshadow", "-Wconversion", "-Wstrict-prototypes"]
+CL = ["/nologo", "/std:c11", "/utf-8", "/W4", "/Zs", "/D_CRT_SECURE_NO_WARNINGS"]
+MESSAGE = re.compile(r": (fatal )?(error|warning)( [A-Z]+\d+)?:")
+COLOUR = re.compile(r"\x1b\[[0-9;]*[mK]")
+LINES = 40
+
+
+def idf_command(folder, include):
+    """The ESP-IDF compiler's command line for a file in FOLDER, with IDF's own headers kept quiet (-isystem) and the
+    project's sdkconfig.h preferred when the file is inside a configured project."""
+    with open(os.path.join(IDF, "compiler.txt"), encoding="utf8") as f: compiler = f.readline().strip()
+    with open(os.path.join(IDF, "flags.txt"), encoding="utf8") as f: idf = [a for a in f.read().splitlines() if a]
+    flags = []
+    for a in idf:
+        if a.startswith("-fdiagnostics-color"): continue
+        flags += ["-isystem", a[2:]] if a.startswith("-I") else [a]
+    at = folder
+    while os.path.dirname(at) != at:
+        config = os.path.join(at, "build", "config")
+        if os.path.isfile(os.path.join(config, "sdkconfig.h")): include = ["-I" + config, *include]; break
+        at = os.path.dirname(at)
+    return [compiler, "-std=gnu17", "-Wc99-c11-compat", "-Wall", "-Wextra", "-Wshadow", *COMPACT, "-fsyntax-only", *include, *flags]
+
+
+def check(path):
+    """Compile PATH and print the result; True when it is clean."""
+    folder = os.path.dirname(os.path.abspath(path))
+    folders = [folder, os.path.join(folder, "include"), os.path.join(folder, "..", "include")]
+    include, env = ["-I" + d for d in folders], None
+    with open(path, encoding="utf8", errors="replace") as f: text = f.read()
+    if ESP_INCLUDE.search(text):
+        if not os.path.isfile(os.path.join(IDF, "compiler.txt")):
+            print("FAIL: ESP-IDF is not installed here, so ESP32 code cannot be checked. Do not retry; say the code is unchecked."); return False
+        mode, command = "ESP32 / ESP-IDF v6.1, gnu17", idf_command(folder, include)
+    elif cosplat.WINDOWS:
+        found = codebox.msvc()
+        if not found: print(codebox.NO_COMPILER); return False
+        mode, command, env = "Visual Studio, C11", [found[0], *CL, *("/I" + d for d in folders)], found[1]
+    else:
+        mode, command = "host gcc, C99", [*GCC, *COMPACT, "-fsyntax-only", *include]
+    p = subprocess.run([*command, path], capture_output=True, text=True, errors="replace", env=env)
+    out = COLOUR.sub("", (p.stdout + p.stderr)).strip()
+    if cosplat.WINDOWS: out = "\n".join(line for line in out.splitlines() if line.strip() != os.path.basename(path))
+    if not out: print(f"OK: {path} compiles with no errors or warnings ({mode})"); return True
+    print(f"FAIL: {path} ({mode}): {sum(bool(MESSAGE.search(line)) for line in out.splitlines())} error/warning line(s). "
+          "Fix the FIRST one, then run ccheck again:")
+    print("\n".join(out.replace(folder + os.sep, "").splitlines()[:LINES]))
+    if "No such file or directory" in out:
+        print("hint: ccheck knows host libc and ESP-IDF v6.1 headers only; for other SDKs build in the project.")
+    return False
+
+
+def main(files):
+    if not files: print(__doc__); return 2
+    clean = True
+    for path in files:
+        if os.path.isfile(path): clean = check(path) and clean
+        else: print(f"ccheck: no such file: {path}"); clean = False
+    return 0 if clean else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

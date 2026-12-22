@@ -40,8 +40,8 @@
     A folder with search tools built from cartridges/lookup/src, used in place of the published ones.
 
 .PARAMETER Skip
-    Steps to leave out: files, python, llama, node_pi, git_bash, models, search_tools, env, launchers, path, archives,
-    index.
+    Steps to leave out: files, python, llama, node_pi, git_bash, models, search_tools, sandbox, env, launchers, path,
+    archives, index.
 
 .PARAMETER DryRun
     Say what would be done and change nothing.

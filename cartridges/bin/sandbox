@@ -1,17 +1,52 @@
-#!/usr/bin/env bash
-# sandbox [-t SECONDS] [-m MiB] WORKDIR CMD...  — run CMD inside bubblewrap:
-#   no network, whole filesystem read-only, $HOME hidden except toolchains, WORKDIR writable, /tmp private.
-#   -t wall-clock timeout (default 20), -m address-space limit in MiB (default 2048; 0 = none, e.g. for ASan).
-set -uo pipefail
-T=20; M=2048
-while getopts "t:m:" o; do case $o in t) T=$OPTARG;; m) M=$OPTARG;; *) exit 2;; esac; done
-shift $((OPTIND-1))
-W=$(cd "${1:?workdir}" && pwd); shift
-ro=()
-for p in "$HOME/.espressif" "$HOME/.local/share/cartridges" "$HOME/.local/opt" "$HOME/.local/bin"; do
-  [[ -e "$p" ]] && ro+=(--ro-bind "$p" "$p")
-done
-lim=""; [[ "$M" != 0 ]] && lim="ulimit -v $((M*1024));"
-exec timeout --kill-after=2 "$T" bwrap --ro-bind / / --tmpfs "$HOME" "${ro[@]}" --tmpfs /tmp --bind "$W" "$W" \
-  --proc /proc --dev /dev --unshare-all --die-with-parent --new-session --chdir "$W" \
-  --setenv HOME "$W" bash -c "$lim exec \"\$@\"" _ "$@"
+#!/usr/bin/env python3
+"""sandbox [-t SECONDS] [-m MiB] WORKDIR CMD...: run CMD where it cannot reach the user's files or the network.
+
+  -t  the longest it may run (default 20)
+  -m  its memory limit in MiB (default 2048; 0 = none, e.g. for AddressSanitizer)
+
+Linux: bubblewrap. No network, the whole file system read-only, $HOME hidden except toolchains, WORKDIR writable, /tmp
+private. Windows: an AppContainer in a job object (lib/winbox.py). No network, nothing readable but WORKDIR (writable),
+the sandbox's Python, Windows and Program Files, and an environment without the caller's variables.
+
+Exits with CMD's exit code, or 124 when it was stopped. Without a sandbox CMD does not run.
+"""
+import getopt, os, shutil, sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+import cosplat  # noqa: E402
+
+VISIBLE = (".espressif", ".local/share/cartridges", ".local/opt", ".local/bin")     # the toolchains of $HOME (Linux)
+KILL_AFTER_SECONDS = 2
+
+
+def bubblewrap(argv, work, seconds, memory_mib):
+    """The Linux command line that runs ARGV in the sandbox"""
+    home = os.path.expanduser("~")
+    tools = [a for p in VISIBLE if os.path.exists(path := os.path.join(home, p)) for a in ("--ro-bind", path, path)]
+    limit = f"ulimit -v {memory_mib * 1024}; " if memory_mib else ""
+    return ["timeout", f"--kill-after={KILL_AFTER_SECONDS}", str(seconds), "bwrap", "--ro-bind", "/", "/", "--tmpfs", home, *tools,
+            "--tmpfs", "/tmp", "--bind", work, work, "--proc", "/proc", "--dev", "/dev", "--unshare-all", "--die-with-parent",
+            "--new-session", "--chdir", work, "--setenv", "HOME", work, "bash", "-c", limit + 'exec "$@"', "_", *argv]
+
+
+def main(args):
+    try: options, rest = getopt.getopt(args, "t:m:")
+    except getopt.GetoptError as e: print(f"sandbox: {e}", file=sys.stderr); return 2
+    seconds, memory = 20, 2048
+    for name, value in options:
+        if name == "-t": seconds = int(value)
+        else: memory = int(value)
+    if len(rest) < 2: print(__doc__.splitlines()[0], file=sys.stderr); return 2
+    work, argv = os.path.realpath(rest[0]), rest[1:]
+    if not os.path.isdir(work): print(f"sandbox: there is no folder {work}", file=sys.stderr); return 2
+    if not cosplat.WINDOWS:
+        if not shutil.which("bwrap"): print("sandbox: bubblewrap (bwrap) is not installed", file=sys.stderr); return 127
+        command = bubblewrap(argv, work, seconds, memory)
+        os.execvp(command[0], command)
+    import winbox
+    try: return winbox.run(argv, work, seconds, memory)
+    except OSError as e: print(f"sandbox: {e}", file=sys.stderr); return 127
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

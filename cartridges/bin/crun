@@ -1,22 +1,67 @@
-#!/usr/bin/env bash
-# crun FILE.c [more.c ...] [-- ARGS...]: compile strict C99 with AddressSanitizer + UBSan, run it in the
-# sandbox (no network, 10 s), print program output (capped) and a clear PASS/FAIL line.
-set -uo pipefail
-srcs=(); args=()
-while [[ $# -gt 0 ]]; do [[ $1 == -- ]] && { shift; args=("$@"); break; }; srcs+=("$1"); shift; done
-[[ ${#srcs[@]} -ge 1 ]] || { sed -n '2,3p' "$0"; exit 2; }
-W=$(mktemp -d "${TMPDIR:-/tmp}/crun.XXXXXX"); trap 'rm -rf "$W"' EXIT
-out=$(gcc -std=c99 -g -O1 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-      -fno-omit-frame-pointer -fdiagnostics-color=never -fno-diagnostics-show-caret -o "$W/prog" "${srcs[@]}" -lm 2>&1)
-if [[ ! -x "$W/prog" ]]; then echo "FAIL: compile error"; echo "$out" | head -30; exit 1; fi
-[[ -n "$out" ]] && { echo "compiler warnings:"; echo "$out" | head -15; }
-export ASAN_OPTIONS="detect_leaks=0:abort_on_error=0:halt_on_error=1:allocator_may_return_null=1:hard_rss_limit_mb=1024"
-export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
-res=$("$(dirname "$0")/sandbox" -t 10 -m 0 "$W" "$W/prog" "${args[@]}" 2>&1); rc=$?
-res=$(grep -vE '^\s+#[0-9]+ 0x[0-9a-f]+ .*(libc\.so|__libc_start|in _start \(|libasan|libubsan)' <<<"$res")
-echo "$res" | head -60; n=$(wc -l <<<"$res"); [[ $n -gt 60 ]] && echo "... ($n lines total, output truncated)"
-if grep -qE "runtime error:|AddressSanitizer|UndefinedBehaviorSanitizer" <<<"$res"; then
-  echo "FAIL: undefined behaviour / memory error detected (see the sanitizer report above)"; exit 1
-elif [[ $rc -eq 124 || $rc -eq 137 ]]; then echo "FAIL: timed out after 10 s (infinite loop?)"; exit 1
-elif [[ $rc -ne 0 ]]; then echo "FAIL: exit code $rc"; exit 1
-else echo "RAN: exit code 0"; exit 0; fi
+#!/usr/bin/env python3
+"""crun FILE.c [more.c ...] [-- ARGS...]: compile strict C99 with AddressSanitizer + UBSan, run it in the
+sandbox (no network, 10 s), print program output (capped) and a clear PASS/FAIL line. Windows: Visual Studio's compiler
+(C11, which has no UBSan) with AddressSanitizer."""
+import os, re, shutil, subprocess, sys, tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+import codebox  # noqa: E402
+from codebox import cosplat  # noqa: E402
+
+SECONDS, LINES, ERROR_LINES, WARNING_LINES = 10, 60, 30, 15
+GCC = ["gcc", "-std=c99", "-g", "-O1", "-Wall", "-Wextra", "-Wpedantic", "-fsanitize=address,undefined",
+       "-fno-sanitize-recover=undefined", "-fno-omit-frame-pointer", "-fdiagnostics-color=never", "-fno-diagnostics-show-caret"]
+CL = ["/nologo", "/std:c11", "/utf-8", "/W4", "/Zi", "/O1", "/Oy-", "/fsanitize=address", "/D_CRT_SECURE_NO_WARNINGS"]
+CL_ASAN = "clang_rt.asan_dynamic-x86_64.dll"
+SANITIZERS = {"ASAN_OPTIONS": "detect_leaks=0:abort_on_error=0:halt_on_error=1:allocator_may_return_null=1:hard_rss_limit_mb=1024",
+              "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"}
+NOISE = re.compile(r"^\s+#[0-9]+ 0x[0-9a-f]+ .*(libc\.so|__libc_start|in _start \(|libasan|libubsan)")
+REPORT = re.compile(r"runtime error:|AddressSanitizer|UndefinedBehaviorSanitizer")
+
+
+def compile_with_gcc(sources, work):
+    """(the program or None, the compiler's messages)"""
+    program = os.path.join(work, "prog")
+    p = subprocess.run([*GCC, "-o", program, *sources, "-lm"], capture_output=True, text=True, errors="replace")
+    return program if os.path.isfile(program) else None, (p.stdout + p.stderr).strip()
+
+
+def compile_with_msvc(sources, work):
+    """(the program or None, the compiler's messages), or None without Visual Studio"""
+    found = codebox.msvc()
+    if not found: return None
+    cl, env, folder = found
+    program = os.path.join(work, "prog.exe")
+    p = subprocess.run([cl, *CL, *(os.path.abspath(s) for s in sources), f"/Fe:{program}", "/link", "/INCREMENTAL:NO"], cwd=work, env=env,
+                       capture_output=True, text=True, errors="replace")
+    names = {os.path.basename(s) for s in sources}                   # cl prints each file's name as it compiles it
+    messages = [line for line in (p.stdout + p.stderr).splitlines()
+                if line.strip() and line.strip() not in names and line.strip() not in ("Generating Code...", "Compiling...")]
+    if not os.path.isfile(program): return None, "\n".join(messages)
+    shutil.copy(os.path.join(folder, CL_ASAN), work)
+    return program, "\n".join(messages)
+
+
+def main(args):
+    split = args.index("--") if "--" in args else len(args)
+    sources, arguments = args[:split], args[split + 1:]
+    if not sources: print(__doc__); return 2
+    with tempfile.TemporaryDirectory(prefix="crun.", ignore_cleanup_errors=True) as work:
+        built = compile_with_msvc(sources, work) if cosplat.WINDOWS else compile_with_gcc(sources, work)
+        if built is None: print(codebox.NO_COMPILER); return 1
+        program, messages = built
+        if not program: print("FAIL: compile error"); print("\n".join(messages.splitlines()[:ERROR_LINES])); return 1
+        if messages: print("compiler warnings:"); print("\n".join(messages.splitlines()[:WARNING_LINES]))
+        code, output = codebox.sandboxed([program, *arguments], work, SECONDS, 0, {**os.environ, **SANITIZERS})
+    output = "\n".join(line for line in output.split("\n") if not NOISE.match(line))
+    codebox.show(output, LINES)
+    if REPORT.search(output): print("FAIL: undefined behaviour / memory error detected (see the sanitizer report above)"); return 1
+    if code in codebox.TIMED_OUT: print(f"FAIL: timed out after {SECONDS} s (infinite loop?)"); return 1
+    if code != 0: print(f"FAIL: exit code {code}"); return 1
+    print("RAN: exit code 0")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

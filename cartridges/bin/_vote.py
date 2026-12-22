@@ -12,6 +12,9 @@ a per-sample timeout and an overall time budget (VOTE_SAMPLE_TIMEOUT, VOTE_BUDGE
 import json, os, re, subprocess, sys, tempfile, time, urllib.request
 
 BIN = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(BIN), "lib"))
+import cosplat  # noqa: E402
+
 SERVER = os.environ.get("VOTE_SERVER", "http://127.0.0.1:9931")
 MODEL = os.environ.get("VOTE_MODEL", "qwen3.5-4b")
 SAMPLE_TIMEOUT = float(os.environ.get("VOTE_SAMPLE_TIMEOUT", "180"))
@@ -50,10 +53,10 @@ def answer_line(text):
 def run_program(text):
     m = re.search(r"```(?:python)?\s*\n(.*?)```", text, re.S)
     if not m: return None
-    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf8") as f:
         f.write(m.group(1)); path = f.name
     try:
-        p = subprocess.run([os.path.join(BIN, "pyrun"), path], capture_output=True, text=True, timeout=90)
+        p = subprocess.run([*cosplat.script_argv(os.path.join(BIN, "pyrun")), path], capture_output=True, encoding="utf8", timeout=90)
     finally:
         os.unlink(path)
     lines = [l for l in p.stdout.strip().splitlines() if l.strip() and not l.startswith(("FAIL", "..."))]
@@ -69,7 +72,7 @@ def same(kind, a, b):
             return False
     try:
         # symbolic comparison can be slow on pathological expressions: run it with a time limit
-        p = subprocess.run([sys.executable, "-I", os.path.join(BIN, "_mcheck.py"), a, b], capture_output=True, text=True, timeout=15)
+        p = subprocess.run([sys.executable, "-I", "-X", "utf8", os.path.join(BIN, "_mcheck.py"), a, b], capture_output=True, encoding="utf8", timeout=15)
         out = p.stdout.strip()
         if out.startswith("EQUAL"): return True
         if out.startswith("NOT EQUAL"): return False

@@ -1,54 +1,101 @@
-#!/usr/bin/env bash
-# verify FILE [TEST.c] [--arch x86-64|rv32|rv64|xtensa] [--target esp32|esp32c3]: check any artifact.
-#   .c/.h -> ccheck (compile), then crun if it has main() and is host C; bare-metal register code is
-#            compile-checked only, or RUN on an emulated chip with --target esp32|esp32c3   .py -> pyrun
-#   .S/.s/.asm -> asm-run (ISA auto-detected from mnemonics/registers; pass --arch to force)
-#   .cir/.sp/.net -> spice
-set -uo pipefail
-D=$(dirname "$0"); arch=""; target=""; args=()
-while [[ $# -gt 0 ]]; do case $1 in --arch) arch=$2; shift 2;; --target) target=$2; shift 2;; *) args+=("$1"); shift;; esac; done
-f=${args[0]:-}; [[ -n $f && -f $f ]] || { sed -n '2,6p' "$0"; exit 2; }
-test=${args[1]:-}
-case ${f,,} in
-  *.c|*.h)
-    ccheck "$f" || exit 1
-    hasmain=$(grep -cE '^\s*int\s+main\s*\(' "$f")
-    if [[ -n $target ]]; then
-      [[ $hasmain -gt 0 ]] || { echo "--target needs a main() that runs the checks and returns 0 on success"; exit 2; }
-      if grep -qiE '0x(3ff[0-9a-f]{5}|600[0-9a-f]{5})|REG_WRITE|REG_SET|PERIPHS_IO_MUX' "$f"; then
-        echo "NOT RUN: this code accesses peripheral registers, which the emulator does not model (they read back"
-        echo "as 0), so running it would prove nothing. The compile check above passed: verification is COMPLETE."
-        echo "Check addresses/fields with esp_reg, then give your final answer."
-        exit 0
-      fi
-      case $target in esp32|xtensa) "$D/asm-run" xtensa - "$f" ;; esp32c3|rv32) "$D/asm-run" rv32 - "$f" ;;
-        *) echo "unknown --target $target (esp32 or esp32c3)"; exit 2 ;; esac
-    elif grep -qE '#\s*include\s*[<"](esp_|driver/|freertos/|soc/|hal/|nvs|sdkconfig\.h|rom/|esp32/)' "$f" || \
-         { grep -q volatile "$f" && grep -qiE '0x(3f[0-9a-f]{6}|40[0-9a-f]{6}|5[0-9a-f]{7}|6[0-9a-f]{7})' "$f"; }; then
-      if grep -qiE '0x(3ff[0-9a-f]{5}|600[0-9a-f]{5})|REG_WRITE|REG_SET|PERIPHS_IO_MUX' "$f"; then
-        echo "VERIFIED (compile check): register-level target code cannot be run here; the compile check is the"
-        echo "complete verification. Do not write test programs for it: give your final answer now."
-      else
-        echo "VERIFIED (compile check): ESP-IDF code cannot run on the PC. For pure computation code you may run"
-        echo "it on an emulated ESP32 with verify target=esp32 (file needs a main() returning 0 on success)."
-      fi
-    elif [[ $f == *.c && $hasmain -gt 0 ]]; then "$D/crun" "$f"
-    else echo "(not run: no main(); compile check only)"; fi ;;
-  *.py) "$D/pyrun" "$f" ;;
-  *.cir|*.sp|*.net|*.spice) "$D/spice" "$f" ;;
-  *.s|*.asm)
-    if [[ -z $arch ]]; then
-      src=$(sed 's/[#;].*$//; s|//.*$||' "$f")
-      if grep -qiE '\b(entry|retw(\.n)?|l32r|l32i(\.n)?|s32i(\.n)?|movi(\.n)?|callx?(4|8|12)|extui)\b' <<<"$src"; then arch=xtensa
-      elif grep -qiE '%[re]?[a-d]x|%[re]?(si|di|sp|bp)|\b(rax|rbx|rcx|rdx|rsi|rdi|rsp|rbp|rip|eax|ebx|ecx|edx|r8d?|r9d?)\b|\bsyscall\b|\bqword\b|\bdword\b' <<<"$src"; then arch=x86-64
-      elif grep -qiE '\b(ld|sd|addiw|subw|sllw|srlw|sraw|lwu|mulw|divw)\b' <<<"$src"; then arch=rv64
-      elif grep -qiE '\b(lw|sw|addi|jalr?|ecall|lui|auipc|beqz?|bnez?)\b|\b(a[0-7]|t[0-6]|s[0-9]|s1[01]|zero|ra)\b' <<<"$src"; then arch=rv32
-      else echo "verify: cannot tell the ISA of $f; pass --arch x86-64|rv32|rv64|xtensa"; exit 2; fi
-      echo "(ISA detected: $arch)"
-    fi
-    if [[ -n $test ]]; then "$D/asm-run" "$arch" "$f" "$test"
-    elif [[ $arch == x86-64 || $arch == rv64 ]] && grep -qE '\b(_start|main)\b' "$f"; then "$D/asm-run" "$arch" "$f"
-    else "$D/asm-run" "$arch" "$f" --check || exit 1
-      echo "(assembled only: give a TEST.c that calls the function to run it)"; fi ;;
-  *) echo "verify: don't know how to check $f"; exit 2 ;;
-esac
+#!/usr/bin/env python3
+"""verify FILE [TEST.c] [--arch x86-64|rv32|rv64|xtensa] [--target esp32|esp32c3]: check any artifact.
+  .c/.h -> ccheck (compile), then crun if it has main() and is host C; bare-metal register code is
+           compile-checked only, or RUN on an emulated chip with --target esp32|esp32c3   .py -> pyrun
+  .S/.s/.asm -> asm-run (ISA auto-detected from mnemonics/registers; pass --arch to force)
+  .cir/.sp/.net -> spice"""
+import os, re, subprocess, sys
+
+sys.dont_write_bytecode = True
+BIN = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(BIN), "lib"))
+import cosplat  # noqa: E402
+
+MAIN = re.compile(r"^\s*int\s+main\s*\(", re.M)
+ESP_INCLUDE = re.compile(r'#\s*include\s*[<"](esp_|driver/|freertos/|soc/|hal/|nvs|sdkconfig\.h|rom/|esp32/)')
+REGISTERS = re.compile(r"0x(3ff[0-9a-f]{5}|600[0-9a-f]{5})|REG_WRITE|REG_SET|PERIPHS_IO_MUX", re.I)
+ADDRESSES = re.compile(r"0x(3f[0-9a-f]{6}|40[0-9a-f]{6}|5[0-9a-f]{7}|6[0-9a-f]{7})", re.I)
+CHIPS = {"esp32": "xtensa", "xtensa": "xtensa", "esp32c3": "rv32", "rv32": "rv32"}
+WHOLE_PROGRAM = re.compile(r"\b(_start|main)\b")
+LINUX_ONLY = ("asm-run", "spice")                 # their toolchains are part of install.sh's Developer tools
+ISA = (("xtensa", r"\b(entry|retw(\.n)?|l32r|l32i(\.n)?|s32i(\.n)?|movi(\.n)?|callx?(4|8|12)|extui)\b"),
+       ("x86-64", r"%[re]?[a-d]x|%[re]?(si|di|sp|bp)|\b(rax|rbx|rcx|rdx|rsi|rdi|rsp|rbp|rip|eax|ebx|ecx|edx|r8d?|r9d?)\b|"
+                  r"\bsyscall\b|\bqword\b|\bdword\b"),
+       ("rv64", r"\b(ld|sd|addiw|subw|sllw|srlw|sraw|lwu|mulw|divw)\b"),
+       ("rv32", r"\b(lw|sw|addi|jalr?|ecall|lui|auipc|beqz?|bnez?)\b|\b(a[0-7]|t[0-6]|s[0-9]|s1[01]|zero|ra)\b"))
+
+
+def tool(name, *args):
+    """Run one of the checkers; returns its exit code."""
+    if cosplat.WINDOWS and name in LINUX_ONLY:
+        print(f"FAIL: {name} needs Linux tools that COS does not have on Windows. Do not retry; say the code is unchecked."); return 1
+    path = os.path.join(BIN, name)
+    sys.stdout.flush()
+    return subprocess.run([*([sys.executable] if cosplat.WINDOWS else []), path, *args]).returncode
+
+
+def ccheck(path):
+    """Compile-check PATH; ccheck is one of COS's commands: in the repository's bin/, installed in ~/.local/bin."""
+    name = next((p for p in (os.path.join(BIN, "..", "..", "bin", "ccheck"), cosplat.home(".local", "bin", "ccheck")) if os.path.isfile(p)), "ccheck")
+    sys.stdout.flush()
+    return subprocess.run([*([sys.executable] if cosplat.WINDOWS else []), name, path]).returncode
+
+
+def check_c(path, text, target):
+    """Compile PATH and run it where that proves something."""
+    if ccheck(path): return 1
+    if target:
+        if not MAIN.search(text): print("--target needs a main() that runs the checks and returns 0 on success"); return 2
+        if REGISTERS.search(text):
+            print("NOT RUN: this code accesses peripheral registers, which the emulator does not model (they read back\n"
+                  "as 0), so running it would prove nothing. The compile check above passed: verification is COMPLETE.\n"
+                  "Check addresses/fields with esp_reg, then give your final answer.")
+            return 0
+        if target not in CHIPS: print(f"unknown --target {target} (esp32 or esp32c3)"); return 2
+        return tool("asm-run", CHIPS[target], "-", path)
+    if ESP_INCLUDE.search(text) or ("volatile" in text and ADDRESSES.search(text)):
+        if REGISTERS.search(text):
+            print("VERIFIED (compile check): register-level target code cannot be run here; the compile check is the\n"
+                  "complete verification. Do not write test programs for it: give your final answer now.")
+        else:
+            print("VERIFIED (compile check): ESP-IDF code cannot run on the PC. For pure computation code you may run\n"
+                  "it on an emulated ESP32 with verify target=esp32 (file needs a main() returning 0 on success).")
+        return 0
+    if path.lower().endswith(".c") and MAIN.search(text): return tool("crun", path)
+    print("(not run: no main(); compile check only)")
+    return 0
+
+
+def check_assembly(path, text, test, arch):
+    """Assemble PATH, and run it when it is a whole program or has a TEST."""
+    if not arch:
+        code = re.sub(r"[#;].*$|//.*$", "", text, flags=re.M)
+        arch = next((name for name, words in ISA if re.search(words, code, re.I)), "")
+        if not arch: print(f"verify: cannot tell the ISA of {path}; pass --arch x86-64|rv32|rv64|xtensa"); return 2
+        print(f"(ISA detected: {arch})")
+    if test: return tool("asm-run", arch, path, test)
+    if arch in ("x86-64", "rv64") and WHOLE_PROGRAM.search(text): return tool("asm-run", arch, path)
+    if tool("asm-run", arch, path, "--check"): return 1
+    print("(assembled only: give a TEST.c that calls the function to run it)")
+    return 0
+
+
+def main(args):
+    options, files = {"--arch": "", "--target": ""}, []
+    while args:
+        if args[0] in options and len(args) > 1: options[args[0]], args = args[1], args[2:]
+        else: files.append(args[0]); args = args[1:]
+    if not files or not os.path.isfile(files[0]): print(__doc__); return 2
+    path, test = files[0], files[1] if len(files) > 1 else ""
+    with open(path, encoding="utf8", errors="replace") as f: text = f.read()
+    kind = os.path.splitext(path)[1].lower()
+    if kind in (".c", ".h"): return check_c(path, text, options["--target"])
+    if kind == ".py": return tool("pyrun", path)
+    if kind in (".cir", ".sp", ".net", ".spice"): return tool("spice", path)
+    if kind in (".s", ".asm"): return check_assembly(path, text, test, options["--arch"])
+    print(f"verify: don't know how to check {path}")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

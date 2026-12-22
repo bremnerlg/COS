@@ -1,12 +1,27 @@
-#!/usr/bin/env bash
-# pyrun FILE.py: run a Python script with SymPy, mpmath, NumPy, SciPy, NetworkX, Z3, lcapy, pint available,
-# in the sandbox (no network, 60 s, 2 GB). Prints output (capped).
-set -uo pipefail
-f=${1:?usage: pyrun FILE.py}; [[ -f $f ]] || { echo "pyrun: no such file: $f"; exit 2; }
-W=$(mktemp -d "${TMPDIR:-/tmp}/pyrun.XXXXXX"); trap 'rm -rf "$W"' EXIT
-cp "$f" "$W/main.py"
-res=$("$(dirname "$0")/sandbox" -t 60 -m 2048 "$W" "$HOME/.local/share/cartridges/venv/bin/python" -I main.py "${@:2}" 2>&1); rc=$?
-echo "$res" | head -80; n=$(wc -l <<<"$res"); [[ $n -gt 80 ]] && echo "... ($n lines total, output truncated)"
-[[ $rc -eq 124 || $rc -eq 137 ]] && { echo "FAIL: timed out after 60 s"; exit 1; }
-[[ $rc -ne 0 ]] && { echo "FAIL: exit code $rc"; exit 1; }
-exit 0
+#!/usr/bin/env python3
+"""pyrun FILE.py: run a Python script with SymPy, mpmath, NumPy, SciPy, NetworkX, Z3, lcapy, pint available,
+in the sandbox (no network, 60 s, 2 GB). Prints output (capped)."""
+import os, shutil, sys, tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+import codebox  # noqa: E402
+
+SECONDS, MEMORY_MIB, LINES = 60, 2048, 80
+
+
+def main(args):
+    if not args: print("usage: pyrun FILE.py", file=sys.stderr); return 2
+    if not os.path.isfile(args[0]): print(f"pyrun: no such file: {args[0]}"); return 2
+    if not os.path.isfile(codebox.python()): print("FAIL: Python for the sandbox is not installed: run COS's installer again"); return 1
+    with tempfile.TemporaryDirectory(prefix="pyrun.", ignore_cleanup_errors=True) as work:
+        shutil.copyfile(args[0], os.path.join(work, "main.py"))
+        code, output = codebox.sandboxed([codebox.python(), "-I", "-X", "utf8", "main.py", *args[1:]], work, SECONDS, MEMORY_MIB)
+    codebox.show(output, LINES)
+    if code in codebox.TIMED_OUT: print(f"FAIL: timed out after {SECONDS} s"); return 1
+    if code != 0: print(f"FAIL: exit code {code}"); return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

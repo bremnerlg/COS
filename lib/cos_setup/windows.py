@@ -13,6 +13,7 @@ It lays COS out the way the Linux installer does, under the user's home folder:
   ~/.local/opt/llama.cpp-TAG/FLAVOR  llama.cpp's Windows build (cpu, vulkan, cuda12 or cuda13)
   ~/.local/opt/node-vVERSION-win-ARCH  COS's own Node
   ~/.local/opt/poppler-VERSION       pdftotext, which reads the PDF books
+  ~/.local/opt/cos-sandbox-python    the Python that runs the models' code, isolated (cartridges/lib/winbox.py)
   ~/.local/bin                       COS's commands: NAME.exe beside each script
   ~/.config/cos/env                  KEY="value" settings the commands read (LLAMA_DIR, COS_NODE, LOOKUP_BOOKS, ...)
   ~/.config/cos/answers.env          the choices cos-doctor checks for
@@ -22,7 +23,7 @@ It lays COS out the way the Linux installer does, under the user's home folder:
 Without --yes a person at a terminal is asked for every choice not given as an option (wizard.py); a later run shows the
 saved choices and asks whether to change them.
 
-Steps, in order: files, python, llama, node_pi, git_bash, models, search_tools, env, launchers, path, archives, index.
+Steps, in order: files, python, llama, node_pi, git_bash, models, search_tools, sandbox, env, launchers, path, archives, index.
 The large downloads and the indexing come last, when COS already runs. --skip leaves any step out. The .exe commands are made the way pip makes its own (distlib's launcher with a zipped __main__.py), so Windows
 runs them like any program, Node's spawn included: the extensions start ~/.local/bin/qwen-server and Windows finds
 qwen-server.exe.
@@ -35,7 +36,7 @@ sys.path.insert(0, HERE)
 import agent, library, wizard                                   # noqa: E402 (the modules beside this one)
 from library import fetch, log                                  # noqa: E402
 
-STEPS = ("files", "python", "llama", "node_pi", "git_bash", "models", "search_tools", "env", "launchers", "path", "archives",
+STEPS = ("files", "python", "llama", "node_pi", "git_bash", "models", "search_tools", "sandbox", "env", "launchers", "path", "archives",
          "index")
 SLOTS = ("core", "fast", "abl", "uabl")
 DEFAULT_SLOTS = {"core": "qwen35-4b"}                    # the tuned 4B: fits a 4 GB card, and runs on a CPU
@@ -49,8 +50,10 @@ VULKAN_UMA = re.compile(r"ggml_vulkan: (\d+) = .*\| uma: ([01]) ")
 VULKAN_MEMORY = re.compile(r"^\s*Vulkan(\d+): .*\((\d+) MiB, \d+ MiB free\)\s*$", re.M)
 # the scripts that run on Windows, each started by NAME.exe beside it: the repo's bin/ (in ~/.local/bin), and the
 # cartridges' tools (in ~/.local/share/cartridges)
-COMMANDS = ("cos", "qwen-server", "cos-job", "cos-tour", "cos-chat", "cos-doctor", "cos-index", "books-index", "book-search")
-CARTRIDGE_COMMANDS = ("bin/kb", "bin/library-map", "bin/ecalc", "bin/isa", "lookup/bin/lookup", "lookup/bin/lookup-build")
+COMMANDS = ("cos", "qwen-server", "cos-job", "cos-tour", "cos-chat", "cos-doctor", "cos-index", "books-index", "book-search",
+            "ccheck")
+CARTRIDGE_COMMANDS = ("bin/kb", "bin/library-map", "bin/ecalc", "bin/isa", "lookup/bin/lookup", "lookup/bin/lookup-build",
+                      "bin/sandbox", "bin/pyrun", "bin/crun", "bin/verify", "bin/mcheck", "bin/vote")
 LOOKUP_LINK = "bin/lookup"                                # a link to lookup/bin/lookup, which Windows checks out as text
 COS_TRAIN_DIR = ("cartridges", "train")                   # cos-train.exe runs python -m ct.cli from this folder
 GIT_WINGET_ID = "Git.Git"                                 # Git for Windows, which brings Git Bash for Pi's bash tool
@@ -325,6 +328,27 @@ def install_search_tools(repo, paths, versions, arch, local, dry_run=False):
     for url, dest, sha in models: fetch(url, dest, sha)
 
 
+MAKE_SANDBOX = """import os, sys
+sys.path.insert(0, sys.argv[1])
+import winbox
+python = winbox.make_python(sys.argv[2], sys._base_executable, sys.argv[3])
+winbox.check(python)
+"""
+
+
+def install_sandbox(paths, dry_run=False):
+    """The sandbox's Python, which pyrun and the other checkers need. It is kept only when a program in it could not get
+    out, so without a sandbox that holds nothing runs the models' code."""
+    folder = os.path.join(paths["home"], ".local", "opt", "cos-sandbox-python")
+    if dry_run: log(f"[dry-run] the code sandbox in {folder}"); return
+    packages = os.path.join(paths["cartridges"], "venv", "Lib", "site-packages")
+    r = subprocess.run([venv_python(paths), "-X", "utf8", "-c", MAKE_SANDBOX, os.path.join(paths["cartridges"], "lib"), folder, packages],
+                       capture_output=True, encoding="utf8", errors="replace")
+    if r.returncode == 0: log("the code sandbox holds: no network, no access to your files"); return
+    shutil.rmtree(folder, ignore_errors=True)
+    log("the code sandbox does not work here, so COS will not run code: " + ((r.stderr.strip().splitlines() or ["no message"])[-1]))
+
+
 def library_models(repo, paths):
     """[(address, path, sha256)] of the lookup's own small models."""
     return [(r[1], os.path.join(paths["models"], "lookup", r[0]), r[2])
@@ -580,6 +604,7 @@ def install(args):
     if "git_bash" in run and not args.dry_run: install_git_bash(paths, args.yes)
     if "models" in run: install_models(repo, paths, slots, vram, args.ram_mib, args.cores, args.dry_run)
     if "search_tools" in run: install_search_tools(repo, paths, versions, arch, args.lookup_tools, args.dry_run)
+    if "sandbox" in run: install_sandbox(paths, args.dry_run)
     if args.dry_run:
         if "archives" in run: log(f"[dry-run] archives in {where['zims']}: {' '.join(chosen['archives']) or 'none'}")
         log("[dry-run] nothing was changed"); return

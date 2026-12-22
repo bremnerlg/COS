@@ -126,7 +126,8 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
-  pi.registerTool({
+  // its compilers come with the Linux installer's Developer tools
+  if (process.platform !== "win32") pi.registerTool({
     name: "asm_explain",
     label: "Compiler output",
     description:

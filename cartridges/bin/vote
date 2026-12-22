@@ -1,3 +1,11 @@
-#!/usr/bin/env bash
-# vote: solve a problem N times in parallel with the local model; majority answer + agreement. See _vote.py.
-exec "$HOME/.local/share/cartridges/venv/bin/python" -I "$(dirname "$0")/_vote.py" "$@"
+#!/usr/bin/env python3
+"""vote: solve a problem N times in parallel with the local model; majority answer + agreement. See _vote.py."""
+import os, sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+import cosplat  # noqa: E402
+
+if __name__ == "__main__":
+    script = os.path.join(os.path.dirname(os.path.realpath(__file__)), "_vote.py")
+    cosplat.replace_process([cosplat.venv_python(), "-I", "-X", "utf8", script, *sys.argv[1:]])
