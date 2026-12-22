@@ -558,7 +558,7 @@ def install(args):
             os.makedirs(d, exist_ok=True)
     nvidia = nvidia_gpu()
     log(f"COS for Windows ({arch}): {args.cores} cores, {args.ram_mib} MiB RAM; steps: {', '.join(run)}")
-    if not (args.yes or args.dry_run) and sys.stdin and sys.stdin.isatty():
+    if not (args.yes or args.dry_run) and wizard.person_present():
         chosen = ask_choices(repo, chosen, given, saved, nvidia[0] if nvidia else args.ram_mib // 2)
     slots, where = chosen["slots"], library.folders(chosen["data"], chosen["books"])
     if "models" in run and not args.dry_run: check_model_space(repo, paths, slots)

@@ -1,10 +1,21 @@
 """The questions COS's Windows installer asks a person at a terminal: the models, the archives, the folders, and whether
 to build the indexes. Every question offers the current choice, which Enter keeps. Standard library only."""
-import os
+import os, sys
 
 SLOT_NAMES = {"core": "C3P0, the main assistant", "fast": "WALL-E, the fast one",
               "abl": "COS, with fewer refusals", "uabl": "Skynet, with the fewest refusals"}
 PAGE = 20                                                 # archives shown at once
+
+
+def person_present():
+    """Whether a person can answer: standard input is a console. Windows calls the null device a terminal too, so there
+    the console itself is asked."""
+    if not sys.stdin or not sys.stdin.isatty(): return False
+    if os.name != "nt": return True
+    import ctypes, msvcrt
+    mode = ctypes.c_ulong()
+    return bool(ctypes.windll.kernel32.GetConsoleMode(ctypes.c_void_p(msvcrt.get_osfhandle(sys.stdin.fileno())),
+                                                      ctypes.byref(mode)))
 
 
 def ask(question, default="", read=input):

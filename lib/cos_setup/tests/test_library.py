@@ -1,6 +1,6 @@
 """The library's part of the Windows installer (lib/cos_setup/library.py and wizard.py): downloads that continue, whole
 and partial archives, disk space, and the questions, with a local web server that breaks connections."""
-import hashlib, http.server, io, os, shutil, struct, sys, tempfile, threading, unittest, zipfile
+import hashlib, http.server, io, os, shutil, struct, subprocess, sys, tempfile, threading, unittest, zipfile
 from contextlib import redirect_stdout
 from unittest import mock
 
@@ -160,6 +160,11 @@ class Wizard(unittest.TestCase):
             out = wizard.run(self.choices, set(given), MODELS, KIWIX, 16000, read=lambda question: left.pop(0))
         self.assertEqual(left, [])
         return out
+
+    def test_nobody_is_asked_when_input_is_the_null_device_or_a_pipe(self):
+        ask = [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import wizard; print(wizard.person_present())", LIB]
+        for stdin in (subprocess.DEVNULL, subprocess.PIPE):
+            self.assertEqual(subprocess.run(ask, stdin=stdin, capture_output=True, text=True).stdout.strip(), "False")
 
     def test_enter_keeps_the_current_choices(self):
         out = self.answer(["", "", "", "", "", "q", "", ""])
