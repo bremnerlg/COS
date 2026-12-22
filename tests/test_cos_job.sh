@@ -25,6 +25,15 @@ SH
   chmod +x "$TMP/fakecos" "$HOME/.local/bin/books-index"
 }
 
+# job_report: every job's state and the start of its answer (a failed job's reason), and what the fake COS was asked, for a failing test's output
+job_report() {
+  local d
+  for d in "$HOME"/.local/state/cos/jobs/*/; do
+    echo "job $(basename "$d"): $(cat "$d/state" 2>/dev/null) $(head -c 300 "$d/answer.md" 2>/dev/null)"
+  done
+  echo "fake cos log:"; cat "$JOB_LOG" 2>/dev/null || true
+}
+
 # job_wait ID: wait until the job is done or failed and print its state. At most 60 s: jobs run one at a time, so a
 # second job waits for the first, and a busy CI container can take more than 10 s for both
 job_wait() {
@@ -66,15 +75,16 @@ t_cos_job_reports_a_failed_job() {
 t_cos_job_runs_jobs_one_at_a_time_in_order() {
   job_setup
   a=$(python3 "$CJ" add "first question"); b=$(python3 "$CJ" add "second question")
-  eq "$(job_wait "$a")" done; eq "$(job_wait "$b")" done
-  eq "$(grep '^cos ' "$JOB_LOG" | sed 's/ (mode: research, notebook off: 1)//' | tr '\n' '|')" "cos --mode json -- first question|cos --mode json -- second question|"
+  { eq "$(job_wait "$a")" done && eq "$(job_wait "$b")" done &&
+    eq "$(grep '^cos ' "$JOB_LOG" | sed 's/ (mode: research, notebook off: 1)//' | tr '\n' '|')" \
+       "cos --mode json -- first question|cos --mode json -- second question|"; } || { job_report; return 1; }
 }
 
 t_cos_job_numbers_the_same_question_asked_twice_in_a_second() {
   job_setup
   a=$(python3 "$CJ" add "same question"); b=$(python3 "$CJ" add "same question")
   [ "$a" != "$b" ] || { echo "both jobs got the id $a"; return 1; }
-  eq "$(job_wait "$a")" done; eq "$(job_wait "$b")" done
+  { eq "$(job_wait "$a")" done && eq "$(job_wait "$b")" done; } || { job_report; return 1; }
 }
 
 t_cos_job_does_not_save_a_run_that_stopped_early() {
