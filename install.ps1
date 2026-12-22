@@ -5,12 +5,13 @@
 .DESCRIPTION
     Finds a Python of the version manifests/versions.env names (PYTHON_MIN) or newer, offering to install one with
     winget when there is none, reads the machine's cores and memory, and hands over to lib/cos_setup/windows.py,
-    which installs llama.cpp, Node and Pi, the chosen models, the cartridges' Python environment, and the cos,
-    qwen-server, cos-job and cos-train commands in ~/.local/bin (added to the user's PATH). Nothing needs
+    which installs llama.cpp, Node and Pi, Git Bash for Pi's bash tool, the chosen models, the cartridges' Python
+    environment, and the cos, qwen-server, cos-job and cos-train commands in ~/.local/bin (added to the user's PATH). Nothing needs
     administrator rights. Run it again to update; the choices of the last run are kept.
 
 .PARAMETER Yes
-    Answer yes to every question (installing Python with winget when it is missing).
+    Answer yes to every question (installing Python, and Git for Windows for Pi's bash tool, with winget when they
+    are missing).
 
 .PARAMETER Backend
     The llama.cpp build: auto (the default: CUDA on an NVIDIA GPU, else Vulkan, else the CPU), cpu, vulkan, cuda12
@@ -21,7 +22,7 @@
     core slot's 4B model alone.
 
 .PARAMETER Skip
-    Steps to leave out: files, python, llama, node_pi, models, env, launchers, path.
+    Steps to leave out: files, python, llama, node_pi, git_bash, models, env, launchers, path.
 
 .PARAMETER DryRun
     Say what would be done and change nothing.
@@ -102,6 +103,7 @@ $arguments = @("-X", "utf8", $Setup, "install", "--repo", $Repo, "--cores", $cor
 foreach ($m in $Model) { $arguments += @("--model", $m) }
 foreach ($s in $Skip) { $arguments += @("--skip", $s) }
 if ($DryRun) { $arguments += "--dry-run" }
+if ($Yes) { $arguments += "--yes" }
 $pythonRest = @($python | Select-Object -Skip 1)
 & $python[0] @pythonRest @arguments
 exit $LASTEXITCODE

@@ -32,7 +32,7 @@
       <Directory Id="CosMenu" Name="COS">
         <Component Id="Shortcuts">
           <Shortcut Id="CosShortcut" Name="COS" Description="Chat with COS"
-                    Target="[System64Folder]cmd.exe" Arguments="/k &quot;[%USERPROFILE]\.local\bin\cos.cmd&quot;"
+                    Target="[%USERPROFILE]\.local\bin\cos.exe"
                     WorkingDirectory="INSTALLFOLDER">
             <ShortcutProperty Key="System.AppUserModel.ID" Value="COS.CentralOperatingSystem" />
           </Shortcut>

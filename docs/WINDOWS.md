@@ -28,9 +28,10 @@ offers to install one with winget. It then runs `lib/cos_setup/windows.py`, whic
 | `python` | the cartridges' environment, `~/.local/share/cartridges/venv`, from `manifests/requirements.txt` (every package pinned by hash) |
 | `llama` | llama.cpp's prebuilt Windows build, pinned by sha256 in `manifests/llama-assets-windows.tsv`: CUDA 13 on an NVIDIA driver 580 or newer, CUDA 12 on older drivers, Vulkan when `vulkan-1.dll` is installed, else the CPU build. A build that does not run falls back to the next one |
 | `node_pi` | COS's own Node (pinned by `NODE_SHA256_WIN_*`) and Pi from `manifests/pi/package-lock.json` |
+| `git_bash` | Git Bash for Pi's `bash` tool: found where Pi looks (Program Files, PATH) or in a per-user Git for Windows (`%LOCALAPPDATA%\Programs\Git`, which Pi is pointed at with `shellPath` in COS's Pi settings); when there is none, Git for Windows is installed for the user with winget (asked first, unless `-Yes`) |
 | `models` | each slot's model (by default the core slot's Qwen3.5-4B) and its llama-server profile, rendered from the same templates and rules as on Linux; Pi's `/model` picker lists the slots that have one |
 | `env` | `~/.config/cos/env`: `LLAMA_DIR`, `COS_NODE`, `COS_AGENT_DIR`, `COS_TIER` |
-| `launchers` | `cos.cmd`, `qwen-server.cmd`, `cos-job.cmd` and `cos-train.cmd` in `~/.local/bin` |
+| `launchers` | `cos.exe`, `qwen-server.exe`, `cos-job.exe` and `cos-train.exe` in `~/.local/bin`, made the way pip makes its own commands (distlib's launcher from pip with a zipped `__main__.py`): each runs the script of the same name beside it, and `cos-train.exe` runs the training cartridge's CLI |
 | `path` | adds `~/.local/bin` to the user's PATH |
 
 Options: `-Backend cpu|vulkan|cuda12|cuda13`, `-Model SLOT=ID,...` (IDs from `manifests/models.tsv`, or
@@ -45,6 +46,8 @@ Files go where the Linux installer puts them, under the user's home folder (`%US
 | Part | Windows |
 |---|---|
 | `cos` (Pi with COS's settings) | yes |
+| Pi's `bash` tool | yes, through Git Bash |
+| The Ctrl+L model switch and `/train`, which the extensions start by path (`~/.local/bin/qwen-server`, `cos-train`) | yes: Windows finds the `.exe` of an extensionless path |
 | `qwen-server` (start, switch, stop, status, profiles, idle, log) | yes |
 | `cos-train`: feedback, rules, datasets, jobs and deployments | yes (its test suite runs on Windows) |
 | `cos-train`: the trainer's environment (uv, PyTorch, Unsloth) and LoRA training | not tested on Windows |
@@ -60,8 +63,8 @@ Files go where the Linux installer puts them, under the user's home folder (`%US
 lookup and termination, free memory, the private runtime folder, local IPC (Unix sockets or named pipes),
 notifications (`notify-send` or a toast), and the paths and settings every command reads. The Python commands
 (`cos`, `qwen-server`, `cos-job`) and the training code use it instead of Linux-only calls. Windows has no `#!`
-line, so COS's commands run one another through Python (`cosplat.script_argv`), and people start them through the
-`.cmd` launchers.
+line, so each command has an `.exe` beside its script: people, Node (the extensions) and `cosplat.script_argv` all
+start that, and `script_argv` falls back to running the script through Python where there is none.
 
 Text files are checked out with LF line endings on Windows too (`.gitattributes`). The manifests, profiles and chat
 templates are read line by line, and a CRLF checkout would leave a `\r` on every value.
@@ -70,7 +73,8 @@ templates are read line by line, and a CRLF checkout would leave a `\r` on every
 
 The `windows` job in `.github/workflows/ci.yml` runs on `windows-latest`. It runs the platform layer, installer
 (`lib/cos_setup/tests`) and training suites, installs with `install.ps1` (the CPU build and the 2B model), and asks
-the model a question through `qwen-server` and `cos`. The `msi` job builds the package from
+the model a question through `qwen-server` and `cos`. It also checks that the commands are `.exe` programs, that Node
+starts `~/.local/bin/qwen-server` by that extensionless path, and that Pi has a bash. The `msi` job builds the package from
 `packaging/windows/cos.wxs` with WiX 5, installs it silently, checks its files and shortcuts, runs the installed
 `install.ps1 -DryRun`, and uninstalls it. On Linux, `lib/cos_setup/tests` also checks that the Windows
 installer's profiles match `lib/catalog.sh`'s for every model in the catalogue.

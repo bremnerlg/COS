@@ -1,7 +1,7 @@
 """COS's installer for Windows 10 and 11, run by install.ps1 once it has found a Python:
 
   python -X utf8 windows.py install --repo REPO --cores N --ram-mib N [--backend B] [--model SLOT=ID ...]
-                                    [--skip STEP ...] [--dry-run]
+                                    [--skip STEP ...] [--dry-run] [--yes]
 
 It lays COS out the way the Linux installer does, under the user's home folder:
 
@@ -11,20 +11,23 @@ It lays COS out the way the Linux installer does, under the user's home folder:
   ~/.local/share/llm-models          the models and their llama-server profiles (profiles/SLOT.conf)
   ~/.local/opt/llama.cpp-TAG/FLAVOR  llama.cpp's Windows build (cpu, vulkan, cuda12 or cuda13)
   ~/.local/opt/node-vVERSION-win-ARCH  COS's own Node
-  ~/.local/bin                       cos, qwen-server, cos-job and cos-train (.cmd launchers beside the scripts)
+  ~/.local/bin                       cos, qwen-server, cos-job and cos-train: NAME.exe beside each script
   ~/.config/cos/env                  KEY="value" settings the commands read (LLAMA_DIR, COS_NODE, ...)
   ~/.config/cos/windows-install.json the choices made, reused when the installer runs again
 
-Steps, in order: files, python, llama, node_pi, models, env, launchers, path. --skip leaves any of them out.
+Steps, in order: files, python, llama, node_pi, git_bash, models, env, launchers, path. --skip leaves any of them
+out. The .exe commands are made the way pip makes its own (distlib's launcher with a zipped __main__.py), so Windows
+runs them like any program, Node's spawn included: the extensions start ~/.local/bin/qwen-server and Windows finds
+qwen-server.exe.
 Every download is checked against the sha256 its manifest pins. Standard library only.
 """
-import argparse, hashlib, json, os, shutil, subprocess, sys, urllib.request, zipfile
+import argparse, hashlib, importlib.util, io, json, os, shutil, subprocess, sys, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import agent                                                    # noqa: E402 (the module beside this one)
 
-STEPS = ("files", "python", "llama", "node_pi", "models", "env", "launchers", "path")
+STEPS = ("files", "python", "llama", "node_pi", "git_bash", "models", "env", "launchers", "path")
 SLOTS = ("core", "fast", "abl", "uabl")
 DEFAULT_SLOTS = {"core": "qwen35-4b"}                    # the tuned 4B: fits a 4 GB card, and runs on a CPU
 BACKENDS = ("auto", "cpu", "vulkan", "cuda12", "cuda13")
@@ -32,9 +35,10 @@ CUDA13_DRIVER = 580                                       # the oldest NVIDIA dr
 PI_PROMPT_TOKENS = 8000                                   # Pi's fixed prompt, as lib/steps.sh counts it
 CHUNK = 1 << 20                                           # download and hashing block size
 TIER_OF_BACKEND = {"cpu": "cpu"}                          # COS_TIER: cpu, or gpu for any GPU build
-# the commands that run on Windows, each launched by NAME.cmd in ~/.local/bin: (script under the repo's bin/)
+# the scripts of the repo's bin/ that run on Windows, each started by NAME.exe beside it in ~/.local/bin
 COMMANDS = ("cos", "qwen-server", "cos-job")
-COS_TRAIN_DIR = ("cartridges", "train")                   # cos-train runs as python -m ct.cli from this folder
+COS_TRAIN_DIR = ("cartridges", "train")                   # cos-train.exe runs python -m ct.cli from this folder
+GIT_WINGET_ID = "Git.Git"                                 # Git for Windows, which brings Git Bash for Pi's bash tool
 
 
 def log(text):
@@ -304,18 +308,109 @@ def env_text(paths, llama_folder, tier):
     return "\n".join(lines) + "\n"
 
 
-def launcher_text(python, script_args):
-    """A .cmd launcher: runs PYTHON with SCRIPT_ARGS and the command line's own arguments. setlocal keeps a cd
-    inside it from changing the caller's folder."""
-    return "@setlocal\r\n@" + " ".join(script_args(python)) + " %*\r\n"
+def find_console_launcher(paths, arch):
+    """The console-program launcher pip itself builds NAME.exe commands from (distlib's t64.exe, or t64-arm.exe on
+    ARM64): from the Python running the installer, else from the cartridges' venv. None when neither has pip."""
+    name = "t64-arm.exe" if arch == "arm64" else "t64.exe"
+    folders = []
+    spec = importlib.util.find_spec("pip")
+    if spec and spec.submodule_search_locations:
+        folders.append(os.path.join(spec.submodule_search_locations[0], "_vendor", "distlib"))
+    folders.append(os.path.join(paths["venv"], "Lib", "site-packages", "pip", "_vendor", "distlib"))
+    return next((os.path.join(f, name) for f in folders if os.path.isfile(os.path.join(f, name))), None)
 
 
-def launchers(paths, python):
-    """NAME.cmd for each Windows command, beside the scripts in ~/.local/bin. Returns {name: text}."""
-    out = {name: launcher_text(python, lambda py, n=name: [f'"{py}"', f'"%~dp0{n}"']) for name in COMMANDS}
+def launcher_exe(launcher, python, main):
+    """A NAME.exe the way pip makes console commands: the launcher, a #! line naming PYTHON, and a zip holding MAIN as
+    __main__.py. The launcher runs PYTHON on the .exe itself, which runs the zip's __main__.py."""
+    zipped = io.BytesIO()
+    with zipfile.ZipFile(zipped, "w") as z:
+        z.writestr("__main__.py", main)
+    return launcher + b'#!"' + python.encode("utf8") + b'"\n' + zipped.getvalue()
+
+
+# __main__.py of each script command's .exe: the script of the same name beside it (~/.local/bin/cos for cos.exe), run
+# as if started directly, so the .exe never needs rebuilding when the script changes
+SCRIPT_MAIN = """import os, runpy, sys
+script = os.path.splitext(os.path.abspath(sys.argv[0]))[0]
+sys.argv[0] = script
+runpy.run_path(script, run_name="__main__")
+"""
+
+
+def launchers(paths):
+    """{NAME: __main__.py} for each Windows command's .exe in ~/.local/bin: the scripts, and cos-train, which runs the
+    training cartridge's CLI (python -m ct.cli with its folder on the module path)."""
+    out = {name: SCRIPT_MAIN for name in COMMANDS}
     train = os.path.join(paths["home"], ".local", "share", *COS_TRAIN_DIR)
-    out["cos-train"] = launcher_text(python, lambda py: [f'cd /d "{train}" &&', f'"{py}"', "-B", "-m", "ct.cli"])
+    out["cos-train"] = ("import runpy, sys\n"
+                        f"sys.path.insert(0, {train!r})\n"
+                        "sys.argv[0] = 'cos-train'\n"
+                        "runpy.run_module('ct.cli', run_name='__main__', alter_sys=True)\n")
     return out
+
+
+def write_launchers(paths, python, launcher):
+    """NAME.exe for each command (see launchers), replacing the .cmd launchers of earlier installs. A running .exe
+    cannot be overwritten but can be renamed, so one in use is moved aside to NAME.exe.old (removed next time)."""
+    for name, main in launchers(paths).items():
+        dest = os.path.join(paths["bin"], name + ".exe")
+        for stale in (dest + ".old", os.path.join(paths["bin"], name + ".cmd")):
+            try: os.remove(stale)
+            except OSError: pass
+        with open(dest + ".new", "wb") as f:
+            f.write(launcher_exe(launcher, python, main))
+        try:
+            os.replace(dest + ".new", dest)
+        except PermissionError:
+            os.replace(dest, dest + ".old")
+            os.replace(dest + ".new", dest)
+
+
+def find_bash(env, exists=os.path.isfile, which=shutil.which):
+    """Git Bash (or another bash.exe) for Pi's bash tool: (path, whether Pi needs shellPath to find it). Pi itself
+    looks in Program Files and on PATH (skipping System32's WSL bash.exe); a per-user Git for Windows goes to
+    %LOCALAPPDATA%\\Programs\\Git, which Pi does not look in. (None, False) when there is none."""
+    for var in ("ProgramFiles", "ProgramFiles(x86)"):
+        if env.get(var) and exists(os.path.join(env[var], "Git", "bin", "bash.exe")):
+            return os.path.join(env[var], "Git", "bin", "bash.exe"), False
+    on_path = which("bash.exe")
+    system = os.path.join(env.get("SystemRoot", r"C:\Windows"), "System32").lower()
+    if on_path and not os.path.dirname(on_path).lower().startswith(system):
+        return on_path, False
+    if env.get("LOCALAPPDATA"):
+        user = os.path.join(env["LOCALAPPDATA"], "Programs", "Git", "bin", "bash.exe")
+        if exists(user): return user, True
+    return None, False
+
+
+def install_git_bash(paths, yes):
+    """Pi's bash tool runs commands through Git Bash on Windows. Find it, offer to install Git for Windows for this
+    user with winget when it is missing (installed without asking with --yes), and point Pi's settings at it
+    (shellPath) when Pi would not find it by itself. Pi still chats without it; only its bash tool needs it."""
+    bash, needs_setting = find_bash(os.environ)
+    if not bash:
+        if not shutil.which("winget"):
+            log("Git Bash is missing and winget is not here: install Git for Windows for Pi's bash tool"); return
+        if not yes and input("Pi's bash tool needs Git Bash. Install Git for Windows for you only with winget? [Y/n] ")\
+                .strip().lower() not in ("", "y", "yes"):
+            log("Git Bash not installed: Pi's bash tool stays unavailable until Git for Windows is"); return
+        subprocess.run(["winget", "install", "--id", GIT_WINGET_ID, "--exact", "--scope", "user", "--silent",
+                        "--accept-package-agreements", "--accept-source-agreements"], check=False)
+        bash, needs_setting = find_bash(os.environ)
+        if not bash:
+            log("Git for Windows did not install: Pi's bash tool stays unavailable"); return
+    log(f"Git Bash: {bash}")
+    if not needs_setting: return
+    settings_path = os.path.join(paths["agent"], "settings.json")
+    try:
+        settings = json.load(open(settings_path, encoding="utf8"))
+    except (OSError, ValueError):
+        settings = {}
+    if settings.get("shellPath") and os.path.isfile(settings["shellPath"]): return   # the person's own choice stays
+    settings["shellPath"] = bash
+    with open(settings_path, "w", encoding="utf8") as f:
+        json.dump(settings, f, indent=2); f.write("\n")
 
 
 def add_to_user_path(folder):
@@ -376,6 +471,7 @@ def install(args):
                                              args.dry_run)
     if flavor == "cpu": vram = 0                                    # the CPU build puts no layer on a GPU
     if "node_pi" in run and not args.dry_run: install_node_pi(repo, paths, versions, arch)
+    if "git_bash" in run and not args.dry_run: install_git_bash(paths, args.yes)
     if "models" in run: install_models(repo, paths, slots, vram, args.ram_mib, args.cores, args.dry_run)
     if args.dry_run:
         log("[dry-run] nothing was changed"); return
@@ -383,10 +479,9 @@ def install(args):
         with open(os.path.join(paths["config"], "env"), "w", encoding="utf8") as f:
             f.write(env_text(paths, llama_folder, TIER_OF_BACKEND.get(flavor, "gpu")))
     if "launchers" in run:
-        python = venv_python(paths) if os.path.isfile(venv_python(paths)) else sys.executable
-        for name, text in launchers(paths, python).items():
-            with open(os.path.join(paths["bin"], name + ".cmd"), "w", encoding="utf8", newline="") as f:
-                f.write(text)
+        launcher = find_console_launcher(paths, arch)
+        if not launcher: sys.exit("no pip in this Python or the cartridges' venv, so COS's commands cannot be made")
+        write_launchers(paths, venv_python(paths) if os.path.isfile(venv_python(paths)) else sys.executable, launcher)
     if "path" in run and add_to_user_path(paths["bin"]):
         log(f"{paths['bin']} is on your PATH from the next terminal you open")
     with open(state_file, "w", encoding="utf8") as f:
@@ -406,6 +501,7 @@ def main(argv):
     i.add_argument("--model", action="append", default=[], help="SLOT=ID (or SLOT=skip), comma-separated or repeated")
     i.add_argument("--skip", action="append", default=[], choices=STEPS, help="a step to leave out")
     i.add_argument("--dry-run", action="store_true", help="say what would be done; change nothing")
+    i.add_argument("--yes", action="store_true", help="install what is missing (Git for Windows) without asking")
     args = p.parse_args(argv)
     install(args)
 

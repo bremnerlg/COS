@@ -182,12 +182,67 @@ class Installer(unittest.TestCase):
         env = cosplat.env_file(path)
         self.assertEqual((env["LLAMA_DIR"], env["COS_NODE"], env["COS_AGENT_DIR"], env["COS_TIER"]),
                          (llama, self.paths["node"], self.paths["agent"], "cpu"))
-        python = os.path.join(self.paths["venv"], "Scripts", "python.exe")
-        cmds = windows.launchers(self.paths, python)
-        self.assertEqual(sorted(cmds), ["cos", "cos-job", "cos-train", "qwen-server"])
-        self.assertEqual(cmds["cos"], f'@setlocal\r\n@"{python}" "%~dp0cos" %*\r\n')
-        train = os.path.join(self.home, ".local", "share", "cartridges", "train")
-        self.assertEqual(cmds["cos-train"], f'@setlocal\r\n@cd /d "{train}" && "{python}" -B -m ct.cli %*\r\n')
+
+    def test_each_command_is_an_exe_that_runs_the_script_beside_it_and_cos_train_runs_the_cli(self):
+        os.makedirs(self.paths["bin"])
+        with open(os.path.join(self.paths["bin"], "cos.cmd"), "w") as f: f.write("@old launcher\r\n")
+        echo = "import json, sys\nprint(json.dumps({'argv': sys.argv, 'file': __file__}))\n"
+        with open(os.path.join(self.paths["bin"], "cos"), "w") as f: f.write(echo)
+        ct = os.path.join(self.home, ".local", "share", "cartridges", "train", "ct")
+        os.makedirs(ct)
+        open(os.path.join(ct, "__init__.py"), "w").close()
+        with open(os.path.join(ct, "cli.py"), "w") as f:
+            f.write("import json, sys\nif __name__ == '__main__': print(json.dumps({'argv': sys.argv}))\n")
+        real = windows.find_console_launcher(self.paths, "x64") if cosplat.WINDOWS else None
+        launcher = open(real, "rb").read() if real else b"MZ launcher stand-in\n"
+        windows.write_launchers(self.paths, sys.executable, launcher)
+        self.assertEqual(sorted(f for f in os.listdir(self.paths["bin"]) if f.endswith(".exe")),
+                         ["cos-job.exe", "cos-train.exe", "cos.exe", "qwen-server.exe"])
+        self.assertFalse(os.path.exists(os.path.join(self.paths["bin"], "cos.cmd")))         # the old launcher goes
+        exe = os.path.join(self.paths["bin"], "cos.exe")
+        data = open(exe, "rb").read()
+        self.assertTrue(data.startswith(launcher + b'#!"' + sys.executable.encode() + b'"\n'))
+        with zipfile.ZipFile(exe) as z:
+            self.assertEqual(z.read("__main__.py").decode(), windows.SCRIPT_MAIN)
+        # Windows runs the .exe itself; elsewhere Python runs its zip, which is what the launcher does
+        run = lambda path, *a: json.loads(subprocess.run(([path] if real else [sys.executable, path]) + list(a),
+                                                          capture_output=True, text=True, check=True).stdout)
+        got = run(exe, "--version", "two words")
+        script = os.path.join(self.paths["bin"], "cos")
+        self.assertEqual(got, {"argv": [script, "--version", "two words"], "file": script})
+        self.assertEqual(run(os.path.join(self.paths["bin"], "cos-train.exe"), "status")["argv"][1:], ["status"])
+
+    def test_git_bash_is_found_where_pi_looks_and_in_a_per_user_git(self):
+        env = {"ProgramFiles": "/pf", "ProgramFiles(x86)": "/pf86", "LOCALAPPDATA": "/lad", "SystemRoot": "/win"}
+        files = set()
+        find = lambda which=None: windows.find_bash(env, exists=files.__contains__, which=lambda n: which)
+        self.assertEqual(find(), (None, False))
+        self.assertEqual(find(os.path.join("/win", "System32", "bash.exe")), (None, False))  # WSL's, which Pi skips
+        user = os.path.join("/lad", "Programs", "Git", "bin", "bash.exe")
+        files.add(user)
+        self.assertEqual(find(), (user, True))                    # Pi does not look there: it needs shellPath
+        self.assertEqual(find("/msys/bash.exe"), ("/msys/bash.exe", False))
+        files.add(os.path.join("/pf86", "Git", "bin", "bash.exe"))
+        self.assertEqual(find(), (os.path.join("/pf86", "Git", "bin", "bash.exe"), False))
+
+    def test_pi_is_pointed_at_a_bash_it_would_not_find_unless_the_person_chose_one(self):
+        os.makedirs(self.paths["agent"])
+        settings = os.path.join(self.paths["agent"], "settings.json")
+        with open(settings, "w") as f: json.dump({"theme": "dark"}, f)
+        bash = os.path.join(self.tmp, "bash.exe")
+        open(bash, "w").close()
+        with mock.patch.object(windows, "find_bash", return_value=(bash, True)):
+            quiet(windows.install_git_bash, self.paths, True)
+        self.assertEqual(json.load(open(settings)), {"theme": "dark", "shellPath": bash})
+        mine = os.path.join(self.tmp, "my-bash.exe")
+        open(mine, "w").close()
+        with open(settings, "w") as f: json.dump({"shellPath": mine}, f)
+        with mock.patch.object(windows, "find_bash", return_value=(bash, True)):
+            quiet(windows.install_git_bash, self.paths, True)
+        self.assertEqual(json.load(open(settings))["shellPath"], mine)
+        with mock.patch.object(windows, "find_bash", return_value=(None, False)), \
+                mock.patch.object(windows.shutil, "which", return_value=None):
+            self.assertIn("winget is not here", run_quiet(windows.install_git_bash, self.paths, True))
 
     def test_choices_come_from_the_command_line_then_the_last_install_then_the_defaults(self):
         self.assertEqual(windows.choices({}, "auto", []), ("auto", {"core": "qwen35-4b"}))
@@ -213,6 +268,13 @@ class Installer(unittest.TestCase):
                                           env={**os.environ, "ENCY_REPO": REPO, "ENCY_ROOT": root}).stdout
                     got = windows.render_profile(REPO, row, row[1], vram, 15625, 6, "/m")
                     self.assertEqual(got, want)
+
+
+def run_quiet(fn, *args):
+    """FN's progress lines, as one string."""
+    out = io.StringIO()
+    with redirect_stdout(out): fn(*args)
+    return out.getvalue()
 
 
 def urllib_path(path):
