@@ -25,7 +25,8 @@ SH
   chmod +x "$TMP/fakecos" "$HOME/.local/bin/books-index"
 }
 
-# job_report: every job's state and the start of its answer (a failed job's reason), and what the fake COS was asked, for a failing test's output
+# job_report: every job's state and the start of its answer (a failed job's reason), and what the fake COS was
+# asked, for a failing test's output
 job_report() {
   local d
   for d in "$HOME"/.local/state/cos/jobs/*/; do

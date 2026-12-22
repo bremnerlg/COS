@@ -74,7 +74,10 @@ templates are read line by line, and a CRLF checkout would leave a `\r` on every
 The `windows` job in `.github/workflows/ci.yml` runs on `windows-latest`. It runs the platform layer, installer
 (`lib/cos_setup/tests`) and training suites, installs with `install.ps1` (the CPU build and the 2B model), and asks
 the model a question through `qwen-server` and `cos`. It also checks that the commands are `.exe` programs, that Node
-starts `~/.local/bin/qwen-server` by that extensionless path, and that Pi has a bash. The `msi` job builds the package from
+starts `~/.local/bin/qwen-server` by that extensionless path, and that Pi has a bash. It then runs the extensions'
+tests (`tests/windows/extensions.ps1`) under COS's Node, reporting failures without failing the job: the cartridges,
+desktop, training and voice test files load modules by absolute path, set `HOME` alone, or fake commands with shell
+scripts, none of which work on Windows. The `msi` job builds the package from
 `packaging/windows/cos.wxs` with WiX 5, installs it silently, checks its files and shortcuts, runs the installed
 `install.ps1 -DryRun`, and uninstalls it. On Linux, `lib/cos_setup/tests` also checks that the Windows
 installer's profiles match `lib/catalog.sh`'s for every model in the catalogue.
