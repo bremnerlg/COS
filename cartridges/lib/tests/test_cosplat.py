@@ -1,0 +1,171 @@
+"""Tests for cosplat, run on Linux and Windows alike: python -m unittest discover -s tests -t . (in cartridges/lib)."""
+import os, shutil, subprocess, sys, tempfile, time, unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import cosplat  # noqa: E402
+
+ODD_NAME = "dir with spaces é"     # every path test runs under a folder name with a space and a non-ASCII letter
+WAIT_SECONDS = 10                  # the longest a test waits for a child process to start or stop
+# a child that holds a lock until it is killed, then reports whether it got it; argv: cosplat folder, lock file
+HOLD_LOCK = ("import sys, time; sys.path.insert(0, sys.argv[1]); import cosplat\n"
+             "fh = open(sys.argv[2], 'a')\n"
+             "print('locked' if cosplat.lock_file(fh, blocking=False) else 'busy', flush=True)\n"
+             "time.sleep(60)\n")
+
+
+def wait_until(check):
+    """Poll check() until it is true or WAIT_SECONDS pass; returns its last value."""
+    end = time.time() + WAIT_SECONDS
+    while time.time() < end:
+        if check():
+            return True
+        time.sleep(0.05)
+    return check()
+
+
+class CosplatTest(unittest.TestCase):
+    """cosplat's functions against real files and processes."""
+
+    def setUp(self):
+        """A fresh temporary folder with an awkward name for each test."""
+        self.tmp = tempfile.mkdtemp()
+        self.dir = os.path.join(self.tmp, ODD_NAME)
+        os.makedirs(self.dir)
+        self.lib = os.path.dirname(os.path.abspath(cosplat.__file__))
+
+    def tearDown(self):
+        """Remove the temporary folder."""
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_env_file_reads_only_key_value_lines(self):
+        """Quoted and bare values are read; comments, lowercase keys and shell code are not."""
+        path = os.path.join(self.dir, "env")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('# comment\nLLAMA_DIR="C:\\Users\\é x\\llama"\nQWEN_PORT=9931\nlower="no"\n$(rm -rf /)\n')
+        self.assertEqual(cosplat.env_file(path), {"LLAMA_DIR": "C:\\Users\\é x\\llama", "QWEN_PORT": "9931"})
+        self.assertEqual(cosplat.env_file(os.path.join(self.dir, "missing")), {})
+
+    def test_setting_prefers_environment_then_file_then_default(self):
+        """The environment wins over the env file, which wins over the default; empty values count as unset."""
+        path = os.path.join(self.dir, "env")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('COS_A="file"\nCOS_B="file"\n')
+        with mock.patch.dict(os.environ, {"COS_A": "env", "COS_B": ""}):
+            self.assertEqual(cosplat.setting("COS_A", "d", path), "env")
+            self.assertEqual(cosplat.setting("COS_B", "d", path), "file")
+            self.assertEqual(cosplat.setting("COS_C", "d", path), "d")
+
+    def test_lock_is_exclusive_across_processes_and_released_by_unlock(self):
+        """A second process cannot take a held lock; it can once the holder unlocks."""
+        path = os.path.join(self.dir, "lock")
+        fh = open(path, "a")
+        self.addCleanup(fh.close)
+        self.assertTrue(cosplat.lock_file(fh, blocking=False))
+
+        def other():
+            p = subprocess.run([sys.executable, "-c", HOLD_LOCK.replace("time.sleep(60)", ""), self.lib, path],
+                               capture_output=True, text=True, timeout=WAIT_SECONDS)
+            return p.stdout.strip()
+
+        self.assertEqual(other(), "busy")
+        cosplat.unlock_file(fh)
+        self.assertEqual(other(), "locked")
+
+    def test_lock_is_released_when_the_holder_is_killed(self):
+        """A killed holder never leaves a stale lock behind."""
+        path = os.path.join(self.dir, "lock")
+        p = subprocess.Popen([sys.executable, "-c", HOLD_LOCK, self.lib, path], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.kill)
+        self.assertEqual(p.stdout.readline().strip(), "locked")
+        fh = open(path, "a")
+        self.addCleanup(fh.close)
+        self.assertFalse(cosplat.lock_file(fh, blocking=False))
+        p.kill()
+        p.wait(WAIT_SECONDS)
+        self.assertTrue(wait_until(lambda: cosplat.lock_file(fh, blocking=False)))
+
+    def test_detached_process_is_alive_until_terminated(self):
+        """spawn_detached starts a process pid_alive sees; terminate(force) ends it."""
+        p = cosplat.spawn_detached([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.assertTrue(cosplat.pid_alive(p.pid))
+        self.assertTrue(cosplat.terminate(p.pid, force=True))
+        p.wait(WAIT_SECONDS)
+        self.assertTrue(wait_until(lambda: not cosplat.pid_alive(p.pid)))
+        self.assertFalse(cosplat.pid_alive(0))
+
+    def test_pids_by_program_finds_a_program_by_its_folder(self):
+        """A program started from a folder is found by that folder's path, and not by another one."""
+        if cosplat.WINDOWS:
+            prog = os.path.join(self.dir, "fakeprog.exe")
+            shutil.copy(os.path.join(os.environ["SystemRoot"], "System32", "ping.exe"), prog)
+            argv = [prog, "-n", "60", "127.0.0.1"]
+        else:
+            prog = os.path.join(self.dir, "fakeprog")
+            os.symlink(sys.executable, prog)
+            argv = [prog, "-c", "import time; time.sleep(60)"]
+        p = subprocess.Popen(argv, stdout=subprocess.DEVNULL)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.assertTrue(wait_until(lambda: p.pid in cosplat.pids_by_program(os.path.join(self.dir, "fake"))))
+        self.assertNotIn(p.pid, cosplat.pids_by_program(os.path.join(self.tmp, "elsewhere")))
+
+    def test_private_dir_is_made_private_and_refuses_shared_folders(self):
+        """A new folder is made; on Linux it is mode 700 and a folder open to others is refused."""
+        path = os.path.join(self.dir, "run")
+        self.assertEqual(cosplat.private_dir(path), path)
+        self.assertTrue(os.path.isdir(path))
+        if not cosplat.WINDOWS:
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o700)
+            shared = os.path.join(self.dir, "shared")
+            os.makedirs(shared)
+            os.chmod(shared, 0o755)
+            with self.assertRaises(OSError):
+                cosplat.private_dir(shared)
+
+    def test_runtime_and_ipc_names_follow_the_system(self):
+        """Linux uses XDG_RUNTIME_DIR sockets; Windows uses LOCALAPPDATA and per-user named pipes."""
+        if cosplat.WINDOWS:
+            self.assertTrue(cosplat.runtime_base().endswith(os.path.join("cos", "run")))
+            self.assertRegex(cosplat.ipc_address("lookupd"), r"^\\\\\.\\pipe\\cos-lookupd-[A-Za-z0-9_-]+$")
+            self.assertEqual(cosplat.exe("llama-server"), "llama-server.exe")
+            self.assertTrue(cosplat.venv_python().endswith(os.path.join("Scripts", "python.exe")))
+        else:
+            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.dir}):
+                self.assertEqual(cosplat.ipc_address("lookupd"), os.path.join(self.dir, "lookupd.sock"))
+            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": ""}):
+                self.assertEqual(cosplat.runtime_base(), f"/tmp/cos-{os.getuid()}")
+            self.assertEqual(cosplat.exe("llama-server"), "llama-server")
+
+    def test_toast_xml_escapes_text_and_offers_the_file(self):
+        """Markup in a title or answer cannot change the toast; the button opens the file's URI."""
+        xml = cosplat.toast_xml('<b>"x"</b> & y', "it's", os.path.join(self.dir, "a.md"))
+        self.assertIn("&lt;b&gt;&quot;x&quot;&lt;/b&gt; &amp; y", xml)
+        self.assertIn("it&apos;s", xml)
+        self.assertIn('activationType="protocol"', xml)
+        self.assertIn("file:///", xml)
+        self.assertNotIn("<actions>", cosplat.toast_xml("t", "b"))
+
+    def test_free_ram_is_a_positive_number(self):
+        """The system reports some free memory."""
+        self.assertGreater(cosplat.free_ram_mib(), 0)
+
+    def test_path_list_uses_the_system_separator(self):
+        """Empty entries are left out."""
+        self.assertEqual(cosplat.path_list("a", "", "b"), "a" + os.pathsep + "b")
+
+    def test_low_priority_runs_the_same_program_more_gently(self):
+        """nice -n 10 on Linux; the below-normal priority class on Windows; the program still runs and exits 0."""
+        argv, extra = cosplat.low_priority([sys.executable, "-c", "pass"])
+        if cosplat.WINDOWS:
+            self.assertEqual(extra, {"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS})
+        else:
+            self.assertEqual((argv[:3], extra), (["nice", "-n", "10"], {}))
+        self.assertEqual(subprocess.run(argv, **extra).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

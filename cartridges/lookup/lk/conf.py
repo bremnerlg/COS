@@ -1,22 +1,12 @@
 """Paths, ports and tunable numbers. Everything mutable is local; indexes and archives are read-only."""
-import glob, json, os, re, stat
+import glob, json, os, sys
 
 HOME = os.path.expanduser("~")
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(ROOT), "lib"))      # cartridges/lib: cosplat, the platform layer
+import cosplat  # noqa: E402
 
-
-def env_file(path=f"{HOME}/.config/cos/env"):
-    """KEY="value" lines of the installer's env file, so a plain shell gets the installed folders and device too."""
-    found = {}
-    try:
-        for line in open(path):
-            m = re.match(r'^([A-Z_][A-Z0-9_]*)="?([^"]*)"?$', line.strip())
-            if m: found[m[1]] = m[2]
-    except OSError:
-        pass
-    return found
-
-
+env_file = cosplat.env_file                     # KEY="value" lines of the installer's env file (~/.config/cos/env)
 _ENV = env_file()
 
 
@@ -27,7 +17,9 @@ def setting(key, default=""):
 
 def llama_dir():
     """The llama.cpp build the installer chose (LLAMA_DIR); without one, the first build found."""
-    builds = sorted(glob.glob(f"{HOME}/.local/opt/llama.cpp-*/*/llama-*/llama-server") + glob.glob(f"{HOME}/.local/opt/llama.cpp-*/*/llama-server"))
+    server = cosplat.exe("llama-server")
+    builds = sorted(glob.glob(os.path.join(HOME, ".local", "opt", "llama.cpp-*", "*", "llama-*", server))
+                    + glob.glob(os.path.join(HOME, ".local", "opt", "llama.cpp-*", "*", server)))
     return setting("LLAMA_DIR", os.path.dirname(builds[0]) if builds else "")
 
 
@@ -45,30 +37,23 @@ def data_folder(key, sub):
 
 ZIMS, INDEX = data_folder("LOOKUP_ZIMS", "kiwix"), data_folder("LOOKUP_INDEX", "index")
 MODELS = setting("LOOKUP_MODELS", f"{HOME}/.local/share/llm-models/lookup")
-STATE = f"{HOME}/.local/state/lookup"
-_XDG = os.environ.get("XDG_RUNTIME_DIR")
-RUN = _XDG or f"/tmp/cos-{os.getuid()}"
-SOCK = f"{RUN}/lookupd.sock"
-SLOT_DIR = f"{RUN}/qwen-server-slots"            # where qwen-server parks a slot's state (its --slot-save-path)
+STATE = os.path.join(HOME, ".local", "state", "lookup")
+RUN = cosplat.runtime_base()                    # $XDG_RUNTIME_DIR or /tmp/cos-<uid>; %LOCALAPPDATA%\cos\run on Windows
+SOCK = cosplat.ipc_address("lookupd")           # lookupd's Unix socket, or its named pipe on Windows
+SLOT_DIR = os.path.join(RUN, "qwen-server-slots")   # where qwen-server parks a slot's state (its --slot-save-path)
 
 
 def ensure_runtime_dir():
-    """Make and verify the runtime folder when XDG_RUNTIME_DIR is unset (a private per-uid /tmp/cos-N fallback),
-    so a local user cannot pre-create it and intercept or forge lookupd requests."""
-    if not _XDG:
-        try: os.mkdir(RUN, 0o700)
-        except FileExistsError: pass
-        except OSError as e: raise RuntimeError(f"cannot create private runtime folder {RUN}: {e}")
-        st = os.lstat(RUN)
-        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
-            raise RuntimeError(f"unsafe runtime folder {RUN}: must be owned by you, mode 700, not a link")
-    else:
-        try: os.makedirs(RUN, mode=0o700, exist_ok=True)
-        except OSError as e: raise RuntimeError(f"cannot use runtime folder {RUN}: {e}")
-        st = os.lstat(RUN)
-        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
-            raise RuntimeError(f"unsafe runtime folder {RUN}: must be a directory owned by you")
-    return RUN
+    """Make and verify the runtime folder (cosplat.runtime_dir), so a local user cannot pre-create it and intercept
+    or forge lookupd requests.
+
+    Raises:
+        RuntimeError: the folder cannot be made or is not private to this user.
+    """
+    try:
+        return cosplat.runtime_dir()
+    except OSError as e:
+        raise RuntimeError(f"unsafe runtime folder {RUN}: {e}")
 CONVERSATION_SLOT = 0                            # the model server's only slot, which holds the Pi conversation
 PARK_LOCK = f"{STATE}/park.lock"                # one lookup at a time parks the conversation (not in a shared /tmp)
 LLAMA = llama_dir()

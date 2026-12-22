@@ -26,6 +26,8 @@ and it trains only while no other job does (paths.WORKER_LOCK).
 """
 import json, os, sys
 
+import cosplat
+
 from . import dataset, deploy, evalgate, fixes, hints, jobs, paths, server, store
 
 MIN_EXAMPLES = 8          # training rows needed before an adapter can learn anything but the few answers it saw
@@ -92,12 +94,7 @@ def record(**changes):
 def alive(d):
     """True while the process that runs the /train recorded in D is still running."""
     pid = d.get("pid")
-    if not isinstance(pid, int) or pid <= 0: return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True                                                  # running (PermissionError: running as another user)
+    return isinstance(pid, int) and cosplat.pid_alive(pid)
 
 
 def running():

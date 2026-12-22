@@ -250,10 +250,10 @@ class Jobs(TrainCase):
         self.assertTrue(os.path.exists(marker))
 
     def test_a_second_worker_leaves_the_queue_to_the_first(self):
-        import fcntl
+        import cosplat
         os.makedirs(paths.JOBS, exist_ok=True)
         lock = open(paths.WORKER_LOCK, "w")
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        cosplat.lock_file(lock, blocking=False)
         ds = self.make_dataset()
         j = jobs.create("abl", "sft", ds); jobs.queue(j["id"])
         self.assertEqual(jobs.run_queue(), 0)
@@ -261,11 +261,11 @@ class Jobs(TrainCase):
         lock.close()
 
     def test_a_job_left_running_by_a_dead_worker_runs_again_but_not_while_a_worker_trains(self):
-        import fcntl
+        import cosplat
         ds = self.make_dataset()
         j = jobs.create("abl", "sft", ds); j["status"] = "running"; jobs.save(j)
         lock = open(paths.WORKER_LOCK, "w")
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        cosplat.lock_file(lock, blocking=False)
         with self.assertRaises(ValueError): jobs.queue(j["id"])                  # a live worker: it is training
         self.assertEqual(jobs.load(j["id"])["status"], "running")
         lock.close()

@@ -1,33 +1,47 @@
 """Start, stop and check the helper services (lookupd, reranker, query embedder) and the existing model server."""
-import fcntl, os, signal, socket, subprocess, time
+import json, os, subprocess, time
 from contextlib import contextmanager
 
 from . import conf, net
+from .conf import cosplat
 
 LOG = f"{conf.STATE}/log"
+PROCS = os.path.join(conf.STATE, "procs")      # NAME.json: the pid and argv of each helper this module started
+LOOKUPD = os.path.join(conf.ROOT, "bin", cosplat.exe("lookupd"))
 
 
 def _spawn(argv, log, env=None, name=None):
+    """Start a helper detached from the terminal, its output in LOG/log, and record it in PROCS/NAME.json.
+
+    On Linux argv[0] is given its own name (NAME): the helpers are found again by their command line (_pids), and
+    qwen-server finds and stops its model by matching its folder in the command line, so the helpers must not match.
+    Windows shows only the program's path, so the record is what tells the helpers apart there.
+    """
     os.makedirs(LOG, exist_ok=True)
+    os.makedirs(PROCS, exist_ok=True)
     with open(f"{LOG}/{log}", "wb") as f:
-        # argv[0] is given its own name: qwen-server finds (and kills) its model by matching its directory in the command line
-        return subprocess.Popen([name or argv[0]] + argv[1:], executable=argv[0], stdout=f, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, start_new_session=True, env=env)
+        p = cosplat.spawn_detached([name or argv[0]] + argv[1:], executable=argv[0], stdout=f,
+                                   stderr=subprocess.STDOUT, env=env)
+    with open(os.path.join(PROCS, f"{name or os.path.basename(argv[0])}.json"), "w", encoding="utf8") as f:
+        json.dump({"pid": p.pid, "argv": argv}, f)
+    return p
 
 
 def lookupd_up():
+    """Whether lookupd answers on its socket (or named pipe)."""
     try:
         conf.ensure_runtime_dir()
-        s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(conf.SOCK); s.close()
+        cosplat.ipc_connect(conf.SOCK, 2).close()
         return True
     except (OSError, RuntimeError):
         return False
 
 
 def start_lookupd():
+    """Start lookupd unless it already answers; raises RuntimeError when it does not come up within 30 s."""
     conf.ensure_runtime_dir()
     if lookupd_up(): return
-    p = _spawn([f"{conf.ROOT}/bin/lookupd", "--sources", f"{conf.ROOT}/sources.tsv", "--zim-dir", conf.ZIMS, "--index-dir", conf.INDEX,
+    p = _spawn([LOOKUPD, "--sources", f"{conf.ROOT}/sources.tsv", "--zim-dir", conf.ZIMS, "--index-dir", conf.INDEX,
                 "--socket", conf.SOCK, "--idle", "90"], "lookupd.log")
     for _ in range(150):
         if lookupd_up(): return
@@ -37,6 +51,7 @@ def start_lookupd():
 
 
 def free_vram():
+    """Free memory on the first NVIDIA GPU in MiB, or 0 without nvidia-smi."""
     try:
         return int(subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5).stdout.split()[0])
     except Exception:
@@ -58,16 +73,44 @@ def gpu_need(model):
         return 300
 
 
+def _record(name):
+    """The pid and argv _spawn recorded for helper NAME, or None."""
+    try:
+        with open(os.path.join(PROCS, f"{name}.json"), encoding="utf8") as f:
+            r = json.load(f)
+        return int(r["pid"]), list(r["argv"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def _pids(name):
-    out = subprocess.run(["pgrep", "-f", f"^{name} "], capture_output=True, text=True).stdout.split()
-    return [int(x) for x in out]
+    """The running helpers called NAME (a helper name such as lookup-rerank, or lookupd's path).
+
+    Linux: every process whose command line starts with NAME, so a helper left by another run is found too.
+    Windows: the process recorded for NAME, while it still runs the recorded program.
+    """
+    if not cosplat.WINDOWS:
+        return [p for p in cosplat.pids_by_program(name) if _cmdline(p)[:1] == [name]]
+    rec = _record(os.path.basename(name) if os.path.isabs(name) else name)
+    if rec and cosplat.pid_alive(rec[0]) and rec[0] in cosplat.pids_by_program(rec[1][0]):
+        return [rec[0]]
+    return []
+
+
+def _cmdline(pid):
+    """A Linux process's command line as a list, or [] when it cannot be read."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return f.read().decode(errors="replace").split("\0")
+    except OSError:
+        return []
 
 
 def llama_argv(model, port, extra, gpu):
     """A helper llama-server: no prompt cache (rerank and embedding requests never share a prompt, and the default
     cache reserves gigabytes of RAM); off the GPU it uses no device at all (CUDA_VISIBLE_DEVICES alone does not hide a
     Vulkan GPU, which then still takes memory and work)."""
-    argv = [f"{conf.LLAMA}/llama-server", "-m", f"{conf.MODELS}/{model}", "-ngl", "99" if gpu else "0", "--host", "127.0.0.1", "--port", str(port),
+    argv = [os.path.join(conf.LLAMA, cosplat.exe("llama-server")), "-m", f"{conf.MODELS}/{model}", "-ngl", "99" if gpu else "0", "--host", "127.0.0.1", "--port", str(port),
             "--cache-ram", "0"]
     if gpu and conf.LLAMA_DEVICE: argv += ["--device", conf.LLAMA_DEVICE]
     if not gpu: argv += ["--device", "none", "-t", "4"]
@@ -75,12 +118,15 @@ def llama_argv(model, port, extra, gpu):
 
 
 def _llama(name, model, port, extra, gpu):
-    env = dict(os.environ, LD_LIBRARY_PATH=conf.LLAMA)
+    """Start helper llama-server NAME on PORT with MODEL, on the GPU or off it."""
+    env = dict(os.environ)
+    if not cosplat.WINDOWS: env["LD_LIBRARY_PATH"] = conf.LLAMA     # Windows finds the DLLs beside the program
     if not gpu: env["CUDA_VISIBLE_DEVICES"] = ""
     return _spawn(llama_argv(model, port, extra, gpu), f"{name}.log", env, name)
 
 
 def _wait(p, port):
+    """Wait up to 60 s for the helper P to answer on PORT; False when it ends or does not answer."""
     for _ in range(120):
         if net.healthy(port): return True
         if p.poll() is not None: return False
@@ -94,10 +140,10 @@ RR = {"model": None, "gpu": True}
 def _rr_state():
     """Which reranker is running: (model file, on gpu) or (None, False)."""
     for pid in _pids("lookup-rerank"):
+        a = _record("lookup-rerank")[1] if cosplat.WINDOWS else _cmdline(pid)
         try:
-            a = open(f"/proc/{pid}/cmdline").read().split("\0")
             return os.path.basename(a[a.index("-m") + 1]), a[a.index("-ngl") + 1] != "0"
-        except (OSError, ValueError):
+        except (ValueError, IndexError):
             pass
     return None, False
 
@@ -121,6 +167,7 @@ def start_rerank(model=None):
 
 
 def start_embed():
+    """Start the query embedder (always on the CPU) unless it already answers."""
     if net.healthy(conf.EMBED) and _pids("lookup-embedq"): return
     stop("lookup-embedq")
     p = _llama("lookup-embedq", conf.EMBED_MODEL, conf.EMBED, ["--embedding", "--pooling", "mean", "--embd-normalize", "2", "-c", "2048", "-ub", "512", "-np", "4"], False)
@@ -128,21 +175,19 @@ def start_embed():
 
 
 def start_llm():
+    """Start the model server through qwen-server unless it already answers."""
     if net.healthy(conf.LLM): return
-    r = subprocess.run([f"{conf.HOME}/.local/bin/qwen-server", "start"], capture_output=True, text=True, timeout=400)
+    r = subprocess.run([os.path.join(conf.HOME, ".local", "bin", cosplat.exe("qwen-server")), "start"], capture_output=True, text=True, timeout=400)
     if not net.healthy(conf.LLM, 5): raise RuntimeError("model server did not start: " + (r.stdout + r.stderr).strip()[-300:])
 
 
 def stop(name):
-    for pid in _pids(name):
-        try: os.kill(pid, signal.SIGTERM)
-        except OSError: pass
+    """Stop helper NAME: politely, then by force after 4 s."""
+    for pid in _pids(name): cosplat.terminate(pid)
     for _ in range(40):
         if not _pids(name): return
         time.sleep(0.1)
-    for pid in _pids(name):
-        try: os.kill(pid, signal.SIGKILL)
-        except OSError: pass
+    for pid in _pids(name): cosplat.terminate(pid, force=True)
 
 
 def _slot(action, name):
@@ -194,7 +239,7 @@ def conversation_parked():
     name = f"lookup-{os.getpid()}.bin"
     os.makedirs(os.path.dirname(conf.PARK_LOCK), exist_ok=True)
     with open(conf.PARK_LOCK, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)                     # released when the file closes, also on SIGTERM's exit
+        cosplat.lock_file(lock)                              # released when the file closes, also on SIGTERM's exit
         saved = net.healthy(conf.LLM) and _slot("save", name)
         PARKED["now"] = bool(saved)
         try:
@@ -208,6 +253,7 @@ def conversation_parked():
 
 
 def ensure(llm=True, rerank=None):
+    """Start everything a lookup needs: lookupd, the model server (unless llm is false), embedder and reranker."""
     start_lookupd()
     if llm: start_llm()          # before the reranker: the large model must get its memory first
     start_embed()
@@ -215,13 +261,13 @@ def ensure(llm=True, rerank=None):
 
 
 def stop_all():
+    """Stop the reranker, the embedder and lookupd (the model server is qwen-server's)."""
     for n in ("lookup-rerank", "lookup-embedq"): stop(n)
-    for pid in _pids(f"{conf.ROOT}/bin/lookupd"):
-        try: os.kill(pid, signal.SIGTERM)
-        except OSError: pass
+    for pid in _pids(LOOKUPD): cosplat.terminate(pid)
 
 
 def status():
+    """Print which services run, the free GPU memory and lookupd's sources."""
     m, gpu = _rr_state()
     rows = [("model server", net.healthy(conf.LLM), f"port {conf.LLM}"), ("lookupd", lookupd_up(), conf.SOCK),
             ("reranker", net.healthy(conf.RERANK), f"{m} on {'GPU' if gpu else 'CPU'}" if m else ""), ("query embedder", net.healthy(conf.EMBED), conf.EMBED_MODEL)]

@@ -9,7 +9,9 @@ Local jobs run one at a time from a queue, the way cos-job runs research: a work
 queued job. Training needs the whole GPU, so the worker stops the model server first (the caller asked the person) and
 starts the same profile again afterwards.
 """
-import fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, zipfile
+import hashlib, json, os, shutil, subprocess, sys, tempfile, zipfile
+
+import cosplat
 
 from . import dataset, hints, paths, server, store
 
@@ -96,10 +98,15 @@ def create(slot, method, ds_id, target="local", manifest=None, **kw):
     return job
 
 
+def venv_file():
+    """Where the trainer venv's python is (bin/python, or Scripts\\python.exe on Windows), made or not."""
+    return os.path.join(paths.VENV, "Scripts", "python.exe") if cosplat.WINDOWS else os.path.join(paths.VENV, "bin", "python")
+
+
 def venv_python():
     """The trainer venv's python, or "" when the venv is not ready yet. A completed environment (marker written after
     its pinned packages installed) or a legacy environment with the key packages present counts as ready."""
-    p = os.path.join(paths.VENV, "bin", "python")
+    p = venv_file()
     if not os.access(p, os.X_OK): return ""
     if os.path.isfile(os.path.join(paths.VENV, ".ready")): return p
     import glob
@@ -125,7 +132,7 @@ def make_venv(log=log_stderr):
     except OSError: pass
     # --clear: a half-made environment (an install that failed) is made again, never refused for being there
     steps = [["uv", "venv", "--clear", "--python", PYTHON_VERSION, paths.VENV],
-             ["uv", "pip", "install", "--python", os.path.join(paths.VENV, "bin", "python"), "--require-hashes",
+             ["uv", "pip", "install", "--python", venv_file(), "--require-hashes",
               "-r", REQUIREMENTS]]
     for cmd in steps:
         if subprocess.run(cmd, stdout=sys.stderr).returncode != 0:          # stdout stays free for --json output
@@ -162,8 +169,7 @@ def queue(jid):
 
 def spawn_cli(*args):
     """Run cos-train ARGS in a new session that outlives the caller, with no terminal; returns its Popen."""
-    return subprocess.Popen([sys.executable, "-B", "-m", "ct.cli", *args], cwd=ROOT, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return cosplat.spawn_detached([sys.executable, "-B", "-m", "ct.cli", *args], cwd=ROOT)
 
 
 def start_worker(detach=True):
@@ -183,12 +189,9 @@ def run_queue():
         if waiting:
             announce(run_one(waiting[0]["id"]))
             continue
-        fcntl.flock(lock, fcntl.LOCK_UN)
+        cosplat.unlock_file(lock)
         if not any(j["status"] == "queued" for j in all_jobs()): return 0
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return 0
+        if not cosplat.lock_file(lock, blocking=False): return 0
 
 
 def announce(job):
@@ -201,16 +204,12 @@ def announce(job):
 
 
 def notify(title, body):
-    """A desktop notification (never blocks)."""
-    try:
-        subprocess.Popen(["notify-send", "-a", "COS", title, body], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError:
-        pass
+    """A desktop notification (never blocks): notify-send on Linux, a toast on Windows."""
+    cosplat.notify(title, body)
 
 
 def run_one(jid, trainer=None):
-    """Train one queued job: stop the model server, run the trainer under nice, keep the adapter and start the server's
+    """Train one queued job: stop the model server, run the trainer at low priority, keep the adapter and start the server's
     profile again; returns the job (the caller tells the person). trainer(job_dir, log_file) -> exit code replaces the
     venv run (tests)."""
     job = load(jid)
@@ -233,9 +232,10 @@ def run_one(jid, trainer=None):
             compile_dir = os.path.join(paths.STATE, "compiled_cache")
             os.makedirs(compile_dir, exist_ok=True)
             env = {**os.environ, "UNSLOTH_COMPILE_LOCATION": compile_dir}
+            argv, extra = cosplat.low_priority([venv_python() or sys.executable, RUNNER, d])
             with open(log_file, "w") as log:
-                code = subprocess.run(["nice", "-n", "10", venv_python() or "python3", RUNNER, d], cwd=d, stdin=subprocess.DEVNULL,
-                                      stdout=log, stderr=subprocess.STDOUT, env=env).returncode
+                code = subprocess.run(argv, cwd=d, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                      env=env, **extra).returncode
     except Exception as e:                                         # a crashed trainer fails the job and still restarts the server
         code = 1
         exception_error = f"{type(e).__name__}: {e}"

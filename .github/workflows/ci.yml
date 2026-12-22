@@ -1,6 +1,8 @@
 # CI and releases.
 # Every push to main and every pull request runs the test suite on each distro family the installer supports
-# (tests/containers.sh, one job per image) and the extension and Python tests on the host. A pushed tag v* also
+# (tests/containers.sh, one job per image), the extension and Python tests on the host, and the platform layer, Python
+# and extension tests on Windows (tests/ci_report.py annotates each failing suite). A push to a windows-* branch runs
+# the same jobs, so the Windows port is tested before it is merged. A pushed tag v* also
 # builds the release: cos-<version>.tar.gz (the tagged tree from git archive) and SHA256SUMS, checks that the
 # unpacked tarball installs without git, and publishes both on a GitHub Release. Tags with a "-" (v1.2.0-rc1) are
 # marked as pre-releases. docs/INSTALL.md ("Releases") describes the process.
@@ -8,7 +10,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, "windows-*"]
     tags: ["v*"]
   pull_request:
 
@@ -75,6 +77,33 @@ jobs:
       - name: Desktop tests
         working-directory: cartridges/desktop
         run: python3 -m unittest discover -s tests -t .
+      - name: Platform layer and training tests
+        run: python3 tests/ci_report.py unittest cartridges/lib cartridges/train
+
+  windows:
+    name: Windows tests
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - id: pins
+        run: grep -E '^(NODE_VERSION|PYTHON_MIN)=' manifests/versions.env >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ steps.pins.outputs.PYTHON_MIN }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ steps.pins.outputs.NODE_VERSION }}
+      - name: Line endings stay LF
+        run: |
+          if git ls-files --eol | grep -v '\.cmd$' | grep -q 'w/crlf'; then
+            git ls-files --eol | grep 'w/crlf' | head; exit 1
+          fi
+      - name: Platform layer, lookup and training tests
+        run: python tests/ci_report.py unittest cartridges/lib cartridges/lookup cartridges/train
 
   release:
     name: release

@@ -1,8 +1,11 @@
-"""Clients: lookupd (Unix socket) and the local model servers (HTTP)."""
-import json, os, socket, threading, urllib.error, urllib.request
+"""Clients: lookupd (a Unix socket, or a named pipe on Windows) and the local model servers (HTTP)."""
+import json, os, threading, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from . import conf
+
+
+LOOKUPD_TIMEOUT = 120      # seconds a lookupd request may take
 
 
 class Lookupd:
@@ -17,10 +20,7 @@ class Lookupd:
                 if f is None:
                     if os.path.dirname(conf.SOCK) == conf.RUN:
                         conf.ensure_runtime_dir()
-                    s = socket.socket(socket.AF_UNIX)
-                    s.settimeout(120)
-                    s.connect(conf.SOCK)
-                    f = self._local.f = s.makefile("rwb")
+                    f = self._local.f = conf.cosplat.ipc_connect(conf.SOCK, LOOKUPD_TIMEOUT)
                 f.write(line.encode("utf8", "replace")); f.flush()
                 raw = f.readline()
                 if not raw: raise ConnectionError("lookupd closed the connection")

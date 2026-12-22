@@ -1,6 +1,8 @@
 """/train: /bad reasons compiled into fixed answers, the plan (slot, counts, method), and the whole cycle with a fake
 model, trainer, evaluation and deployment: deployed only when the evaluation passed, the server put back otherwise."""
-import fcntl, io, json, os, urllib.error
+import io, json, os, urllib.error
+
+import cosplat
 from contextlib import redirect_stdout
 from unittest import mock
 
@@ -129,7 +131,7 @@ class Retrain(TrainCase):
         self.feedback(*self.bad(9))
         os.makedirs(paths.JOBS, exist_ok=True)
         with open(paths.WORKER_LOCK, "w") as held:
-            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            cosplat.lock_file(held, blocking=False)
             d = retrain.run("abl", log=lambda m: None, chat=self.chat(), trainer=self.fail)
         self.assertEqual(d["stage"], "failed")
         self.assertIn("another training job is running", d["error"])
@@ -137,7 +139,7 @@ class Retrain(TrainCase):
     def test_one_train_at_a_time(self):
         os.makedirs(paths.STATE, exist_ok=True)
         with open(paths.RETRAIN_LOCK, "w") as held:
-            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            cosplat.lock_file(held, blocking=False)
             self.assertTrue(retrain.running())
             with self.assertRaises(RuntimeError): retrain.run("abl", log=lambda m: None, chat=self.chat())
         self.assertFalse(retrain.running())

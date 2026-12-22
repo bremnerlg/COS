@@ -12,12 +12,28 @@ books-index adds it to kb, so later questions find it. A desktop notification sa
 The model server answers one request at a time, so questions asked in COS while a job runs wait for the job's
 current step. Job files are kept in ~/.local/state/cos/jobs/.
 """
-import fcntl, itertools, json, os, re, subprocess, sys, time
+import itertools, json, os, re, subprocess, sys, time
+
+
+def find_lib():
+    """cartridges/lib, which holds cosplat (the platform layer): beside this script in the repository, else the
+    installed copy in ~/.local/share/cartridges/lib."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for d in (os.path.join(here, os.pardir, "cartridges", "lib"),
+              os.path.join(os.path.expanduser("~"), ".local", "share", "cartridges", "lib")):
+        if os.path.isfile(os.path.join(d, "cosplat.py")):
+            return d
+    sys.exit(f"{os.path.basename(__file__)}: cosplat.py is missing: re-run the installer")
+
+
+sys.path.insert(0, find_lib())
+import cosplat  # noqa: E402
+
 
 HOME = os.path.expanduser("~")
 STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state"), "cos", "jobs")
-COS = os.environ.get("COS_JOB_COS") or os.path.join(HOME, ".local/bin/cos")
-BOOKS_INDEX = os.path.join(HOME, ".local/bin/books-index")
+COS = os.environ.get("COS_JOB_COS") or os.path.join(HOME, ".local", "bin", cosplat.exe("cos"))
+BOOKS_INDEX = os.path.join(HOME, ".local", "bin", cosplat.exe("books-index"))
 ENV_FILE = os.path.join(HOME, ".config/cos/env")
 JOB_TIMEOUT = int(os.environ.get("COS_JOB_TIMEOUT", 30 * 60))
 NOTEBOOK = "COS notebook"
@@ -99,13 +115,7 @@ def save_note(jid, question, answer):
 
 def notify(title, body, note=None):
     """A desktop notification; with a note, its Open note action opens it. Never blocks the queue."""
-    script = 'a=$(notify-send -a COS -A open="Open note" "$1" "$2"); [ "$a" = open ] && [ -n "$3" ] && xdg-open "$3"' \
-        if note else 'notify-send -a COS "$1" "$2"'
-    try:
-        subprocess.Popen(["sh", "-c", script, "sh", title, body, note or ""], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError:
-        pass
+    cosplat.notify(title, body, note)
 
 
 def run_one(jid):
@@ -158,21 +168,17 @@ def run_queue():
     started a worker that found the lock taken and exited, so this one runs it."""
     os.makedirs(STATE, exist_ok=True)
     lock = open(os.path.join(STATE, "worker.lock"), "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+    if not cosplat.lock_file(lock, blocking=False):
         return 0
     while True:
         waiting = queued()
         if waiting:
             run_one(waiting[0])
             continue
-        fcntl.flock(lock, fcntl.LOCK_UN)
+        cosplat.unlock_file(lock)
         if not queued():
             return 0
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if not cosplat.lock_file(lock, blocking=False):
             return 0                                                # a newer worker took the queue
 
 
@@ -190,8 +196,7 @@ def add(question):
             continue
     write(os.path.join(job_dir(jid), "question"), question + "\n")
     write(os.path.join(job_dir(jid), "state"), "queued")
-    subprocess.Popen([sys.executable, os.path.abspath(__file__), "run"], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    cosplat.spawn_detached([sys.executable, os.path.abspath(__file__), "run"])
     print(jid)
     return 0
 

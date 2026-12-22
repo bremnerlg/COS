@@ -1,5 +1,7 @@
 """Append-only JSON-lines files: training's state is a log of records, never rewritten in place except to forget one."""
-import fcntl, json, os, time
+import json, os, time
+
+import cosplat
 
 
 def read(path):
@@ -39,12 +41,9 @@ def try_lock(path):
     also when the process dies), or None when another process holds it."""
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     f = open(path, "a")
-    try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        f.close()
-        return None
-    return f
+    if cosplat.lock_file(f, blocking=False): return f
+    f.close()
+    return None
 
 
 def held(path):

@@ -1,3 +1,17 @@
+# Every text file is checked out with LF line endings, also on Windows: the TSV manifests, profiles and chat
+# templates are parsed line by line, and a CRLF checkout would leave a "\r" on every value.
+* text=auto eol=lf
+*.ps1 text eol=lf
+*.cmd text eol=crlf
+*.png binary
+*.jpg binary
+*.ico binary
+*.gguf binary
+*.zim binary
+*.zip binary
+*.wav binary
+*.ansi -text
+
 # Left out of release tarballs (git archive): CI configuration only. Tests and docs ship, since the docs
 # point users to tests/run.sh.
 .github export-ignore
