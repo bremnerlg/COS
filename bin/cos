@@ -1,32 +1,77 @@
-#!/usr/bin/env bash
-# cos: COS, the Central Operating System. Starts the local model server if needed, then runs COS's own Pi (installed
-# by install.sh in ~/.local/share/cos/pi) on COS's own Pi folder (~/.local/share/cos/agent), with any arguments.
-# `cos tour` runs cos-tour, the interactive tour of COS's features.
-# A Pi of your own, its pi command and its ~/.pi/agent, is neither used nor changed.
-# COS_AGENT_DIR=DIR cos runs on another Pi folder (cart-eval --agent-dir compares configurations this way).
-set -euo pipefail
-given=${COS_AGENT_DIR:-}
-[ -f "$HOME/.config/cos/env" ] && . "$HOME/.config/cos/env"
-if [ "${1:-}" = tour ] || [ "${1:-}" = tutorial ]; then
-  shift
-  exec "$HOME/.local/bin/cos-tour" "$@"
-fi
-pi=${COS_PI:-$HOME/.local/share/cos/pi/bin/pi}
-[ -x "$pi" ] || { echo "cos: COS's Pi is not installed ($pi): run install.sh" >&2; exit 1; }
-export PI_CODING_AGENT_DIR=${given:-${COS_AGENT_DIR:-$HOME/.local/share/cos/agent}}
-export PATH="$HOME/.local/share/cartridges/bin:${COS_NODE:+$COS_NODE:}$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
-# --version/--help only print Pi's banner; do not wait for the model server to load (or fail on it)
-start_server=1
-for arg in "$@"; do
-  case "$arg" in --version|-v|--help|-h) start_server=0 ;; esac
-done
-if [ "$start_server" = 1 ]; then
-  if out=$(qwen-server start 2>&1); then
-    :
-  else
-    rc=$?
-    printf '%s\n' "${out:-cos: qwen-server failed to start (exit $rc)}" >&2
-    exit 1
-  fi
-fi
-exec "$pi" "$@"
+#!/usr/bin/env python3
+"""cos: COS, the Central Operating System. Starts the local model server if needed, then runs COS's own Pi (installed
+by the installer in ~/.local/share/cos/pi) on COS's own Pi folder (~/.local/share/cos/agent), with any arguments.
+`cos tour` runs cos-tour, the interactive tour of COS's features. Linux and Windows.
+A Pi of your own, its pi command and its ~/.pi/agent, is neither used nor changed.
+COS_AGENT_DIR=DIR cos runs on another Pi folder (cart-eval --agent-dir compares configurations this way).
+"""
+import json, os, subprocess, sys
+
+
+def find_lib():
+    """cartridges/lib, which holds cosplat (the platform layer): beside this script in the repository, else the
+    installed copy in ~/.local/share/cartridges/lib."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for d in (os.path.join(here, os.pardir, "cartridges", "lib"),
+              os.path.join(os.path.expanduser("~"), ".local", "share", "cartridges", "lib")):
+        if os.path.isfile(os.path.join(d, "cosplat.py")):
+            return d
+    sys.exit(f"{os.path.basename(__file__)}: cosplat.py is missing: re-run the installer")
+
+
+sys.path.insert(0, find_lib())
+import cosplat  # noqa: E402
+
+PI_DIR = cosplat.home(".local", "share", "cos", "pi")
+NO_SERVER_ARGS = {"--version", "-v", "--help", "-h"}     # these only print Pi's banner: no model server is needed
+PI_PACKAGE = os.path.join("node_modules", "@earendil-works", "pi-coding-agent")
+
+
+def pi_command():
+    """How COS's Pi is started: COS_PI or its prefix's bin/pi on Linux; node with Pi's script on Windows (Node will not
+    start a .cmd without a shell). Exits with the installer hint when it is missing."""
+    if not cosplat.WINDOWS:
+        pi = cosplat.setting("COS_PI", os.path.join(PI_DIR, "bin", "pi"))
+        if not os.access(pi, os.X_OK):
+            sys.exit(f"cos: COS's Pi is not installed ({pi}): run install.sh")
+        return [pi]
+    package = os.path.join(PI_DIR, PI_PACKAGE)
+    try:
+        with open(os.path.join(package, "package.json"), encoding="utf-8") as f:
+            script = os.path.join(package, json.load(f)["bin"]["pi"])
+    except (OSError, ValueError, KeyError):
+        sys.exit(f"cos: COS's Pi is not installed ({package}): run install.ps1")
+    node = os.path.join(cosplat.setting("COS_NODE", ""), "node.exe")
+    return [node if os.path.isfile(node) else "node", script]
+
+
+def start_server():
+    """Start the model server (qwen-server start); on failure print why and exit 1."""
+    if cosplat.WINDOWS: argv = [sys.executable, cosplat.home(".local", "bin", "qwen-server"), "start"]
+    else: argv = ["qwen-server", "start"]
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True)
+    except OSError as e:
+        sys.exit(f"cos: qwen-server failed to start ({e})")
+    if p.returncode != 0:
+        out = (p.stdout + p.stderr).strip()
+        sys.exit(out or f"cos: qwen-server failed to start (exit {p.returncode})")
+
+
+def main(args):
+    """Run COS: the tour, or the model server and then Pi with ARGS."""
+    if args[:1] in (["tour"], ["tutorial"]):
+        tour = cosplat.home(".local", "bin", "cos-tour")
+        cosplat.replace_process(([sys.executable] if cosplat.WINDOWS else []) + [tour, *args[1:]])
+    pi = pi_command()
+    env = dict(os.environ)
+    env["PI_CODING_AGENT_DIR"] = cosplat.setting("COS_AGENT_DIR", cosplat.home(".local", "share", "cos", "agent"))
+    env["PATH"] = cosplat.path_list(cosplat.cartridges_dir("bin"), cosplat.setting("COS_NODE", ""),
+                                    cosplat.home(".cargo", "bin"), cosplat.home(".local", "bin"), env.get("PATH", ""))
+    os.environ["PATH"] = env["PATH"]                     # qwen-server is found the way Pi's tools find it
+    if not NO_SERVER_ARGS & set(args): start_server()
+    cosplat.replace_process([*pi, *args], env=env)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

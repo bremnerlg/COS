@@ -10,12 +10,12 @@ Exits 1 when any suite failed. Standard library only (it also runs on the Window
 import os, re, subprocess, sys
 
 REPORT_CHARS = 6000          # most characters of a failing suite's output put in its annotation
-FAILURE_LINE = re.compile(r"^(?:FAIL|ERROR): |^not ok |^\s+(?:error|expected|actual|AssertionError|\w+Error):", re.M)
+FAILURE_LINE = re.compile(r"^(?:FAIL|ERROR): .*$|^not ok .*$|^\w*(?:Error|Exception)\b.*$", re.M)
 
 
 def annotate(title, text):
     """Print a GitHub error annotation (its message escaped as the workflow commands require)."""
-    msg = text[-REPORT_CHARS:].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    msg = text[:REPORT_CHARS].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
     print(f"::error title={title}::{msg}", flush=True)
 
 
@@ -25,7 +25,7 @@ def run(title, argv, cwd):
     out = p.stdout + p.stderr
     print(f"::group::{title} (exit {p.returncode})\n{out}\n::endgroup::", flush=True)
     if p.returncode == 0: return True
-    names = "\n".join(m.group(0).strip() for m in FAILURE_LINE.finditer(out))
+    names = "\n".join(dict.fromkeys(m.group(0).strip()[:300] for m in FAILURE_LINE.finditer(out)))
     annotate(title, f"{names}\n----\n{out[-REPORT_CHARS // 2:]}")
     return False
 

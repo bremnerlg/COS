@@ -1,173 +1,333 @@
-#!/usr/bin/env bash
-# Local model server: llama-server on :9931 running one profile from ~/.local/share/llm-models/profiles, on the
-# llama.cpp build and device the installer chose (LLAMA_DIR, LLAMA_DEVICE in ~/.config/cos/env).
-# (Direct llama-server instead of the router: the router keeps generating after a client disconnects,
-#  which blocked the GPU for minutes after every Esc/timeout; llama-server stops within ~1 s.)
-#
-# Usage: qwen-server start [PROFILE]   start (default profile: core); no-op if already running
-#        qwen-server switch PROFILE    restart with another profile (e.g. core, fast, abl, uabl, tuned-NAME)
-#        qwen-server stop | restart | status | profiles | log
-#        qwen-server idle [SECONDS]    wait until no request is being processed (exit 1 if still busy)
-#
-# Profile files: one "flag value" or "flag" per line -> --flag value. Optional directives:
-#   # require-free-vram-mib N      # require-free-ram-mib N
-# A profile with a "lora PATH" line always gets --no-cache-prompt and --cache-ram 0: llama.cpp can reuse a mismatched
-# cached prefix with a LoRA adapter and repeat an earlier answer.
-#
-# The server takes requests only with the key in ~/.config/cos/server.key (made on the first start, readable by this
-# user only), so web pages in a browser cannot use it; /health stays open. Clients send "Authorization: Bearer KEY".
-set -euo pipefail
+#!/usr/bin/env python3
+"""Local model server: llama-server on :9931 running one profile from ~/.local/share/llm-models/profiles, on the
+llama.cpp build and device the installer chose (LLAMA_DIR, LLAMA_DEVICE in ~/.config/cos/env). Linux and Windows.
+(Direct llama-server instead of the router: the router keeps generating after a client disconnects, which blocked the
+GPU for minutes after every Esc/timeout; llama-server stops within ~1 s.)
 
-[ -f "$HOME/.config/cos/env" ] && . "$HOME/.config/cos/env"
-LLAMA_DIR="${LLAMA_DIR:-$HOME/.local/opt/llama.cpp-b12580/cuda/llama-b12580}"
-PROFILES="$HOME/.local/share/llm-models/profiles"
-PORT="${QWEN_PORT:-9931}"
-STATE="${XDG_STATE_HOME:-$HOME/.local/state}/qwen-server"
-PIDFILE="$STATE/pid"; LOG="$STATE/server.log"; PROFFILE="$STATE/profile"
-# where a slot's state is parked while another job (a lookup) uses the model; in RAM, and private to this user.
-# Without XDG_RUNTIME_DIR the fallback is the private per-uid /tmp/cos-<uid>, matching lookup's SLOT_DIR.
-SLOTS_RUNTIME="${XDG_RUNTIME_DIR:-/tmp/cos-$(id -u)}"
-SLOTS="$SLOTS_RUNTIME/qwen-server-slots"
-KEYFILE="${COS_SERVER_KEY:-$HOME/.config/cos/server.key}"
-DEFAULT_PROFILE=core
-[[ -f "$PROFILES/core.conf" ]] || DEFAULT_PROFILE=$(ls "$PROFILES" 2>/dev/null | sed -n 's/\.conf$//p' | head -1 || true)
-mkdir -p "$STATE"
+Usage: qwen-server start [PROFILE]   start (default profile: core); no-op if already running
+       qwen-server switch PROFILE    restart with another profile (e.g. core, fast, abl, uabl, tuned-NAME)
+       qwen-server stop | restart | status | profiles | log
+       qwen-server idle [SECONDS]    wait until no request is being processed (exit 1 if still busy)
 
-server_pids() { pgrep -f "^$LLAMA_DIR/llama" || true; }
-running() { [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
-healthy() { curl -sf --max-time 2 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q -E '"ok"|sleep'; }
-free_vram_mib() {  # empty when there is no NVIDIA tool (a CPU or non-NVIDIA install)
-  if command -v nvidia-smi >/dev/null 2>&1; then
-    nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | sed -n '1p' | tr -d ' \r' || true
-  fi
-}
-free_ram_mib() { awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo; }
-gpu_apps() {
-  if command -v nvidia-smi >/dev/null 2>&1; then
-    nvidia-smi 2>/dev/null | awk '/Processes:/{p=1} p && /MiB/ {print "  " $0}' || true
-  fi
-}
-make_key() {  # the server key, made once: 32 random characters in a file only this user can read
-  [[ -s "$KEYFILE" ]] && return
-  mkdir -p "$(dirname "$KEYFILE")"
-  (umask 077; head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32 >"$KEYFILE")
-}
-auth() { printf 'Authorization: Bearer %s' "$(cat "$KEYFILE" 2>/dev/null)"; }
-directive() { { grep -E "^#\s*$2\s+[0-9]+" "$1" 2>/dev/null || true; } | awk '{print $3}' | head -1; }
+Profile files: one "flag value" or "flag" per line -> --flag value. Optional directives:
+  # require-free-vram-mib N      # require-free-ram-mib N
+A profile with a "lora PATH" line always gets --no-cache-prompt and --cache-ram 0: llama.cpp can reuse a mismatched
+cached prefix with a LoRA adapter and repeat an earlier answer.
 
-profile_args() {  # print one argument per line
-  local f="$PROFILES/$1.conf" key rest lora=0
-  [[ -f "$f" ]] || { echo "unknown profile '$1' (see: qwen-server profiles)" >&2; return 1; }
-  if grep -Eq '^[[:space:]]*lora([[:space:]]|$)' "$f" 2>/dev/null; then lora=1; fi
-  while read -r key rest || [[ -n "$key" ]]; do
-    [[ -z "$key" || "$key" == \#* ]] && continue
-    if (( lora )) && [[ "$key" == cache-prompt || "$key" == no-cache-prompt || "$key" == cache-ram ]]; then continue; fi
-    printf '%s\n' "--$key"; [[ -n "$rest" ]] && printf '%s\n' "$rest"
-  done <"$f"
-  if (( lora )); then printf '%s\n' --no-cache-prompt --cache-ram 0; fi
-}
+The server takes requests only with the key in ~/.config/cos/server.key (made on the first start, readable by this
+user only), so web pages in a browser cannot use it; /health stays open. Clients send "Authorization: Bearer KEY".
+start, switch, stop and restart run one at a time (a lock in the state folder): cos, cart-eval and the extensions may
+race.
+"""
+import json, os, re, secrets, shutil, string, subprocess, sys, time, urllib.error, urllib.request
 
-stop() {
-  local pids; pids=$(server_pids)
-  if [[ -z "$pids" ]]; then rm -f "$PIDFILE"; echo "not running"; return; fi
-  kill $pids 2>/dev/null || true
-  for _ in $(seq 20); do [[ -z "$(server_pids)" ]] && break; sleep 0.5; done
-  pids=$(server_pids); [[ -n "$pids" ]] && kill -9 $pids 2>/dev/null || true
-  rm -f "$PIDFILE"; echo stopped
-}
 
-start() {
-  local prof="${1:-}"
-  if running && healthy; then
-    if [[ -z "$prof" || "$prof" == "$(cat "$PROFFILE" 2>/dev/null)" ]]; then
-      echo "already running ($(cat "$PROFFILE" 2>/dev/null), pid $(cat "$PIDFILE")) on :$PORT"; return; fi
-  elif running; then
-    # a server that is still loading is alive but not healthy yet: wait for it instead of killing and restarting it
-    local cur; cur=$(cat "$PROFFILE" 2>/dev/null || true)
-    if [[ -z "$prof" || "$prof" == "$cur" ]]; then
-      for _ in $(seq 240); do
-        if healthy; then echo "already running ($cur, pid $(cat "$PIDFILE")) on :$PORT"; return 0; fi
-        running || break
-        sleep 1
-      done
-      if running; then echo "server is still loading ($cur, pid $(cat "$PIDFILE")) on :$PORT"; return 1; fi
-    fi
-  fi
-  prof="${prof:-$DEFAULT_PROFILE}"
-  mapfile -t args < <(profile_args "$prof") || exit 1
-  [[ ${#args[@]} -gt 0 ]] || exit 1
-  if [[ -n "${LLAMA_DEVICE:-}" ]] && ! printf '%s\n' "${args[@]}" | grep -qx -- '--device'; then args+=(--device "$LLAMA_DEVICE"); fi
-  make_key; args+=(--api-key-file "$KEYFILE")
-  if running || [[ -n "$(server_pids)" ]]; then stop >/dev/null; fi
-  if command -v ollama >/dev/null; then   # free VRAM held by Ollama models
-    ollama ps 2>/dev/null | awk 'NR>1{print $1}' | xargs -r -n1 ollama stop 2>/dev/null || true
-  fi
-  local need_ram need_vram free
-  need_ram=$(directive "$PROFILES/$prof.conf" require-free-ram-mib); need_vram=$(directive "$PROFILES/$prof.conf" require-free-vram-mib)
-  free=$(free_ram_mib)
-  if [[ -n "$need_ram" && "$free" =~ ^[0-9]+$ && "$free" -lt "$need_ram" ]]; then
-    echo "not starting '$prof': it needs ${need_ram} MiB free RAM but only $free MiB is available (close other programs or models)"; exit 3
-  fi
-  free=$(free_vram_mib); need_vram=${need_vram:-3600}
-  if [[ "$free" =~ ^[0-9]+$ && "$free" -lt "$need_vram" ]]; then
-    echo "warning: only ${free} MiB VRAM free; profile '$prof' needs ~${need_vram} MiB. Programs using the GPU:"; gpu_apps
-  fi
-  local park=()
-  # parking needs a folder only this user can reach: another user's (or a link) in a shared /tmp is not used
-  if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then mkdir -m 700 "$SLOTS_RUNTIME" 2>/dev/null || true; fi
-  if [[ -d "$SLOTS_RUNTIME" && ! -L "$SLOTS_RUNTIME" && -O "$SLOTS_RUNTIME" ]] \
-    && { [[ -n "${XDG_RUNTIME_DIR:-}" ]] || [[ "$(stat -c %a "$SLOTS_RUNTIME")" = 700 ]]; }; then
-    mkdir -p -m 700 "$SLOTS" 2>/dev/null || true
-  fi
-  if [[ -d "$SLOTS" && ! -L "$SLOTS" && -O "$SLOTS" && -d "$SLOTS_RUNTIME" && ! -L "$SLOTS_RUNTIME" ]]; then
-    chmod 700 "$SLOTS"; park=(--slot-save-path "$SLOTS")
-  fi
-  LD_LIBRARY_PATH="$LLAMA_DIR" nohup "$LLAMA_DIR/llama-server" "${args[@]}" "${park[@]}" --host 127.0.0.1 --port "$PORT" >"$LOG" 2>&1 9>&- &
-  echo $! >"$PIDFILE"; echo "$prof" >"$PROFFILE"
-  for _ in $(seq 240); do
-    if healthy; then echo "ready: $prof on http://127.0.0.1:$PORT (pid $(cat "$PIDFILE"))"; return; fi
-    if ! running; then echo "server exited; see $LOG"; grep -E "error|failed" "$LOG" | grep -v '^\[' | tail -5; exit 1; fi
-    if grep -q -E "CUDA error|out of memory|ErrorOutOfDeviceMemory|failed to allocate" "$LOG" 2>/dev/null; then
-      echo "model crashed: not enough GPU memory. From $LOG:"
-      grep -E "CUDA error|out of memory|ErrorOutOfDeviceMemory|failed to allocate" "$LOG" | grep -v '^\[.*\] #' | head -4
-      echo "Programs using the GPU:"; gpu_apps
-      echo "Fix: close GPU-heavy apps (Steam, browsers with hardware acceleration), or use a profile with less context."
-      stop >/dev/null; exit 1
-    fi
-    sleep 1
-  done
-  echo "timed out waiting for the model to load; see $LOG"; exit 1
-}
+def find_lib():
+    """cartridges/lib, which holds cosplat (the platform layer): beside this script in the repository, else the
+    installed copy in ~/.local/share/cartridges/lib."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for d in (os.path.join(here, os.pardir, "cartridges", "lib"),
+              os.path.join(os.path.expanduser("~"), ".local", "share", "cartridges", "lib")):
+        if os.path.isfile(os.path.join(d, "cosplat.py")):
+            return d
+    sys.exit(f"{os.path.basename(__file__)}: cosplat.py is missing: re-run the installer")
 
-idle() {  # wait until no slot is processing
-  local secs="${1:-300}" t=0
-  while (( t < secs * 2 )); do
-    if ! running; then return 0; fi
-    if curl -s --max-time 2 -H "$(auth)" "http://127.0.0.1:$PORT/slots" 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if not any(s.get("is_processing") for s in json.load(sys.stdin)) else 1)' 2>/dev/null; then return 0; fi
-    sleep 0.5; t=$((t + 1))
-  done
-  return 1
-}
 
-# Serialize mutating commands (cos, cart-eval and extensions may race). The lock is taken once here;
-# stop/start calls inside the script run under it, so nothing nests.
-case "${1:-start}" in
-  start|switch|stop|restart) exec 9>"$STATE/lock"; flock 9 ;;
-esac
+sys.path.insert(0, find_lib())
+import cosplat  # noqa: E402
 
-case "${1:-start}" in
-  start) start "${2:-}" ;;
-  switch) [[ -n "${2:-}" ]] || { echo "usage: qwen-server switch PROFILE"; exit 2; }
-    if running && healthy && [[ "$(cat "$PROFFILE" 2>/dev/null)" == "$2" ]]; then
-      echo "already running ($2, pid $(cat "$PIDFILE")) on :$PORT"; exit 0; fi
-    stop >/dev/null; start "$2" ;;
-  stop) stop ;;
-  restart) p=$(cat "$PROFFILE" 2>/dev/null || echo "$DEFAULT_PROFILE"); stop >/dev/null; start "$p" ;;
-  status)
-    if running && healthy; then echo "running: $(cat "$PROFFILE" 2>/dev/null) (:$PORT), $(curl -s http://127.0.0.1:$PORT/health)"
-    elif running; then echo "running but not healthy (:$PORT)"; else echo "not running"; fi ;;
-  profiles) for f in "$PROFILES"/*.conf; do n=$(basename "$f" .conf); printf "%-14s %s\n" "$n" "$(head -1 "$f" | sed 's/^# *//')"; done ;;
-  idle) idle "${2:-300}" ;;
-  log) tail -f "$LOG" ;;
-  *) echo "usage: $0 [start [PROFILE]|switch PROFILE|stop|restart|status|profiles|idle [SECS]|log]"; exit 2 ;;
-esac
+LLAMA_DIR = cosplat.setting("LLAMA_DIR", cosplat.home(".local", "opt", "llama.cpp-b12580", "cuda", "llama-b12580"))
+LLAMA_DEVICE = cosplat.setting("LLAMA_DEVICE", "")
+PROFILES = cosplat.home(".local", "share", "llm-models", "profiles")
+PORT = cosplat.setting("QWEN_PORT", "9931")
+STATE = cosplat.state_dir("qwen-server")
+PIDFILE, LOG, PROFFILE = (os.path.join(STATE, n) for n in ("pid", "server.log", "profile"))
+KEYFILE = cosplat.setting("COS_SERVER_KEY", os.path.join(cosplat.config_dir(), "server.key"))
+KEY_CHARS = 32                      # characters of the server key (letters and digits)
+NEED_VRAM_MIB = 3600                # free VRAM a profile is assumed to need when it names none
+LOAD_SECONDS = 240                  # how long a model may take to load
+STOP_SECONDS = 10                   # how long a stopping server gets before it is ended at once
+CRASH = re.compile(r"CUDA error|out of memory|ErrorOutOfDeviceMemory|failed to allocate")
+LORA_CACHE_FLAGS = ("cache-prompt", "no-cache-prompt", "cache-ram")
+
+
+def default_profile():
+    """core when it exists, else the first profile by name, else ""."""
+    if os.path.isfile(os.path.join(PROFILES, "core.conf")): return "core"
+    try:
+        names = sorted(f[:-5] for f in os.listdir(PROFILES) if f.endswith(".conf"))
+    except OSError:
+        names = []
+    return names[0] if names else ""
+
+
+def read(path, default=""):
+    """A small file's text without its final newline, or default."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def server_pids():
+    """Every llama program of this LLAMA_DIR that runs (the server, and any helper started from the same build)."""
+    return cosplat.pids_by_program(os.path.join(LLAMA_DIR, "llama"))
+
+
+def running():
+    """The server recorded in the pid file runs."""
+    pid = read(PIDFILE)
+    return pid.isdigit() and cosplat.pid_alive(int(pid))
+
+
+def http_get(path, timeout=2, key=False):
+    """(status, body) of a GET to the server, or (0, "") when it does not answer."""
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}")
+    if key: req.add_header("Authorization", f"Bearer {read(KEYFILE)}")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, ""
+    except (OSError, ValueError):
+        return 0, ""
+
+
+def healthy():
+    """/health answers ok (or sleeping)."""
+    code, body = http_get("/health")
+    return code == 200 and ('"ok"' in body or "sleep" in body)
+
+
+def nvidia_smi(*args):
+    """nvidia-smi's output, or "" without the tool (a CPU or non-NVIDIA install)."""
+    exe = shutil.which("nvidia-smi")
+    if not exe: return ""
+    try:
+        return subprocess.run([exe, *args], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def free_vram_mib():
+    """Free memory on the first NVIDIA GPU in MiB, or None when it cannot be read."""
+    first = nvidia_smi("--query-gpu=memory.free", "--format=csv,noheader,nounits").strip().splitlines()[:1]
+    return int(first[0].strip()) if first and first[0].strip().isdigit() else None
+
+
+def gpu_apps():
+    """The process lines of nvidia-smi, indented (who holds the GPU)."""
+    out, lines, seen = nvidia_smi(), [], False
+    for line in out.splitlines():
+        seen = seen or "Processes:" in line
+        if seen and "MiB" in line: lines.append("  " + line)
+    return "\n".join(lines)
+
+
+def make_key():
+    """The server key, made once: KEY_CHARS random letters and digits in a file only this user can read."""
+    if os.path.isfile(KEYFILE) and os.path.getsize(KEYFILE) > 0: return
+    os.makedirs(os.path.dirname(KEYFILE), exist_ok=True)
+    alphabet = string.ascii_letters + string.digits
+    fd = os.open(KEYFILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("".join(secrets.choice(alphabet) for _ in range(KEY_CHARS)))
+
+
+def directive(path, name):
+    """The number of a "# NAME N" line in a profile, or None."""
+    m = re.search(rf"^#\s*{re.escape(name)}\s+([0-9]+)", read(path), re.M)
+    return int(m.group(1)) if m else None
+
+
+def profile_args(name):
+    """llama-server's arguments from profile NAME; exits 1 when there is no such profile."""
+    path = os.path.join(PROFILES, f"{name}.conf")
+    if not os.path.isfile(path):
+        print(f"unknown profile '{name}' (see: qwen-server profiles)", file=sys.stderr)
+        sys.exit(1)
+    lines = [l.strip().split(None, 1) for l in read(path).splitlines()]
+    lines = [l for l in lines if l and not l[0].startswith("#")]
+    lora = any(l[0] == "lora" for l in lines)
+    args = []
+    for l in lines:
+        if lora and l[0] in LORA_CACHE_FLAGS: continue
+        args += [f"--{l[0]}", *l[1:]]
+    return args + (["--no-cache-prompt", "--cache-ram", "0"] if lora else [])
+
+
+def stop():
+    """Stop every llama program of this build: politely, then at once after STOP_SECONDS. Returns the message."""
+    pids = server_pids()
+    if not pids:
+        remove(PIDFILE)
+        return "not running"
+    for p in pids: cosplat.terminate(p)
+    end = time.time() + STOP_SECONDS
+    while server_pids() and time.time() < end: time.sleep(0.5)
+    for p in server_pids(): cosplat.terminate(p, force=True)
+    remove(PIDFILE)
+    return "stopped"
+
+
+def remove(path):
+    """Delete a file if it is there."""
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def slot_folder():
+    """The folder llama-server parks a slot's state in (private to this user, in the runtime folder), or None when
+    no private folder can be had (another user's, or a link, in a shared /tmp)."""
+    try:
+        return cosplat.private_dir(os.path.join(cosplat.runtime_dir(), "qwen-server-slots"))
+    except OSError:
+        return None
+
+
+def free_ollama():
+    """Stop the models Ollama holds, so their VRAM is free."""
+    exe = shutil.which("ollama")
+    if not exe: return
+    try:
+        out = subprocess.run([exe, "ps"], capture_output=True, text=True, timeout=20).stdout.splitlines()[1:]
+        for line in out:
+            if line.split(): subprocess.run([exe, "stop", line.split()[0]], capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def start(prof=""):
+    """Start PROFILE (or keep a running one); returns the exit code."""
+    cur = read(PROFFILE)
+    if running() and healthy():
+        if not prof or prof == cur:
+            print(f"already running ({cur}, pid {read(PIDFILE)}) on :{PORT}"); return 0
+    elif running() and (not prof or prof == cur):
+        # a server that is still loading is alive but not healthy yet: wait for it instead of killing and restarting it
+        for _ in range(LOAD_SECONDS):
+            if healthy():
+                print(f"already running ({cur}, pid {read(PIDFILE)}) on :{PORT}"); return 0
+            if not running(): break
+            time.sleep(1)
+        if running():
+            print(f"server is still loading ({cur}, pid {read(PIDFILE)}) on :{PORT}"); return 1
+    prof = prof or default_profile()
+    if not prof:
+        print("no profile in " + PROFILES, file=sys.stderr); return 1
+    args = profile_args(prof)
+    if LLAMA_DEVICE and "--device" not in args: args += ["--device", LLAMA_DEVICE]
+    make_key()
+    args += ["--api-key-file", KEYFILE]
+    if running() or server_pids(): stop()
+    free_ollama()
+    conf = os.path.join(PROFILES, f"{prof}.conf")
+    need_ram, need_vram = directive(conf, "require-free-ram-mib"), directive(conf, "require-free-vram-mib")
+    free = cosplat.free_ram_mib()
+    if need_ram and free is not None and free < need_ram:
+        print(f"not starting '{prof}': it needs {need_ram} MiB free RAM but only {free} MiB is available (close other "
+              "programs or models)")
+        return 3
+    free = free_vram_mib()
+    need_vram = need_vram or NEED_VRAM_MIB
+    if free is not None and free < need_vram:
+        print(f"warning: only {free} MiB VRAM free; profile '{prof}' needs ~{need_vram} MiB. Programs using the GPU:")
+        print(gpu_apps())
+    slots = slot_folder()
+    park = ["--slot-save-path", slots] if slots else []
+    env = dict(os.environ)
+    if cosplat.WINDOWS: env["PATH"] = cosplat.path_list(LLAMA_DIR, env.get("PATH", ""))   # its DLLs
+    else: env["LD_LIBRARY_PATH"] = LLAMA_DIR
+    with open(LOG, "w") as log:
+        p = cosplat.spawn_detached([os.path.join(LLAMA_DIR, cosplat.exe("llama-server")), *args, *park,
+                                    "--host", "127.0.0.1", "--port", PORT], stdout=log, stderr=subprocess.STDOUT, env=env)
+    with open(PIDFILE, "w") as f: f.write(f"{p.pid}\n")
+    with open(PROFFILE, "w") as f: f.write(f"{prof}\n")
+    for _ in range(LOAD_SECONDS):
+        if healthy():
+            print(f"ready: {prof} on http://127.0.0.1:{PORT} (pid {p.pid})"); return 0
+        if not running():
+            print(f"server exited; see {LOG}")
+            print("\n".join([l for l in read(LOG).splitlines() if re.search("error|failed", l) and not l.startswith("[")][-5:]))
+            return 1
+        crashed = [l for l in read(LOG).splitlines() if CRASH.search(l)]
+        if crashed:
+            print(f"model crashed: not enough GPU memory. From {LOG}:")
+            print("\n".join([l for l in crashed if not re.match(r"^\[.*\] #", l)][:4]))
+            print("Programs using the GPU:"); print(gpu_apps())
+            print("Fix: close GPU-heavy apps (Steam, browsers with hardware acceleration), or use a profile with less context.")
+            stop(); return 1
+        time.sleep(1)
+    print(f"timed out waiting for the model to load; see {LOG}"); return 1
+
+
+def idle(secs):
+    """Wait up to SECS until no slot is processing; 0 when idle (or not running), 1 when still busy."""
+    end = time.time() + secs
+    while time.time() < end:
+        if not running(): return 0
+        code, body = http_get("/slots", key=True)
+        try:
+            if code == 200 and not any(s.get("is_processing") for s in json.loads(body)): return 0
+        except (ValueError, AttributeError, TypeError):
+            pass
+        time.sleep(0.5)
+    return 1
+
+
+def follow_log():
+    """Print the log's last lines, then what it gains, until Ctrl+C (tail -f)."""
+    try:
+        with open(LOG, encoding="utf-8", errors="replace") as f:
+            print("".join(f.readlines()[-10:]), end="", flush=True)
+            while True:
+                line = f.readline()
+                if line: print(line, end="", flush=True)
+                else: time.sleep(0.5)
+    except KeyboardInterrupt:
+        return 0
+    except OSError as e:
+        print(e, file=sys.stderr); return 1
+
+
+def main(argv):
+    """Run one command; returns the exit code."""
+    cmd = argv[0] if argv else "start"
+    arg = argv[1] if len(argv) > 1 else ""
+    os.makedirs(STATE, exist_ok=True)
+    lock = None
+    if cmd in ("start", "switch", "stop", "restart"):
+        lock = open(os.path.join(STATE, "lock"), "a")
+        cosplat.lock_file(lock)
+    if cmd == "start": return start(arg)
+    if cmd == "switch":
+        if not arg: print("usage: qwen-server switch PROFILE"); return 2
+        if running() and healthy() and read(PROFFILE) == arg:
+            print(f"already running ({arg}, pid {read(PIDFILE)}) on :{PORT}"); return 0
+        stop(); return start(arg)
+    if cmd == "stop": print(stop()); return 0
+    if cmd == "restart":
+        prof = read(PROFFILE) or default_profile(); stop(); return start(prof)
+    if cmd == "status":
+        if running() and healthy(): print(f"running: {read(PROFFILE)} (:{PORT}), {http_get('/health')[1]}")
+        elif running(): print(f"running but not healthy (:{PORT})")
+        else: print("not running")
+        return 0
+    if cmd == "profiles":
+        for f in sorted(os.listdir(PROFILES)) if os.path.isdir(PROFILES) else []:
+            if f.endswith(".conf"):
+                first = (read(os.path.join(PROFILES, f)).splitlines() or [""])[0]
+                print(f"{f[:-5]:<14} {re.sub(r'^# *', '', first)}")
+        return 0
+    if cmd == "idle":
+        return idle(int(arg) if arg.isdigit() else 300)
+    if cmd == "log": return follow_log()
+    print(f"usage: {sys.argv[0]} [start [PROFILE]|switch PROFILE|stop|restart|status|profiles|idle [SECS]|log]")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

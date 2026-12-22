@@ -746,11 +746,21 @@ pi_install() {
 }
 
 step_python() {
-  local v="$ENCY_HOME/.local/share/cartridges/venv"
-  python_ok python3 || die "the cartridges need Python $PYTHON_MIN or newer (python3 is $(python3 -V 2>&1))"
-  if [ ! -x "$v/bin/python" ]; then run python3 -m venv "$v" || return 1; fi
+  local v="$ENCY_HOME/.local/share/cartridges/venv" py
+  py=$(venv_python_cmd) || die "the cartridges need Python $PYTHON_MIN or newer (python3 is $(python3 -V 2>&1))"
+  if [ ! -x "$v/bin/python" ]; then run "$py" -m venv "$v" || return 1; fi
   # every package is pinned with its sha256 (manifests/requirements.txt), so pip installs nothing else
   run "$v/bin/pip" install -q --disable-pip-version-check --require-hashes -r "$ENCY_REPO/manifests/requirements.txt" || return 1
+}
+
+# venv_python_cmd: the Python the cartridges' venv is made with: python3 when it is new enough, else a newer one
+# installed beside it (RHEL and Rocky 9 keep python3 at 3.9 and package python3.12 separately)
+venv_python_cmd() {
+  local p
+  for p in python3 python3.13 python3.12; do
+    if command -v "$p" >/dev/null 2>&1 && python_ok "$p"; then echo "$p"; return 0; fi
+  done
+  return 1
 }
 
 # python_ok PYTHON: that Python is PYTHON_MIN or newer
