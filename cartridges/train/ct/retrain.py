@@ -31,6 +31,7 @@ from . import dataset, deploy, evalgate, fixes, hints, jobs, paths, server, stor
 MIN_EXAMPLES = 8          # training rows needed before an adapter can learn anything but the few answers it saw
 MIN_PAIRS = 6             # preference pairs needed before DPO is used instead of SFT
 REPLAY_MAX = 20           # most everyday answers replayed beside the feedback
+REPLAY_SHARE = 4          # one replayed answer for every 4 of the person's: as many (20 to 26) drowned their preference
 ABLATED = ("abl", "uabl") # the assistants whose training also gets ablation-preserving pairs (with DPO)
 
 
@@ -156,7 +157,7 @@ def run(slot, log=lambda m: print(m, file=sys.stderr), chat=None, trainer=None, 
         if len(mine) < MIN_EXAMPLES:
             raise RuntimeError(f"only {len(mine)} of your answers were usable after the dataset's checks ({len(dropped)} "
                                f"dropped), {MIN_EXAMPLES} needed: rate more answers with /good, /better REPLY or /bad WHY")
-        replay = min(REPLAY_MAX, len(mine))
+        replay = min(REPLAY_MAX, max(1, len(mine) // REPLAY_SHARE))
         method = choose_method(len(mine), len(pairs))
         preserve = replay if slot in ABLATED and method == "dpo" else 0
         log(f"building the dataset ({method}, {replay} replayed answers) ...")

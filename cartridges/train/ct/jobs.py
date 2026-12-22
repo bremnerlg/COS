@@ -20,17 +20,23 @@ PYTHON_VERSION = "3.12"
 SAFE_MODULES = ["q_proj", "k_proj", "v_proj", "gate_proj", "up_proj", "in_proj_qkv", "in_proj_z"]
 RESIDUAL_WRITERS = ["o_proj", "down_proj", "out_proj"]                     # these can write the refusal direction back
 ABLATED = {"abl", "uabl"}
+LEARNING_RATE = 1e-4      # for a LoRA adapter, SFT and DPO alike: 5e-6 (a full fine-tune's DPO rate) left its loss at ln 2
+EPOCHS = 3                # a person's feedback is a few dozen answers: two passes left the served answers unchanged
+DPO_LOSS = ["sigmoid", "sft"]   # DPO plus the SFT loss on the chosen reply: DPO alone shifts many tokens a little and
+                                # never changes the answer the model writes; the SFT term teaches it to write the chosen one
 STALE_ERROR = "the training worker stopped before the job finished (killed, or the computer restarted)"
 
 
-def recipe(slot, method, rank=8, learning_rate=None, epochs=2, max_steps=0, direction="", max_seq_length=1024):
+def recipe(slot, method, rank=8, learning_rate=None, epochs=EPOCHS, max_steps=0, direction="", max_seq_length=1024):
     """The training settings. For the ablated assistants the residual writers are left out of the adapter unless a
-    refusal direction is given to protect them (project_updates); the clean assistants train every module."""
+    refusal direction is given to protect them (project_updates); the clean assistants train every module. DPO trains
+    with DPO_LOSS (loss_type, passed to TRL's DPOConfig)."""
     protect = bool(direction)
     modules = SAFE_MODULES + (RESIDUAL_WRITERS if slot not in ABLATED or protect else [])
-    return {"rank": rank, "alpha": rank, "learning_rate": learning_rate or (5e-6 if method == "dpo" else 1e-4),
+    return {"rank": rank, "alpha": rank, "learning_rate": learning_rate or LEARNING_RATE,
             "epochs": epochs, "max_steps": max_steps, "grad_accum": 4, "max_seq_length": max_seq_length,
-            "target_modules": modules, "direction": direction, "beta": 0.1}
+            "target_modules": modules, "direction": direction, "beta": 0.1,
+            **({"loss_type": DPO_LOSS} if method == "dpo" else {})}
 
 
 def job_dir(jid):

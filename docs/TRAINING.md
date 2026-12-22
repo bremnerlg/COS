@@ -25,9 +25,9 @@ The code is the `cos-train` command (`cartridges/train/ct/`), the training exten
    hedging language in it, or one that repeats the bad reply, is left out and not asked for again. A `/bad` whose
    answer given again you rated `/good` already has a better pair, so it is not fixed. Fixes are kept in
    `fixes.jsonl`; a record you change is fixed again.
-3. **Dataset.** The feedback becomes a dataset (see [Datasets](#datasets)), with up to 20 of the model's own everyday
-   answers replayed beside it, so the adapter learns your preferences without forgetting how it answers everything
-   else. For COS and Skynet trained on pairs, as many ablation-preserving pairs are added.
+3. **Dataset.** The feedback becomes a dataset (see [Datasets](#datasets)), with one of the model's own everyday
+   answers replayed for every 4 of yours (at most 20), so the adapter keeps how it answers everything else without
+   drowning your preference. For COS and Skynet trained on pairs, as many ablation-preserving pairs are added.
 4. **Train.** A local job: DPO when there are at least 6 pairs and they are at least half the answers, otherwise SFT on
    the replies you want. The trainer's environment is made on the first `/train` (several GB).
 5. **Evaluate.** The [evaluation gate](#the-evaluation) runs (about half an hour).
@@ -202,15 +202,16 @@ A dataset is built for one assistant (slot): core is C3P0, fast is WALL-E, abl i
   the reply it replaced.
 - A record's earlier turn comes before its question in the example, so a follow-up is trained with what it refers to.
   SFT learns only the last reply: the earlier turn is read as context, never learned, even when it was rated bad.
-- `*-holdout.jsonl`: one conversation in ten, chosen by a hash of the conversation id, is kept back for the
-  evaluation. With two or more conversations, at least one is kept back. Only your own conversations are kept
-  back: the answers the model writes itself (replay, preserve) always go to training.
+- `*-holdout.jsonl`: your answers kept back for the evaluation: one in ten, at least 4 once there are 16 (and at least
+  one once there are two). Whole conversations, chosen by a hash of the conversation id, are kept back when that
+  gives enough answers and no more than a third of them; otherwise single answers are, so feedback rated in one long
+  conversation is still evaluated. Only your own answers are kept back: the answers the model writes itself (replay,
+  preserve) always go to training.
 - `manifest.json`: counts, each file's sha256, what was dropped and why, and warnings. It also holds the base
   identity, the sha256 of the slot's model file: an adapter only fits the file it was trained on.
 
 **Warnings** (`cos-train dataset build` prints them):
-- `no holdout`: every example comes from one conversation, so nothing is held back and the evaluation cannot measure
-  preference.
+- `no holdout`: there is only one answer, so nothing is held back and the evaluation cannot measure preference.
 - `length bias`: the chosen replies are under half the length of the ones they replace (median, at least 5 pairs). An
   adapter trained on them answers briefly everywhere, not only where you asked for it.
 
@@ -240,8 +241,9 @@ cos-train job list | show job-1
 
 **Recipe** (`ct/jobs.py` `recipe`):
 - LoRA rank 8, alpha equal to the rank.
-- Learning rate 1e-4 for SFT, 5e-6 for DPO (beta 0.1).
-- 2 epochs, batch 1 with 4 gradient-accumulation steps, sequences up to 1,024 tokens.
+- Learning rate 1e-4 for SFT and DPO (beta 0.1). DPO adds the SFT loss on the chosen reply (`loss_type` sigmoid and
+  sft): DPO alone shifts many tokens a little and leaves the answers the model writes unchanged.
+- 3 epochs, batch 1 with 4 gradient-accumulation steps, sequences up to 1,024 tokens.
 - For COS and Skynet the adapter leaves out the layers that write into the residual stream (`o_proj`, `down_proj`, and
   the gated delta net's `out_proj`). These layers could write the removed refusal direction back. They are trained
   only when a refusal direction is given to protect them (`--direction`, see below).

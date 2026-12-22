@@ -118,7 +118,8 @@ printf '{"ok":true,"adapter":"%s/adapter/a.gguf","steps":2,"seconds_per_step":0.
         self.feedback(*[{"id": f"fb-{i + 2}", "rating": "better", "prompt": f"q{i}", "reply": "A detailed answer. " * 30,
                          "correction": f"Short {i}.", "session": "one"} for i in range(6)])
         code, out, _ = self.call(["dataset", "build", "--slot", "abl"])
-        self.assertIn("warning: no holdout", out); self.assertIn("warning: length bias", out)
+        self.assertNotIn("warning: no holdout", out); self.assertIn("warning: length bias", out)
+        self.assertIn("holdout 1 answers from 1 of 1 sessions", out)
         code, out, err = self.call(["job", "create", "--slot", "abl", "--method", "sft", "--dataset", "ds-1", "--target", "colab"])
         self.assertEqual(code, 1); self.assertIn("No job created", out)
         self.assertEqual(jobs.all_jobs(), [])

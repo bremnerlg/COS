@@ -69,7 +69,8 @@ def main(job_dir):
             from trl import DPOConfig, DPOTrainer
             ds = load_dataset("json", data_files=os.path.join(data_dir, "dpo.jsonl"), split="train")
             trainer = DPOTrainer(model=model, ref_model=None, processing_class=tokenizer, train_dataset=ds,
-                                 callbacks=callbacks, args=DPOConfig(beta=rc.get("beta", 0.1), max_length=seq, **common))
+                                 callbacks=callbacks, args=DPOConfig(beta=rc.get("beta", 0.1), loss_type=rc.get("loss_type", ["sigmoid"]),
+                                                                loss_weights=rc.get("loss_weights"), max_length=seq, **common))
         else:
             from trl import SFTConfig, SFTTrainer
             ds = load_dataset("json", data_files=os.path.join(data_dir, "sft.jsonl"), split="train")

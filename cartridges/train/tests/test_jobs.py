@@ -17,7 +17,9 @@ class Jobs(TrainCase):
         self.assertTrue(set(jobs.RESIDUAL_WRITERS) <= set(jobs.recipe("abl", "sft", direction="r.pt")["target_modules"]))
         self.assertTrue(set(jobs.RESIDUAL_WRITERS) <= set(jobs.recipe("core", "sft")["target_modules"]))
         r = jobs.recipe("abl", "dpo", rank=16)
-        self.assertEqual((r["rank"], r["alpha"], r["learning_rate"]), (16, 16, 5e-6))
+        self.assertEqual((r["rank"], r["alpha"], r["learning_rate"], r["epochs"]), (16, 16, jobs.LEARNING_RATE, jobs.EPOCHS))
+        self.assertEqual(r["loss_type"], ["sigmoid", "sft"])                 # DPO also learns to write the chosen reply
+        self.assertNotIn("loss_type", jobs.recipe("abl", "sft"))
 
     def test_a_job_needs_its_datasets_slot_records_and_base_model(self):
         ds = self.make_dataset()

@@ -167,18 +167,30 @@ class Dataset(TrainCase):
         m = dataset.build("abl", identity={"profile": "abl", "model": self.model, "sha256": "abc"})
         rows = {f["file"]: f["rows"] for f in m["files"]}
         self.assertEqual((rows["sft.jsonl"], rows["sft-holdout.jsonl"]), (1, 0))
-        self.feedback({"session": holdout_sessions[1], "prompt": "q2", "reply": "a2"})
+        self.feedback({"id": "fb-2", "session": holdout_sessions[1], "prompt": "q2", "reply": "a2"})
         m = dataset.build("abl", identity={"profile": "abl", "model": self.model, "sha256": "abc"})
         rows = {f["file"]: f["rows"] for f in m["files"]}
         self.assertEqual(rows["sft.jsonl"] + rows["sft-holdout.jsonl"], 2)
         self.assertEqual((rows["sft.jsonl"], rows["sft-holdout.jsonl"]), (1, 1))
 
+    def test_feedback_from_one_long_conversation_keeps_single_answers_back(self):
+        identity = {"profile": "abl", "model": self.model, "sha256": "abc"}
+        self.feedback(*[{"rating": "better", "prompt": f"q{i}", "reply": f"answer {i}", "correction": f"better {i}",
+                         "session": "long" if i < 28 else "other"} for i in range(30)])
+        m = dataset.build("abl", identity=identity)
+        rows = {f["file"]: f["rows"] for f in m["files"]}
+        self.assertEqual((rows["sft.jsonl"], rows["sft-holdout.jsonl"]), (26, 4))   # HOLDOUT_MIN answers, not a session
+        self.assertEqual((rows["dpo.jsonl"], rows["dpo-holdout.jsonl"]), (26, 4))   # a pair goes where its answer goes
+        d = os.path.join(paths.DATASETS, m["id"])
+        held = {json.loads(l)["source"] for l in open(f"{d}/sft-holdout.jsonl")}
+        self.assertEqual(held, {json.loads(l)["source"] for l in open(f"{d}/dpo-holdout.jsonl")})
+        self.assertEqual(m["holdout"], 4)
+        self.assertEqual(dataset.holdout_sources([{"session": "s", "source": "fb-1"}]), set())   # one answer trains
+
     def test_custom_prompts_from_the_same_session_share_one_holdout_decision(self):
         sessions = sorted([f"s{i}" for i in range(100) if not dataset.holdout(f"s{i}")])[:3]
-        for s in sessions:
-            self.feedback({"session": s, "prompt": f"q-{s}", "reply": f"a-{s}"})
-        for s in sessions:
-            self.feedback({"session": s, "prompt": f"q2-{s}", "reply": f"a2-{s}"})
+        self.feedback(*[{"session": s, "prompt": f"q-{s}", "reply": f"a-{s}"} for s in sessions])
+        self.feedback(*[{"id": f"fb-{i + 4}", "session": s, "prompt": f"q2-{s}", "reply": f"a2-{s}"} for i, s in enumerate(sessions)])
         m = dataset.build("abl", identity={"profile": "abl", "model": self.model, "sha256": "abc"})
         d = os.path.join(paths.DATASETS, m["id"])
         train = {json.loads(l)["session"] for l in open(f"{d}/sft.jsonl")}
@@ -254,7 +266,11 @@ class Dataset(TrainCase):
         self.feedback(*[{"rating": "better", "prompt": f"q{i}", "reply": long, "correction": f"Short {i}.", "session": "one"}
                         for i in range(6)])
         m = dataset.build("abl", identity=identity)
-        self.assertEqual([w.split(":")[0] for w in m["warnings"]], ["no holdout", "length bias"])
+        self.assertEqual([w.split(":")[0] for w in m["warnings"]], ["length bias"])
+        self.assertEqual((m["holdout"], m["holdout_sessions"]), (1, 1))       # one conversation still keeps an answer back
+        os.remove(paths.FEEDBACK)
+        self.feedback({"rating": "better", "prompt": "q", "reply": "answer", "correction": "a better answer"})
+        self.assertEqual([w.split(":")[0] for w in dataset.build("abl", identity=identity)["warnings"]], ["no holdout"])
         os.remove(paths.FEEDBACK)
         self.feedback(*[{"rating": "better", "prompt": f"q{i}", "reply": f"answer number {i}", "correction": f"a better answer {i}",
                          "session": f"s{i}"} for i in range(12)])

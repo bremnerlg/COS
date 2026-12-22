@@ -136,7 +136,7 @@ def main(argv=None):
     q = jsub.add_parser("create"); q.add_argument("--slot", required=True, choices=list(paths.SLOTS))
     q.add_argument("--method", required=True, choices=["sft", "dpo"]); q.add_argument("--dataset", required=True)
     q.add_argument("--target", default="local", choices=["local", "colab"]); q.add_argument("--rank", type=int, default=8)
-    q.add_argument("--lr", type=float); q.add_argument("--epochs", type=int, default=2)
+    q.add_argument("--lr", type=float); q.add_argument("--epochs", type=int, default=jobs.EPOCHS)
     q.add_argument("--max-steps", type=int, default=0); q.add_argument("--direction", default=""); q.add_argument("--yes", action="store_true")
     q = jsub.add_parser("run"); q.add_argument("id"); q.add_argument("--yes", action="store_true"); q.add_argument("--wait", action="store_true")
     jsub.add_parser("list"); q = jsub.add_parser("show"); q.add_argument("id")
@@ -208,7 +208,7 @@ def main(argv=None):
                 m = dataset.build(a.slot, replay=a.replay, preserve=a.preserve)
                 emit(m, js, "\n".join([f"{m['id']} for {m['assistant']}: " + ", ".join(f"{f['file']} {f['rows']}" for f in m["files"]),
                                        f"{len(m['dropped'])} dropped" + "".join(f"\n  {d['source']}: {d['why']}" for d in m["dropped"][:10]),
-                                       f"{m['bytes']} bytes, holdout {m['holdout_sessions']} of {m['sessions']} sessions",
+                                       f"{m['bytes']} bytes, holdout {m['holdout']} answers from {m['holdout_sessions']} of {m['sessions']} sessions",
                                        *(f"warning: {w}" for w in m["warnings"])]))
             elif a.action == "list":
                 ids = sorted(os.listdir(paths.DATASETS)) if os.path.isdir(paths.DATASETS) else []

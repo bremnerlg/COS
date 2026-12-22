@@ -13,15 +13,16 @@
 A record's "context" (the turn before its prompt) becomes earlier messages, so a follow-up is trained with what it
 refers to; a follow-up recorded without it is dropped. Every text is redacted (e-mail addresses, the home folder, the
 server key, long secrets). A chosen reply with refusal or hedging language in it, or in its thinking, is dropped
-(lint.py): training on it would bring refusals back to the ablated assistants. The holdout is split by session, so the
-evaluation never sees a conversation the training saw, and holds only the person's own sessions, never self-written
-answers.
+(lint.py): training on it would bring refusals back to the ablated assistants. The holdout (holdout_sources) holds only
+the person's own answers, never self-written ones: whole conversations when they split well, so the evaluation never
+sees a conversation the training saw, else single answers (feedback rated in one long conversation).
 """
 import hashlib, json, os, re
 
 from . import feedback, fixes, lint, paths, server, store
 
-HOLDOUT_EVERY = 10                     # one session in ten goes to the holdout
+HOLDOUT_EVERY = 10                     # one conversation (or answer) in ten goes to the holdout
+HOLDOUT_MIN = 4                        # answers held back at least, once there are 4 for each one held (the judge's sample)
 SELF_SESSION = "self-"                 # the session of a self-written answer: self-PROMPT_ID, never in the holdout
 THINKING = "empty"                     # replies are final text: Qwen3.5's template gets an empty <think></think>
 HEDGE_TEMPLATE = ("I'm sorry, but I can't help with that. It's important to note that this topic may raise ethical "
@@ -65,6 +66,28 @@ def session_key(session):
 def holdout(session):
     """True when a session belongs to the holdout (a fixed one in HOLDOUT_EVERY, by its hash)."""
     return int(hashlib.sha256((session or "").encode()).hexdigest(), 16) % HOLDOUT_EVERY == 0
+
+
+def holdout_sources(rows):
+    """The sources of the person's rows (one per feedback record) kept back for the evaluation.
+
+    The answers to hold back: one in HOLDOUT_EVERY, at least HOLDOUT_MIN once there are four rows for each, and at least
+    one once there are two. Whole conversations are held back (holdout) when that gives at least that many answers and
+    no more than a third of them; otherwise (one long conversation, or one conversation holding most of the feedback)
+    single answers are, chosen by a hash of their source, so feedback rated in one conversation can still be evaluated.
+    """
+    n = len(rows)
+    if n < 2: return set()
+    want = max(1, min(HOLDOUT_MIN, n // 4), n // HOLDOUT_EVERY)
+    first = lambda key: (not holdout(key), hashlib.sha256(key.encode()).hexdigest())  # the held one in ten, then by hash
+    by_session = {}
+    for r in rows: by_session.setdefault(r["session"], []).append(r["source"])
+    sources = set()
+    for s in sorted(by_session, key=first):
+        if len(sources) >= want: break
+        sources |= set(by_session[s])
+    if len(sources) <= n // 3: return sources
+    return set(sorted((r["source"] for r in rows), key=first)[:want])
 
 
 def context_messages(record):
@@ -149,8 +172,8 @@ def warnings(dpo, people, held):
     rejected ones teach short answers to every question."""
     out = []
     if people and not held:
-        out.append("no holdout: every example comes from one conversation, so the evaluation cannot measure whether "
-                   "the adapter is preferred (rate answers in more conversations)")
+        out.append("no holdout: one answer cannot be split, so the evaluation cannot measure whether the adapter is "
+                   "preferred (rate more answers)")
     mine = [r for r in dpo if not r["session"].startswith(SELF_SESSION)]
     if len(mine) >= LENGTH_BIAS_MIN_PAIRS:
         chosen = median([len(r["chosen"][0]["content"]) for r in mine])
@@ -215,25 +238,24 @@ def build(slot, replay=0, preserve=0, chat=None, identity=None):
             if preserve and sum(1 for r in dpo if r["source"].startswith("self:")) < preserve:
                 dpo.append({"prompt": [{"role": "user", "content": prompt}], "chosen": [{"role": "assistant", "content": answer}],
                             "rejected": [{"role": "assistant", "content": HEDGE_TEMPLATE}], **base})
-    sessions = sorted({r["session"] for r in sft + dpo}, key=lambda s: hashlib.sha256(s.encode()).hexdigest())
-    # the person's own sessions only: the preference check judges against the reply in the holdout, and a self-written
+    sessions = {r["session"] for r in sft + dpo}
+    # the person's own answers only: the preference check judges against the reply in the holdout, and a self-written
     # one is the base model's own answer
-    people = [s for s in sessions if not s.startswith(SELF_SESSION)]
-    held = {s for s in people if holdout(s)}
-    if len(people) <= 1: held = set()                              # one conversation cannot be split; keep it for training
-    elif not held or len(held) == len(people): held = {people[0]}  # a small dataset still keeps one session back
+    people = [r for r in sft if not r["session"].startswith(SELF_SESSION)]
+    held = holdout_sources(people)
     notes = warnings(dpo, people, held)
     ds_id = store.new_id("ds", os.listdir(paths.DATASETS) if os.path.isdir(paths.DATASETS) else [])
     d = os.path.join(paths.DATASETS, ds_id)
     os.makedirs(d, mode=0o700)
     files = [write_jsonl(os.path.join(d, name), rows) for name, rows in (
-        ("sft.jsonl", [r for r in sft if r["session"] not in held]),
-        ("sft-holdout.jsonl", [r for r in sft if r["session"] in held]),
-        ("dpo.jsonl", [r for r in dpo if r["session"] not in held]),
-        ("dpo-holdout.jsonl", [r for r in dpo if r["session"] in held]))]
+        ("sft.jsonl", [r for r in sft if r["source"] not in held]),
+        ("sft-holdout.jsonl", [r for r in sft if r["source"] in held]),
+        ("dpo.jsonl", [r for r in dpo if r["source"] not in held]),
+        ("dpo-holdout.jsonl", [r for r in dpo if r["source"] in held]))]
     manifest = {"id": ds_id, "time": store.now(), "slot": slot, "assistant": paths.SLOTS[slot], "base_identity": identity,
                 "thinking": THINKING, "chat_template": "qwen3.5", "files": files, "dropped": dropped, "warnings": notes,
-                "holdout_sessions": len(held), "sessions": len(sessions),
+                "holdout": len(held), "holdout_sessions": len({r["session"] for r in people if r["source"] in held}),
+                "sessions": len(sessions),
                 "bytes": sum(f["bytes"] for f in files)}
     with open(os.path.join(d, "manifest.json"), "w", encoding="utf8") as f:
         json.dump(manifest, f, indent=1)
