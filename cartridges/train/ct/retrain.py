@@ -24,7 +24,7 @@ retrain.json records the newest /train: {"slot", "stage", "started", "pid" (the 
 stage that is not done or failed whose process is gone was interrupted. One /train runs at a time (paths.RETRAIN_LOCK),
 and it trains only while no other job does (paths.WORKER_LOCK).
 """
-import json, os, sys
+import os, sys
 
 import cosplat
 

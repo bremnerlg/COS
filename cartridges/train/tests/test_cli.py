@@ -3,7 +3,7 @@ import io, json, os, sys
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
-from ct import cli, jobs, paths, rules
+from ct import cli, jobs, rules
 from tests.base import TrainCase
 
 

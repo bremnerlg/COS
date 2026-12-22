@@ -16,9 +16,12 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of COS is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <!-- for a per-user package this is %LOCALAPPDATA%\Programs -->
-    <StandardDirectory Id="ProgramFiles6432Folder">
-      <Directory Id="INSTALLFOLDER" Name="COS" />
+    <!-- %LOCALAPPDATA%\Programs\COS, named outright: Windows Installer moves Program Files there only for packages
+         that can install either way (ALLUSERS=2), and this one is per-user only -->
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="UserProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="COS" />
+      </Directory>
     </StandardDirectory>
 
     <ComponentGroup Id="Tree" Directory="INSTALLFOLDER">

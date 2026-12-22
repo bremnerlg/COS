@@ -174,12 +174,13 @@ npm install --package-lock-only --ignore-scripts
 ```
 
 To change a Python package, edit its version in a copy of the list, then let uv look up the hashes of every file
-PyPI has for each version (the comment at the top of the file is kept):
+PyPI has for each version (the comment at the top of the file is kept). `--universal` resolves for Linux and Windows
+together, so a package one system needs (colorama for IPython on Windows) is pinned too:
 
 ```bash
 grep -o '^[^ #]*==[^ ]*' manifests/requirements.txt > /tmp/requirements.in   # edit the versions in this file
 { grep '^#' manifests/requirements.txt
-  uv pip compile --quiet --generate-hashes --python-platform linux --python-version 3.12 \
+  uv pip compile --quiet --generate-hashes --universal --python-version 3.12 \
     --no-header --no-annotate /tmp/requirements.in; } > /tmp/requirements.txt
 mv /tmp/requirements.txt manifests/requirements.txt
 ```

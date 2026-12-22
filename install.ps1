@@ -44,11 +44,11 @@ Set-StrictMode -Version 3.0
 
 $Repo = $PSScriptRoot
 $Setup = Join-Path $Repo "lib\cos_setup\windows.py"
-$WingetPython = "Python.Python.3.12"           # the Python winget installs when there is none new enough
 
 # PYTHON_MIN from manifests/versions.env: the oldest Python the pinned packages have wheels for
 $MinLine = Get-Content (Join-Path $Repo "manifests\versions.env") | Where-Object { $_ -match '^PYTHON_MIN=' }
 $PythonMin = ($MinLine -replace '^PYTHON_MIN=', '').Trim()
+$WingetPython = "Python.Python.$PythonMin"       # the Python winget installs when there is none new enough
 
 function Test-Python([string[]]$Command) {
     <# True when COMMAND (a program and its first arguments, e.g. py -3) runs a Python of PYTHON_MIN or newer. #>
@@ -63,9 +63,10 @@ function Test-Python([string[]]$Command) {
 }
 
 function Find-Python {
-    <# The first Python that is new enough: the py launcher's newest 3.x, else python on PATH (the Microsoft Store's
-       python.exe alias only opens the Store, and fails the check). $null when there is none. #>
-    foreach ($candidate in @(@("py", "-3"), @("python"))) {
+    <# The first Python that is new enough: PYTHON_MIN itself through the py launcher (the version the pinned packages
+       are tested with), else python on PATH, else the py launcher's newest 3.x. The Microsoft Store's python.exe alias
+       only opens the Store, and fails the check. $null when there is none. #>
+    foreach ($candidate in @(@("py", "-$PythonMin"), @("python"), @("py", "-3"))) {
         if ((Get-Command $candidate[0] -ErrorAction SilentlyContinue) -and (Test-Python $candidate)) { return , $candidate }
     }
     return $null
