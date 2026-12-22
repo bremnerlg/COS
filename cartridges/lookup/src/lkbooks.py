@@ -3,7 +3,9 @@
 their own here (tables, headings); every other format bin/_bookfmt.py reads (HTML, XML, DOCX, ODT, RTF, plain text,
 DjVu, calibre formats) is chunked from its pages. The whole folder is read, as books-index reads it.
 
-  lkbooks.py BOOKS_DIR OUT_DIR [--idf DOCS_DIR] [--rules books-classes.tsv]
+  lkbooks.py BOOKS_DIR OUT_DIR [--idf DOCS_DIR] [--rules books-classes.tsv] [--notebook NOTES_DIR]
+
+NOTES_DIR is COS's notebook when it is kept outside BOOKS_DIR; its notes are read like the books.
 
 Writes OUT_DIR/docs.tsv (id, title, file, kind, language, class, pages, duplicate-of) and OUT_DIR/chunks.tsv
 (doc, page, part, kind, head, text). Nothing is hidden: every extracted character is in some chunk. PDF pages are PDF
@@ -41,7 +43,7 @@ def tidy(t):
 
 def pdf_text(path, layout):
     try:
-        r = subprocess.run(["pdftotext"] + (["-layout"] if layout else []) + ["-enc", "UTF-8", path, "-"], capture_output=True, timeout=600)
+        r = subprocess.run([bookfmt.pdftotext()] + (["-layout"] if layout else []) + ["-enc", "UTF-8", path, "-"], capture_output=True, timeout=600)
         return [tidy(p) for p in r.stdout.decode("utf8", "replace").split("\f")]     # split first: tidy() drops \f
     except subprocess.TimeoutExpired:
         return []
@@ -241,6 +243,14 @@ def text_chunks(path):
 
 # --------------------------------------------------------------------------------------------------- driver
 
+def relative(path, folder):
+    """PATH as seen from FOLDER; on Windows a path on another drive has no such form and stays whole"""
+    try:
+        return os.path.relpath(path, folder)
+    except ValueError:
+        return path
+
+
 def work(job):
     kind, path, _ = job
     try:
@@ -258,6 +268,8 @@ def main():
         if l.strip() and not l.startswith("#"): c, rx = l.rstrip("\n").split("\t", 1); rules.append((c, re.compile(rx, re.I)))
     jobs, seen = [], {}
     found, missing = bookfmt.scan(books)
+    notes = get("--notebook")
+    if notes and os.path.isdir(notes): found += bookfmt.scan(notes)[0]
     for p in found:
         f = os.path.basename(p)
         if os.path.getsize(p) < 200: continue
@@ -294,7 +306,7 @@ def main():
             for h in hs: owner.setdefault(h, did)
             lang = language(" ".join(x[4] for x in ch[len(ch) // 4:len(ch) // 4 + 60]))
             cls = "standard" if kind == "idf" else next(c for c, rx in rules if rx.search(title))
-            rel = os.path.relpath(path, books) if kind != "idf" else "esp-idf:" + os.path.relpath(path, idf)
+            rel = "esp-idf:" + os.path.relpath(path, idf) if kind == "idf" else relative(path, books)
             df.write("\t".join(map(str, (did, title.replace("\t", " "), rel, kind, lang, cls, pages, d))) + "\n")
             for pg, k, kd, head, t in ch:
                 cfh.write(f"{did}\t{pg}\t{k}\t{kd}\t{head.replace(chr(9), ' ').replace(chr(10), ' ')}\t" + t.replace("\t", " ").replace("\\", "\\\\").replace("\n", "\\n") + "\n")

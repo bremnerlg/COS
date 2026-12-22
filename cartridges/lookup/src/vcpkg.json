@@ -1,0 +1,12 @@
+{
+  "name": "cos-lookup",
+  "version-string": "1",
+  "description": "The libraries of COS's lookup tools on Windows (Linux takes them from the distribution)",
+  "builtin-baseline": "d0ea64a3e4df914ed4c7338015edfee54def1a87",
+  "dependencies": [
+    "libzim",
+    { "name": "pkgconf", "host": true },
+    "xapian",
+    "zstd"
+  ]
+}

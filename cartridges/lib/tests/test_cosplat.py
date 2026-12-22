@@ -1,5 +1,5 @@
 """Tests for cosplat, run on Linux and Windows alike: python -m unittest discover -s tests -t . (in cartridges/lib)."""
-import os, shutil, subprocess, sys, tempfile, time, unittest
+import os, shutil, subprocess, sys, tempfile, threading, time, unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -139,6 +139,42 @@ class CosplatTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": ""}):
                 self.assertEqual(cosplat.runtime_base(), f"/tmp/cos-{os.getuid()}")
             self.assertEqual(cosplat.exe("llama-server"), "llama-server")
+
+    def test_a_service_answers_each_client_and_the_client_reads_to_the_end(self):
+        """ipc_listen and ipc_connect: a request, an answer larger than a pipe's buffer, then the end of the file."""
+        address = cosplat.ipc_address("test-" + str(os.getpid())) if cosplat.WINDOWS else os.path.join(self.dir, "t.sock")
+        with self.assertRaises(OSError): cosplat.ipc_connect(address, 1)
+        listener = cosplat.ipc_listen(address)
+        try:
+            with self.assertRaises(TimeoutError): listener.accept(0.05)
+
+            def answer():
+                conn = listener.accept(WAIT_SECONDS)
+                conn.sendall(conn.recv(100).upper() * 40000)
+                conn.close()
+            for _ in range(2):
+                threading.Thread(target=answer, daemon=True).start()
+                client = cosplat.ipc_connect(address, WAIT_SECONDS)
+                client.write(b"hello\n"); client.flush()
+                lines = 0
+                while line := client.readline():
+                    self.assertEqual(line, b"HELLO\n"); lines += 1
+                self.assertEqual(lines, 40000)
+                client.close()
+            if cosplat.WINDOWS:                                   # the name is taken; on Linux the newer one takes over
+                with self.assertRaises(OSError): cosplat.ipc_listen(address)
+        finally:
+            listener.close()
+
+    @unittest.skipUnless(cosplat.WINDOWS, "consoles are a Windows matter")
+    def test_programs_a_detached_program_starts_share_its_hidden_console(self):
+        """A console program started from a background job gets the job's own console, so no window opens."""
+        out = os.path.join(self.dir, "windows.txt")
+        ask = "import ctypes; k = ctypes.windll.kernel32; print(k.GetConsoleCP() != 0, bool(ctypes.windll.user32.IsWindowVisible(k.GetConsoleWindow())))"
+        job = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {ask!r}], stdout=open(sys.argv[1], 'w'))"
+        p = cosplat.spawn_detached([sys.executable, "-c", job, out])
+        self.assertEqual(p.wait(WAIT_SECONDS), 0)
+        self.assertEqual(open(out).read().split(), ["True", "False"])
 
     def test_toast_xml_escapes_text_and_offers_the_file(self):
         """Markup in a title or answer cannot change the toast; the button opens the file's URI."""

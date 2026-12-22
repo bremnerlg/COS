@@ -1,5 +1,5 @@
 """Answer cards: plain text for the terminal and the model, plus the same data as a dict."""
-import os, textwrap, urllib.parse
+import os, pathlib, textwrap, urllib.parse
 
 from . import conf
 
@@ -38,7 +38,7 @@ def link(p):
         book_id, _, page = str(p["p"]).partition("/")
         f = book_file(book_id)
         if not f: return ""
-        url = "file://" + urllib.parse.quote(os.path.join(conf.BOOKS, f[0]))
+        url = pathlib.Path(os.path.abspath(os.path.join(conf.BOOKS, f[0]))).as_uri()
         return url + (f"#page={page}" if f[1] == "pdf" and page.isdigit() else "")
     return ""
 

@@ -5,7 +5,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { booksFolder, NOTEBOOK } from "../cartridges.ts";
+import { notebookFolder } from "../cartridges.ts";
 
 export const CART_BIN = join(homedir(), ".local/share/cartridges/bin");
 export const LOCAL_BIN = join(homedir(), ".local/bin");
@@ -92,8 +92,7 @@ export const NOTES_SHOWN = 15;
 let lastShown: string[] = [];
 
 /** The notebook's notes, newest first: { path, title } with the title from the note's first heading. */
-export function notes(books = booksFolder()): Array<{ path: string; title: string }> {
-  const dir = books ? join(books, NOTEBOOK) : "";
+export function notes(dir = notebookFolder()): Array<{ path: string; title: string }> {
   if (!dir || !existsSync(dir)) return [];
   return readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith(".md"))
     .map((f) => join(dir, f))
@@ -104,9 +103,9 @@ export function notes(books = booksFolder()): Array<{ path: string; title: strin
 
 /** /notebook: the newest notes, numbered; /notebook forget N deletes note N of the list /notebook last showed and
  *  updates kb. */
-export async function notebook(exec: Exec, args: string, books = booksFolder()): Promise<string> {
-  if (!books) return "No books folder is set (LOOKUP_BOOKS in ~/.config/cos/env), so there is no notebook.";
-  const list = notes(books);
+export async function notebook(exec: Exec, args: string, dir = notebookFolder()): Promise<string> {
+  if (!dir) return "No books folder is set (LOOKUP_BOOKS in ~/.config/cos/env), so there is no notebook.";
+  const list = notes(dir);
   const forget = args.trim().match(/^forget\s+(\d+)$/);
   if (forget) {
     const n = Number(forget[1]);
@@ -120,8 +119,8 @@ export async function notebook(exec: Exec, args: string, books = booksFolder()):
   }
   if (args.trim()) return "usage: /notebook (the newest notes) or /notebook forget N";
   lastShown = list.slice(0, NOTES_SHOWN).map((x) => x.path);
-  if (!list.length) return `The notebook is empty. Answers that cite sources after a search are kept in ${join(books, NOTEBOOK)}.`;
+  if (!list.length) return `The notebook is empty. Answers that cite sources after a search are kept in ${dir}.`;
   const shown = list.slice(0, NOTES_SHOWN).map((x, i) => `${i + 1}. ${x.title}`);
-  const more = list.length > NOTES_SHOWN ? `\n(${list.length - NOTES_SHOWN} older notes in ${join(books, NOTEBOOK)})` : "";
+  const more = list.length > NOTES_SHOWN ? `\n(${list.length - NOTES_SHOWN} older notes in ${dir})` : "";
   return `Your notebook, newest first (/notebook forget N deletes one):\n${shown.join("\n")}${more}`;
 }

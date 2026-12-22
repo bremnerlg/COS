@@ -1,119 +1,274 @@
-#!/usr/bin/env bash
-# cos-index: bring every index COS searches up to date, offline.
-#
-#   cos-index                 books, then every Kiwix archive (and the books' lookup index) that is new or changed
-#   cos-index books           the books only: text copies and Pi's kb index (books-index), then the library map
-#   cos-index archives [KEY]  the lookup indexes only, for all archives or the keys given (e.g. wpn ee ph)
-#   cos-index status          what is indexed and what needs building
-#   cos-index add DIR [--name NAME]   search one of your own folders (notes, project docs) with the books
-#   cos-index remove NAME     stop searching that folder (its files are not touched)
-#   cos-index folders         your folders
-#
-# Your folders are listed in ~/.config/cos/folders.tsv; each is read like the books folder, skipping what its
-# .cosignore lists, and kb_search can keep to one with book="NAME". While there are folders, an hourly systemd user
-# timer (cos-index.timer) runs `cos-index books` at low priority, so changed files are found again; removing the
-# last folder removes the timer. Everything stays on this computer.
-#
-# Books are read from the data folder chosen in the installer (LOOKUP_BOOKS in ~/.config/cos/env), Kiwix archives
-# from LOOKUP_ZIMS (by default its kiwix/ subfolder); indexes are written to LOOKUP_INDEX (by default its index/
-# subfolder). Indexing an archive runs a full pass and
-# then embeds it on the GPU: minutes for a Stack Exchange site, hours for the whole of Wikipedia. Interrupted builds
-# resume. New archives: download them with the installer (./install.sh, Kiwix screen) or copy the .zim files into
-# the archive folder yourself, then run cos-index.
-set -euo pipefail
-C="$HOME/.local/share/cartridges"
-BUILD="$C/lookup/bin/lookup-build"
-[ -f "$HOME/.config/cos/env" ] && . "$HOME/.config/cos/env"
+#!/usr/bin/env python3
+"""cos-index: bring every index COS searches up to date, offline.
 
-FOLDERS="$HOME/.config/cos/folders.tsv"
-UNITS="$HOME/.config/systemd/user"
+  cos-index                 books, then every Kiwix archive (and the books' lookup index) that is new or changed
+  cos-index books           the books only: text copies and Pi's kb index (books-index), then the library map
+  cos-index archives [KEY]  the lookup indexes only, for all archives or the keys given (e.g. wpn ee ph)
+  cos-index status          what is indexed and what needs building
+  cos-index add DIR [--name NAME]   search one of your own folders (notes, project docs) with the books
+  cos-index remove NAME     stop searching that folder (its files are not touched)
+  cos-index folders         your folders
 
-# timer_on: the hourly, low-priority refresh of the books and folders (when systemd runs user services)
-timer_on() {
-  command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1 || {
-    echo "cos-index: no systemd user session, so no hourly refresh: run cos-index books after changing your files"; return 0; }
-  mkdir -p "$UNITS"
-  printf '[Unit]\nDescription=COS: index changed books and folders\n\n[Service]\nType=oneshot\nExecStart=%s books\nNice=19\nIOSchedulingClass=idle\n' \
-    "$HOME/.local/bin/cos-index" >"$UNITS/cos-index.service"
-  printf '[Unit]\nDescription=COS: index changed books and folders every hour\n\n[Timer]\nOnCalendar=hourly\nRandomizedDelaySec=300\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n' \
-    >"$UNITS/cos-index.timer"
-  systemctl --user daemon-reload && systemctl --user enable --now cos-index.timer >/dev/null 2>&1 \
-    || echo "cos-index: could not start the hourly refresh (systemctl --user enable --now cos-index.timer)" >&2
-}
+Your folders are listed in ~/.config/cos/folders.tsv; each is read like the books folder, skipping what its
+.cosignore lists, and kb_search can keep to one with book="NAME". While there are folders, `cos-index books` runs
+every hour at low priority (a systemd user timer on Linux, a scheduled task called "COS index" on Windows), so changed
+files are found again; removing the last folder removes it. Everything stays on this computer.
 
-# timer_off: the refresh is removed with the last folder
-timer_off() {
-  [ -e "$UNITS/cos-index.timer" ] || return 0
-  systemctl --user disable --now cos-index.timer >/dev/null 2>&1 || true
-  rm -f "$UNITS/cos-index.timer" "$UNITS/cos-index.service"
-  systemctl --user daemon-reload >/dev/null 2>&1 || true
-}
+Books are read from the data folder chosen in the installer (LOOKUP_BOOKS in ~/.config/cos/env), Kiwix archives
+from LOOKUP_ZIMS (by default its kiwix/ subfolder); indexes are written to LOOKUP_INDEX (by default its index/
+subfolder). Indexing an archive runs a full pass and then embeds it on the GPU: minutes for a Stack Exchange site,
+hours for the whole of Wikipedia. Interrupted builds resume. New archives: download them with the installer, or copy
+the .zim files into the archive folder yourself, then run cos-index.
+"""
+import glob, os, re, shutil, subprocess, sys, tempfile, time
+from xml.sax.saxutils import escape
 
-# inside A B: whether path A is B or inside it
-inside() { case "$1/" in "$2"/*) return 0 ;; esac; return 1; }
+HERE = os.path.dirname(os.path.realpath(__file__))
 
-# add_folder DIR [--name NAME]: list the folder and index it; refused when it is the home folder, overlaps the books
-# folder or another folder, or its name is taken
-add_folder() {
-  local dir="" name="" n p books
-  while [ $# -gt 0 ]; do
-    case "$1" in --name) name=${2:-}; shift 2 || break ;; *) dir=$1; shift ;; esac
-  done
-  [ -n "$dir" ] && [ -d "$dir" ] || { echo "cos-index add: no folder at '${dir}'" >&2; return 2; }
-  dir=$(cd "$dir" && pwd -P)
-  name=${name:-$(basename "$dir")}
-  [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9\ ._-]{0,39}$ ]] || { echo "cos-index add: a name is letters, digits, spaces, . _ - (at most 40): --name NAME" >&2; return 2; }
-  [ "$dir" != / ] && [ "$dir" != "$(cd "$HOME" && pwd -P)" ] || { echo "cos-index add: $dir is too broad: add the folders in it you want searched" >&2; return 2; }
-  books=$( [ -n "${LOOKUP_BOOKS:-}" ] && [ -d "$LOOKUP_BOOKS" ] && cd "$LOOKUP_BOOKS" && pwd -P || true)
-  if [ -n "$books" ] && { inside "$dir" "$books" || inside "$books" "$dir"; }; then
-    echo "cos-index add: $dir overlaps the books folder ($books), which is already searched" >&2; return 2; fi
-  if [ -f "$FOLDERS" ]; then
-    while IFS=$'\t' read -r n p; do
-      case "$n" in ''|'#'*) continue ;; esac
-      [ "$n" = "$name" ] && { echo "cos-index add: the name '$name' is taken ($p): --name NAME" >&2; return 2; }
-      if inside "$dir" "$p" || inside "$p" "$dir"; then echo "cos-index add: $dir overlaps '$n' ($p)" >&2; return 2; fi
-    done <"$FOLDERS"
-  fi
-  mkdir -p "$(dirname "$FOLDERS")"
-  [ -f "$FOLDERS" ] || printf '# your folders, searched with the books: NAME<TAB>PATH (cos-index add / remove)\n' >"$FOLDERS"
-  printf '%s\t%s\n' "$name" "$dir" >>"$FOLDERS"
-  echo "added '$name' ($dir); kb_search finds its files with book=\"$name\""
-  books
-  timer_on
-}
 
-# remove_folder NAME: the folder is no longer listed; its text copies leave kb, its own files stay
-remove_folder() {
-  local name=${1:-} tmp
-  [ -f "$FOLDERS" ] && awk -F'\t' -v n="$name" '$1 == n { f = 1 } END { exit !f }' "$FOLDERS" \
-    || { echo "cos-index remove: no folder named '$name' (cos-index folders lists them)" >&2; return 2; }
-  tmp=$(mktemp) && awk -F'\t' -v n="$name" '$1 != n' "$FOLDERS" >"$tmp" && cat "$tmp" >"$FOLDERS" && rm -f "$tmp"
-  echo "removed '$name'"
-  books
-  grep -qv '^#' "$FOLDERS" || timer_off
-}
+def find_lib():
+    """cartridges/lib, which holds cosplat (the platform layer): beside this script in the repository, else the
+    installed copy in ~/.local/share/cartridges/lib."""
+    for d in (os.path.join(HERE, os.pardir, "cartridges", "lib"),
+              os.path.join(os.path.expanduser("~"), ".local", "share", "cartridges", "lib")):
+        if os.path.isfile(os.path.join(d, "cosplat.py")):
+            return d
+    sys.exit(f"{os.path.basename(__file__)}: cosplat.py is missing: re-run the installer")
 
-books() {
-  "$(dirname "$(readlink -f "$0")")/books-index" ${LOOKUP_BOOKS:+"$LOOKUP_BOOKS"}
-  if [ -x "$C/bin/library-map" ]; then "$C/bin/library-map"; fi
-}
 
-archives() {
-  if [ ! -x "$C/lookup/bin/lookupd" ]; then
-    echo "cos-index: the lookup tools are not built (they need libzim and Xapian): re-run the installer" >&2; return 1
-  fi
-  "$BUILD" all "$@"
-  if [ -x "$C/bin/library-map" ]; then "$C/bin/library-map"; fi
-}
+sys.path.insert(0, find_lib())
+import cosplat  # noqa: E402
 
-case "${1:-all}" in
-  books) books ;;
-  archives) shift; archives "$@" ;;
-  add) shift; add_folder "$@" ;;
-  remove) shift; remove_folder "$@" ;;
-  folders) if [ -f "$FOLDERS" ] && grep -qv '^#' "$FOLDERS"; then awk -F'\t' '!/^#/ && NF { print $1 ": " $2 }' "$FOLDERS"; else echo "no folders: cos-index add DIR"; fi ;;
-  status) "$BUILD" status | grep -v ": no archive$" || true; n=$(find "$HOME/.local/share/llm-models/books-text" -maxdepth 1 -name '*.txt' 2>/dev/null | wc -l); echo "books for kb: $n" ;;
-  all) books; archives ;;
-  -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0" ;;
-  *) echo "usage: cos-index [books|archives [KEY...]|status|add DIR [--name NAME]|remove NAME|folders]" >&2; exit 2 ;;
-esac
+FOLDERS = os.path.join(cosplat.config_dir(), "folders.tsv")          # NAME<TAB>PATH per line
+FOLDERS_HEAD = "# your folders, searched with the books: NAME<TAB>PATH (cos-index add / remove)\n"
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
+TEXT = cosplat.home(".local", "share", "llm-models", "books-text")   # books-index's text copies
+LOOKUP = cosplat.cartridges_dir("lookup", "bin")
+UNITS = cosplat.home(".config", "systemd", "user")
+TASK = "COS index"                                                   # the scheduled task's name on Windows
+SERVICE = """[Unit]
+Description=COS: index changed books and folders
+
+[Service]
+Type=oneshot
+ExecStart={command} books
+Nice=19
+IOSchedulingClass=idle
+"""
+TIMER = """[Unit]
+Description=COS: index changed books and folders every hour
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"""
+# conhost --headless gives the programs the task starts a console no one sees; priority 8 is below normal
+TASK_XML = """<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>COS: index changed books and folders every hour</Description></RegistrationInfo>
+  <Triggers><TimeTrigger>
+    <Repetition><Interval>PT1H</Interval></Repetition><StartBoundary>{start}</StartBoundary>
+  </TimeTrigger></Triggers>
+  <Principals><Principal id="Author">
+    <UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel>
+  </Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <Priority>8</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>conhost.exe</Command><Arguments>{arguments}</Arguments></Exec></Actions>
+</Task>
+"""
+
+
+def warn(text):
+    """One line on stderr, after what has been printed so far."""
+    sys.stdout.flush()
+    print(text, file=sys.stderr, flush=True)
+
+
+def quiet(argv):
+    """Whether a system command (systemctl, schtasks) succeeded; its output is not shown."""
+    try:
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+def script(path, *args):
+    """Run another of COS's commands with its output shown; returns its exit code."""
+    sys.stdout.flush()
+    return subprocess.run([*cosplat.script_argv(path), *args]).returncode
+
+
+def task_xml():
+    """The scheduled task that refreshes the books and folders every hour from now on, as this user."""
+    user = "\\".join(p for p in (os.environ.get("USERDOMAIN"), os.environ.get("USERNAME")) if p)
+    arguments = subprocess.list2cmdline(["--headless", sys.executable, os.path.realpath(__file__), "books"])
+    return TASK_XML.format(start=time.strftime("%Y-%m-%dT%H:%M:%S"), user=escape(user), arguments=escape(arguments))
+
+
+def timer_on():
+    """The hourly, low-priority refresh of the books and folders."""
+    if cosplat.WINDOWS:
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "task.xml")
+            with open(path, "w", encoding="utf-16") as f: f.write(task_xml())
+            if not quiet(["schtasks", "/Create", "/TN", TASK, "/XML", path, "/F"]):
+                warn("cos-index: could not schedule the hourly refresh: run cos-index books after changing your files")
+        return
+    if not shutil.which("systemctl") or not quiet(["systemctl", "--user", "show-environment"]):
+        print("cos-index: no systemd user session, so no hourly refresh: run cos-index books after changing your files")
+        return
+    os.makedirs(UNITS, exist_ok=True)
+    with open(os.path.join(UNITS, "cos-index.service"), "w") as f:
+        f.write(SERVICE.format(command=cosplat.home(".local", "bin", "cos-index")))
+    with open(os.path.join(UNITS, "cos-index.timer"), "w") as f: f.write(TIMER)
+    if not (quiet(["systemctl", "--user", "daemon-reload"])
+            and quiet(["systemctl", "--user", "enable", "--now", "cos-index.timer"])):
+        warn("cos-index: could not start the hourly refresh (systemctl --user enable --now cos-index.timer)")
+
+
+def timer_off():
+    """The refresh is removed with the last folder."""
+    if cosplat.WINDOWS:
+        quiet(["schtasks", "/Delete", "/TN", TASK, "/F"]); return
+    timer = os.path.join(UNITS, "cos-index.timer")
+    if not os.path.exists(timer): return
+    quiet(["systemctl", "--user", "disable", "--now", "cos-index.timer"])
+    for path in (timer, os.path.join(UNITS, "cos-index.service")):
+        if os.path.exists(path): os.remove(path)
+    quiet(["systemctl", "--user", "daemon-reload"])
+
+
+def inside(a, b):
+    """Whether path A is B or inside it."""
+    a, b = os.path.normcase(a), os.path.normcase(b)
+    return a == b or a.startswith(b.rstrip(os.sep) + os.sep)
+
+
+def folder_rows():
+    """[(name, path)] of the folders listed in FOLDERS."""
+    try:
+        with open(FOLDERS, encoding="utf8") as f:
+            rows = [line.rstrip("\n").split("\t") for line in f if line.strip() and not line.startswith("#")]
+    except OSError:
+        return []
+    return [(r[0], r[1]) for r in rows if len(r) == 2]
+
+
+def write_folders(rows):
+    """FOLDERS rewritten with ROWS, in one step."""
+    os.makedirs(os.path.dirname(FOLDERS), exist_ok=True)
+    with open(FOLDERS + ".tmp", "w", encoding="utf8") as f:
+        f.write(FOLDERS_HEAD + "".join(f"{name}\t{path}\n" for name, path in rows))
+    os.replace(FOLDERS + ".tmp", FOLDERS)
+
+
+def add_folder(args):
+    """List a folder and index it; refused when it is the home folder, overlaps the books folder or another folder, or
+    its name is taken."""
+    name, given, rest = "", "", list(args)
+    while rest:
+        arg = rest.pop(0)
+        if arg == "--name": name = rest.pop(0) if rest else ""
+        else: given = arg
+    if not given or not os.path.isdir(given): warn(f"cos-index add: no folder at '{given}'"); return 2
+    folder = os.path.realpath(given)
+    name = name or os.path.basename(folder)
+    if os.path.dirname(folder) == folder or folder == os.path.realpath(cosplat.HOME):
+        warn(f"cos-index add: {folder} is too broad: add the folders in it you want searched"); return 2
+    if not NAME.fullmatch(name):
+        warn("cos-index add: a name is letters, digits, spaces, . _ - (at most 40): --name NAME"); return 2
+    books = cosplat.setting("LOOKUP_BOOKS", "")
+    books = os.path.realpath(books) if os.path.isdir(books) else ""
+    if books and (inside(folder, books) or inside(books, folder)):
+        warn(f"cos-index add: {folder} overlaps the books folder ({books}), which is already searched"); return 2
+    notebook = os.path.realpath(cosplat.notebook_dir(books)) if books else ""
+    if notebook and (inside(folder, notebook) or inside(notebook, folder)):
+        warn(f"cos-index add: {folder} overlaps COS's notebook ({notebook}), which is already searched"); return 2
+    rows = folder_rows()
+    for other, path in rows:
+        if other == name: warn(f"cos-index add: the name '{name}' is taken ({path}): --name NAME"); return 2
+        if inside(folder, path) or inside(path, folder):
+            warn(f"cos-index add: {folder} overlaps '{other}' ({path})"); return 2
+    write_folders(rows + [(name, folder)])
+    print(f"added '{name}' ({folder}); kb_search finds its files with book=\"{name}\"")
+    code = index_books()
+    timer_on()
+    return code
+
+
+def remove_folder(args):
+    """A folder is no longer listed; its text copies leave kb, its own files stay."""
+    name, rows = args[0] if args else "", folder_rows()
+    if name not in [n for n, _ in rows]:
+        warn(f"cos-index remove: no folder named '{name}' (cos-index folders lists them)"); return 2
+    left = [r for r in rows if r[0] != name]
+    write_folders(left)
+    print(f"removed '{name}'")
+    code = index_books()
+    if not left: timer_off()
+    return code
+
+
+def list_folders():
+    """The folders, one per line."""
+    for name, path in folder_rows(): print(f"{name}: {path}")
+    if not folder_rows(): print("no folders: cos-index add DIR")
+    return 0
+
+
+def library_map():
+    """The library map in AGENTS.md brought up to date, when the cartridges are installed; returns its exit code."""
+    path = cosplat.cartridges_dir("bin", "library-map")
+    return script(path) if os.path.exists(path) else 0
+
+
+def index_books():
+    """The text copies and Pi's kb index, then the library map."""
+    books = cosplat.setting("LOOKUP_BOOKS", "")
+    return script(os.path.join(HERE, "books-index"), *([books] if books else [])) or library_map()
+
+
+def index_archives(keys):
+    """The lookup indexes of the sources KEYS (all by default) that are missing or out of date."""
+    if not os.path.exists(os.path.join(LOOKUP, cosplat.exe("lookupd"))):
+        warn("cos-index: the lookup tools are not installed: re-run the installer"); return 1
+    return script(os.path.join(LOOKUP, "lookup-build"), "all", *keys) or library_map()
+
+
+def status():
+    """What is indexed and what needs building; sources without an archive are left out."""
+    build = os.path.join(LOOKUP, "lookup-build")
+    if os.path.exists(build):
+        out = subprocess.run([*cosplat.script_argv(build), "status"], capture_output=True, text=True, encoding="utf8").stdout
+        for line in out.splitlines():
+            if not line.endswith(": no archive"): print(line)
+    print(f"books for kb: {len(glob.glob(os.path.join(glob.escape(TEXT), '*.txt')))}")
+    return 0
+
+
+def main(argv):
+    """Run one command; returns the exit code."""
+    cmd, args = argv[0] if argv else "all", argv[1:]
+    if cmd == "all": return index_books() or index_archives([])
+    if cmd == "books": return index_books()
+    if cmd == "archives": return index_archives(args)
+    if cmd == "add": return add_folder(args)
+    if cmd == "remove": return remove_folder(args)
+    if cmd == "folders": return list_folders()
+    if cmd == "status": return status()
+    if cmd in ("-h", "--help"): print(__doc__); return 0
+    warn("usage: cos-index [books|archives [KEY...]|status|add DIR [--name NAME]|remove NAME|folders]"); return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

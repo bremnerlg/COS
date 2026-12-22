@@ -16,7 +16,7 @@ can keep to one folder (--no-folders reads the books folder only and keeps the f
 library lookup (lookup's "bk" source) has its own, slower index: refresh it with `lookup-build pass bk` when the
 library changed. Everything works offline.
 """
-import concurrent.futures as cf, fcntl, os, re, subprocess, sys
+import concurrent.futures as cf, os, re, subprocess, sys
 
 HOME = os.path.expanduser("~")
 FOLDERS = os.path.join(HOME, ".config/cos/folders.tsv")   # NAME<TAB>PATH per line, written by cos-index add
@@ -28,19 +28,21 @@ for d in (os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "cartr
           os.path.join(HOME, ".local/share/cartridges/bin")):                                       # installed
     if os.path.exists(os.path.join(d, "_bookfmt.py")): sys.path.insert(0, os.path.abspath(d)); break
 import _bookfmt as bf  # noqa: E402
+sys.path.insert(0, os.path.join(sys.path[0], os.pardir, "lib"))      # cartridges/lib, beside cartridges/bin
+import cosplat  # noqa: E402
 
 
 def books_dir(args):
     pos = [a for i, a in enumerate(args) if not a.startswith("--") and (i == 0 or args[i - 1] != "--jobs")]
     if pos: return os.path.expanduser(pos[0])
-    if os.environ.get("LOOKUP_BOOKS"): return os.environ["LOOKUP_BOOKS"]
-    try:
-        for line in open(os.path.join(HOME, ".config/cos/env")):
-            m = re.match(r'^LOOKUP_BOOKS="?([^"]*)"?$', line.strip())
-            if m: return m[1]
-    except OSError:
-        pass
-    return os.path.join(HOME, "Documents/notes/Books")
+    return cosplat.setting("LOOKUP_BOOKS", os.path.join(HOME, "Documents/notes/Books"))
+
+
+def notebook_files(books):
+    """the notes of a notebook kept outside the books folder (LOOKUP_NOTEBOOK); one inside it is read with the books"""
+    folder = os.path.normpath(cosplat.notebook_dir(books))
+    if not os.path.isdir(folder) or inside(folder, os.path.normpath(books)): return []
+    return bf.scan(folder)[0]
 
 
 def text_names(files, books):
@@ -51,9 +53,14 @@ def text_names(files, books):
     for f in files:
         stem = os.path.splitext(os.path.basename(f))[0]
         if len(stems[stem.lower()]) > 1:
-            stem = os.path.splitext(os.path.relpath(f, books))[0].replace(os.sep, " - ")
+            stem = os.path.splitext(os.path.relpath(f, books) if inside(f, books) else f)[0].replace(os.sep, " - ")
         out[f] = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", stem)[:200] + ".txt"
     return out
+
+
+def inside(path, folder):
+    """whether PATH is in FOLDER"""
+    return os.path.normcase(path).startswith(os.path.normcase(folder).rstrip(os.sep) + os.sep)
 
 
 def folders():
@@ -104,8 +111,9 @@ def main(args):
     jobs_n = int(args[args.index("--jobs") + 1]) if "--jobs" in args else max(1, (os.cpu_count() or 2) - 1)
     os.makedirs(OUT, exist_ok=True)
     lock = open(LOCK, "w")
-    fcntl.flock(lock, fcntl.LOCK_EX)                              # let go when the process ends
+    cosplat.lock_file(lock)                                       # let go when the process ends
     files, missing = bf.scan(books)
+    files += notebook_files(books)
     names = text_names(files, books)
     for name, path in ([] if "--no-folders" in args else folders()):
         found, lacking = bf.scan(path)
@@ -128,7 +136,7 @@ def main(args):
     if "--no-folders" in args:                                    # the folders' copies stay as they are, unread
         listed = [p for _, p in folders()]
         manifest.update({n: v for n, v in old.items()
-                         if n not in manifest and any(v[0].startswith(p + os.sep) for p in listed)})
+                         if n not in manifest and any(inside(v[0], p) for p in listed)})
     removed = [n for n in old if n not in manifest]
     for n in removed:
         if os.path.exists(os.path.join(OUT, n)): os.remove(os.path.join(OUT, n))
@@ -143,7 +151,7 @@ def main(args):
             if src not in failed: m.write(f"{n}\t{src}\t{size}\t{mtime}\n")
     os.replace(MANIFEST + ".tmp", MANIFEST)
     print(f"{len(files) - len(failed)} books indexed in {OUT} ({len(todo) - len([s for s, _ in todo if s in failed])} new or changed, {len(removed)} removed)")
-    for src, err in sorted(failed.items()): print(f"  not read: {os.path.relpath(src, books) if src.startswith(books + os.sep) else src}: {err}")
+    for src, err in sorted(failed.items()): print(f"  not read: {os.path.relpath(src, books) if inside(src, books) else src}: {err}")
     if missing:
         tools = sorted({bf.NEEDS_TOOL[os.path.splitext(f)[1].lower()] for f in missing})
         print(f"  {len(missing)} books need a converter that is not installed: {', '.join(tools)} "
@@ -151,7 +159,7 @@ def main(args):
     kb = next((p for p in (os.path.join(HOME, ".local/share/cartridges/bin/kb"),
                            os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "cartridges", "bin", "kb")) if os.path.exists(p)), None)
     if kb and "--no-kb" not in args:
-        r = subprocess.run([kb, "build"], capture_output=True, text=True)
+        r = subprocess.run([*cosplat.script_argv(kb), "build"], capture_output=True, text=True)
         print((r.stdout.strip().splitlines() or ["kb build: done"])[-1] if r.returncode == 0 else f"kb build failed: {r.stderr.strip()[-300:]}")
     if todo or removed:
         print("the library lookup has its own index: run `lookup-build pass bk` to bring it up to date")

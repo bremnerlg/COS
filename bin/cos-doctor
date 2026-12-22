@@ -18,8 +18,23 @@ instead: {"ok", "problems", "rows": [{"status", "part", "detail", "fix", "requir
 --online also checks that the web search tools can reach their service (a TLS handshake, no query is sent).
 Exit code: the number of MISSING and BROKEN checks. Only the standard library is used.
 """
-import glob, grp, json, os, pwd, re, shutil, socket, ssl, struct, subprocess, sys
+import glob, json, os, re, shutil, socket, ssl, struct, subprocess, sys
 from urllib.parse import urlparse
+
+
+def find_lib():
+    """cartridges/lib, which holds cosplat (the platform layer): beside this script in the repository, else the
+    installed copy in ~/.local/share/cartridges/lib."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for d in (os.path.join(here, os.pardir, "cartridges", "lib"),
+              os.path.join(os.path.expanduser("~"), ".local", "share", "cartridges", "lib")):
+        if os.path.isfile(os.path.join(d, "cosplat.py")):
+            return d
+    sys.exit(f"{os.path.basename(__file__)}: cosplat.py is missing: re-run the installer")
+
+
+sys.path.insert(0, find_lib())
+import cosplat  # noqa: E402
 
 HOME = os.path.expanduser("~")
 LOCAL_BIN = os.path.join(HOME, ".local/bin")
@@ -32,7 +47,11 @@ QWEN_STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME,
 PROFILES = os.path.join(HOME, ".local/share/llm-models/profiles")
 BOOK_SOURCES = os.path.join(HOME, ".local/share/llm-models/books-text/.sources.tsv")   # written by books-index
 ZIM_MAGIC = 0x044D495A
-DEVTOOLS_FIX = "run ./install.sh from the COS folder and tick Developer tools on the Options screen"
+INSTALL = "run " + (r".\install.ps1" if cosplat.WINDOWS else "./install.sh") + " from the COS folder"
+INSTALL_AGAIN = INSTALL if cosplat.WINDOWS else "run ./install.sh --config ~/.config/cos/answers.env from the COS folder"
+MOVE, DELETE = ("move", "del") if cosplat.WINDOWS else ("mv", "rm")
+QUOTE = '"' if cosplat.WINDOWS else "'"
+DEVTOOLS_FIX = INSTALL + " and tick Developer tools on the Options screen"
 STRAY_DEPTH = 4                        # how deep under the home folder to look for misplaced archives
 
 rows = []                              # (status, part, detail, fix)
@@ -55,10 +74,15 @@ def read_kv(path):
     return out
 
 
+def command(name):
+    """The path of one of COS's commands in ~/.local/bin."""
+    return os.path.join(LOCAL_BIN, cosplat.exe(name))
+
+
 def run(argv, timeout=30):
     """(exit code, combined output) of a program; 127 when it is missing, 124 when it ran past the timeout."""
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout)
+        p = subprocess.run(argv, capture_output=True, encoding="utf8", errors="replace", timeout=timeout)
         return p.returncode, (p.stdout + p.stderr).strip()
     except FileNotFoundError:
         return 127, f"{argv[0]} not found"
@@ -92,7 +116,7 @@ def check_server_key():
         add("MISSING", "server key", "none yet: web pages in a browser can use the model server",
             "qwen-server restart (it makes the key)")
         return
-    if mode & 0o077:
+    if mode & 0o077 and not cosplat.WINDOWS:                # Windows keeps the home folder to its user
         add("BROKEN", "server key", f"{key_path} can be read by other users", f"chmod 600 {key_path}")
         return
     try:                                                    # a server started before the key existed runs without it
@@ -108,18 +132,19 @@ def check_server_key():
 
 def check_server(env):
     """The model server: whether it runs, the llama.cpp build, the graphics card, and the active profile."""
-    code, out = run([os.path.join(LOCAL_BIN, "qwen-server"), "status"], timeout=15)
+    code, out = run([command("qwen-server"), "status"], timeout=15)
     if code == 127:
-        add("MISSING", "model server", "qwen-server is not installed", "run ./install.sh from the COS folder")
+        add("MISSING", "model server", "qwen-server is not installed", INSTALL)
     else:
         add("OK", "model server", out.splitlines()[0] if out else "not running (cos starts it)")
     check_server_key()
-    # the installer keeps each build in llama.cpp-TAG/BUILD/llama-TAG, BUILD being cuda13, cuda12, cuda, vulkan or cpu
-    llama = env.get("LLAMA_DIR", "")
-    build = os.path.basename(os.path.dirname(llama.rstrip("/"))) if llama else "unknown"
-    if not llama or not os.access(os.path.join(llama, "llama-server"), os.X_OK):
+    # the installer keeps each build in llama.cpp-TAG/BUILD/llama-TAG (on Windows in llama.cpp-TAG/BUILD), BUILD being
+    # cuda13, cuda12, cuda, vulkan or cpu
+    llama = os.path.normpath(env["LLAMA_DIR"]) if env.get("LLAMA_DIR") else ""
+    build = os.path.basename(llama if cosplat.WINDOWS else os.path.dirname(llama)) if llama else "unknown"
+    if not llama or not os.access(os.path.join(llama, cosplat.exe("llama-server")), os.X_OK):
         add("BROKEN", "llama.cpp", f"no llama-server in {llama or '(LLAMA_DIR not set)'}",
-            "run ./install.sh --config ~/.config/cos/answers.env from the COS folder")
+            INSTALL_AGAIN)
     else:
         add("OK", "llama.cpp", f"{build} build, device {env.get('LLAMA_DEVICE') or 'default'}")
     smi = shutil.which("nvidia-smi")
@@ -128,7 +153,7 @@ def check_server(env):
         gpu = out.splitlines()[0] if code == 0 and out else ""
         if gpu and not build.startswith("cuda"):
             add("BROKEN", "graphics card", f"{gpu}, but the model runs on the {build} build",
-                "run ./install.sh from the COS folder and choose the NVIDIA (CUDA) build")
+                INSTALL + " and choose the NVIDIA (CUDA) build")
         elif gpu:
             add("OK", "graphics card", gpu)
     try:
@@ -137,14 +162,14 @@ def check_server(env):
         profile = "core"
     conf = os.path.join(PROFILES, f"{profile}.conf")
     if not os.path.exists(conf):
-        add("BROKEN", "profile", f"{profile}: no {conf}", "run ./install.sh from the COS folder")
+        add("BROKEN", "profile", f"{profile}: no {conf}", INSTALL)
         return
     text = open(conf, errors="replace").read()
     ngl = re.search(r"(?m)^n-gpu-layers\s+(\d+)", text)
     on_gpu = env.get("LLAMA_DEVICE", "").upper().startswith(("CUDA", "VULKAN"))
     if ngl and ngl.group(1) == "0" and on_gpu:
         add("BROKEN", "profile", f"{profile}: n-gpu-layers 0 although the device is {env['LLAMA_DEVICE']}",
-            "run ./install.sh from the COS folder (it renders the profiles again)")
+            INSTALL + " (it renders the profiles again)")
     else:
         add("OK", "profile", f"{profile}" + (f", n-gpu-layers {ngl.group(1)}" if ngl else ""))
 
@@ -165,7 +190,7 @@ def check_library(env, answers):
     if not zims or not os.path.isdir(zims):
         if kiwix_chosen:
             add("MISSING", "archives", f"no archive folder ({zims or 'LOOKUP_ZIMS not set'})",
-                "run ./install.sh from the COS folder and choose the Kiwix downloads")
+                INSTALL + " and choose the Kiwix downloads")
         else:
             add("OFF", "archives", "no Kiwix archives chosen in the installer")
     elif os.path.exists(sources):
@@ -196,7 +221,7 @@ def check_library(env, answers):
         if not found:
             if kiwix_chosen:
                 add("MISSING", "archives", f"no Kiwix archives in {zims}",
-                    "run ./install.sh from the COS folder and choose the Kiwix downloads")
+                    INSTALL + " and choose the Kiwix downloads")
             else:
                 add("OFF", "archives", f"no Kiwix archives chosen (folder {zims} is empty)")
     bk = os.path.join(index, "bk") if index else ""
@@ -232,7 +257,7 @@ def check_books(books, chosen=False):
         else:
             add("OFF", "books folder", "no books chosen in the installer")
         return
-    inside = sum(1 for p in paths if p.startswith(books.rstrip("/") + "/"))
+    inside = sum(1 for p in paths if os.path.normcase(p).startswith(os.path.normcase(os.path.join(books, ""))))
     gone = sum(1 for p in paths if not os.path.exists(p))
     if gone:
         add("BROKEN", "books folder", f"{short}: {gone} of {len(paths)} indexed books are no longer where they were read",
@@ -243,9 +268,10 @@ def check_books(books, chosen=False):
 
 def check_kb(devtools=False, books_chosen=False):
     """kb's sources: how many books and cards it searches, and the ESP-IDF docs (absent without ESP-IDF)."""
-    code, out = run([os.path.join(CART, "bin/kb"), "books"], timeout=60)
-    if code == 127:
-        add("MISSING", "kb", "kb is not installed", "run ./install.sh from the COS folder"); return
+    kb = os.path.join(CART, "bin", "kb")
+    code, out = run([*cosplat.script_argv(kb), "books"], timeout=60)
+    if not os.path.exists(kb):
+        add("MISSING", "kb", "kb is not installed", INSTALL); return
     if code != 0:
         add("BROKEN", "kb", (out.splitlines() or ["kb books failed"])[-1], "cos-index books"); return
     lines = out.splitlines()
@@ -275,7 +301,7 @@ def check_stray_archives(zims):
     for root, dirs, files in os.walk(HOME):
         depth = root[len(HOME):].count(os.sep)
         dirs[:] = [] if depth >= STRAY_DEPTH - 1 else \
-            [d for d in dirs if not d.startswith(".") and os.path.realpath(os.path.join(root, d)) != keep]
+            [d for d in dirs if not d.startswith(".") and d != "AppData" and os.path.realpath(os.path.join(root, d)) != keep]
         for f in files:
             if not (f.endswith(".zim") or f.endswith(".zim.part")): continue
             p = os.path.join(root, f)
@@ -288,11 +314,11 @@ def check_stray_archives(zims):
             final = re.sub(r"\.part$", "", f)
             if h and size == h[1]:
                 add("BROKEN", "stray archive", f"{short} is a complete archive outside the archive folder",
-                    f"mv '{p}' '{os.path.join(zims or '~/cos-data/kiwix', final)}'")
+                    f"{MOVE} {QUOTE}{p}{QUOTE} {QUOTE}{os.path.join(zims or os.path.join('~', 'cos-data', 'kiwix'), final)}{QUOTE}")
             else:
                 done = f"{size / h[1]:.1%}" if h else "unreadable"
                 add("BROKEN", "stray archive", f"{short} is an unfinished download ({done})",
-                    f"rm '{p}' (the installer downloads it again when it is chosen)")
+                    f"{DELETE} {QUOTE}{p}{QUOTE} (the installer downloads it again when it is chosen)")
 
 
 def check_tools(devtools=False):
@@ -325,6 +351,12 @@ def check_tools(devtools=False):
         add("MISSING", "ESP32 QEMU", "missing " + ", ".join(qemu), DEVTOOLS_FIX)
     else:
         add("OFF", "ESP32 QEMU", "not chosen in the installer (missing " + ", ".join(qemu) + ")")
+    if not cosplat.WINDOWS: check_serial_ports(devtools)          # Windows lets every user open a COM port
+
+
+def check_serial_ports(devtools=False):
+    """Whether this user may open the serial ports ESP32 boards appear as (Linux gives them to a group)."""
+    import grp, pwd                                               # Linux only
     ports = glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*")
     group = grp.getgrgid(os.stat(ports[0]).st_gid).gr_name if ports else \
         next((g for g in ("uucp", "dialout") if g in {e.gr_name for e in grp.getgrall()}), "")
@@ -351,13 +383,15 @@ def check_tools(devtools=False):
 def check_features(answers):
     """Voice and desktop control: checked when chosen in the installer, OFF otherwise."""
     if answers.get("VOICE") == "yes":
-        code, out = run([os.path.join(LOCAL_BIN, "cos-voice"), "selftest"], timeout=90)
+        code, out = run([command("cos-voice"), "selftest"], timeout=90)
         # the verdict line ("ok: recognized ..." or "FAIL: ..."); the preset checks follow it
         last = next((l for l in out.splitlines() if l.startswith(("ok:", "FAIL"))), (out.splitlines() or [""])[-1])
         if code == 0: add("OK", "voice", last or "selftest passed")
         else: add("BROKEN", "voice", last or f"selftest exit {code}", "cos-voice selftest (details), see docs/VOICE.md")
     else:
         add("OFF", "voice", "not chosen in the installer")
+    if cosplat.WINDOWS:
+        add("OFF", "desktop", "desktop control is for Linux (Hyprland) only"); return
     # no DESKTOP answer means "auto": installed on an Omarchy desktop, so check it when cos-desktop is there
     desktop = os.path.join(LOCAL_BIN, "cos-desktop")
     if answers.get("DESKTOP") == "yes" or (answers.get("DESKTOP", "auto") == "auto" and os.path.exists(desktop)):
@@ -375,9 +409,9 @@ def check_features(answers):
 def check_training():
     """cos-train's state: feedback and rules, the trainer's environment (OFF until the first local job makes it) and
     each deployed tuned assistant (BROKEN when its slot's model changed or its adapter or profile is gone)."""
-    exe = os.path.join(LOCAL_BIN, "cos-train")
+    exe = command("cos-train")
     if not os.access(exe, os.X_OK):
-        add("MISSING", "training", "cos-train is not installed", "run ./install.sh from the COS folder"); return
+        add("MISSING", "training", "cos-train is not installed", INSTALL); return
     code, out = run([exe, "--json", "status"], timeout=120)
     try:
         s = json.loads(out)
@@ -414,7 +448,7 @@ def main(argv):
         print(__doc__); return 0
     env, answers = read_kv(ENV_FILE), read_kv(ANSWERS_FILE)
     if not env:
-        add("MISSING", "COS", f"{ENV_FILE} not found: COS is not installed", "run ./install.sh from the COS folder")
+        add("MISSING", "COS", f"{ENV_FILE} not found: COS is not installed", INSTALL)
     check_server(env)
     check_library(env, answers)
     check_tools(answers.get("DEVTOOLS") == "yes")

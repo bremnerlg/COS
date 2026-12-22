@@ -1,6 +1,7 @@
 # shellcheck shell=bash
-# The Python steps of lookup-build: lkembed.py against a fake embedding server whose slots take at most 40
-# characters (the real one takes 256 tokens a slot), and lkbooks.py reading books with its worker processes.
+# The programs lookup-build runs (its own logic: cartridges/lookup/tests/test_build.py): lkembed.py against a fake
+# embedding server whose slots take at most 40 characters (the real one takes 256 tokens a slot), and lkbooks.py reading
+# books with its worker processes.
 
 LKSRC="$ENCY_REPO/cartridges/lookup/src"
 
@@ -31,53 +32,6 @@ assert np.allclose(np.linalg.norm(v, axis=1), 1, atol=1e-3)
 sent.close()
 PY
   eq "$(cat "$TMP/sent.txt")" "$(printf 'short one\n%s\nanother short\n%s' "$(printf 'x%.0s' $(seq 25))" "$(printf 'y%.0s' $(seq 22))")"
-}
-
-t_lookup_build_publish_removes_stale_vectors_and_all_resumes_embedding() {
-  local root="$TMP/lk" home="$TMP/home"
-  mkdir -p "$root/bin" "$home/heads"
-  cp "$ENCY_REPO/cartridges/lookup/bin/lookup-build" "$root/bin/lookup-build"
-  printf '# key\tkind\tprefix\tlabel\tlang\nbk\tbk\t-\tmulti\tBooks\n' >"$root/sources.tsv"
-  env HOME="$home" LOOKUP_BOOKS="$root/books" LOOKUP_ZIMS="$root/zims" LOOKUP_INDEX="$root/index" \
-      LOOKUP_BUILD="$root/build" bash -c '
-    set -euo pipefail
-    calls="$1"; source <(sed "/^cmd=/,\$d" "$0"); PY=python3
-    mkdir -p "$BUILD/bk"
-    printf "1\tBook\tfile.pdf\ten\tgeneral\t1\t0\t0\n" >"$BUILD/bk/docs.tsv"
-    printf "index" >"$BUILD/bk/books.xapian"
-    printf "\001\000\000\000" >"$BUILD/bk/ids.u32"
-    head -c 47 /dev/zero >"$BUILD/bk/vec1.bin"
-    if do_publish bk >/dev/null 2>&1; then echo "published incomplete vectors"; exit 1; fi
-    [ ! -e "$INDEX/bk/books.xapian" ]
-    head -c 48 /dev/zero >"$BUILD/bk/vec1.bin"
-    do_publish bk >/dev/null
-    current bk
-    grep -q "\"vectors\": 1" "$INDEX/bk/manifest.json"
-    sed -i "s/\"vectors\": 1/\"vectors\": 2/" "$INDEX/bk/manifest.json"
-    if current bk; then echo "current accepted a manifest mismatch"; exit 1; fi
-    rm -f "$BUILD/bk"/{ids.u32,vec1.bin,mean.f32}
-    do_publish bk >/dev/null
-    [ ! -e "$INDEX/bk/vec1.bin" ] && [ ! -e "$INDEX/bk/ids.u32" ] && [ -f "$INDEX/bk/books.xapian" ]
-    grep -q "\"vectors\": 0" "$INDEX/bk/manifest.json"
-    if current bk; then echo "current accepted an index with no vectors"; exit 1; fi
-    # all: a published keyword index with scratch text finishes embedding without redoing the pass
-    rm -rf "$INDEX/bk" "$BUILD/bk"; mkdir -p "$INDEX/bk" "$BUILD/bk"
-    printf "index" >"$INDEX/bk/books.xapian"; printf "1\tBook\tfile.pdf\ten\tgeneral\t1\t0\t0\n" >"$INDEX/bk/docs.tsv"
-    printf "index" >"$BUILD/bk/books.xapian"; printf "1\tBook\tfile.pdf\ten\tgeneral\t1\t0\t0\n" >"$BUILD/bk/docs.tsv"
-    : >"$BUILD/bk/text.tsv"; : >"$calls"
-    do_pass() { echo pass >>"$calls"; }
-    do_embed() { echo embed >>"$calls"; head -c 4 /dev/zero >"$BUILD/bk/ids.u32"; head -c 48 /dev/zero >"$BUILD/bk/vec1.bin"; }
-    do_all bk >/dev/null
-    [ "$(cat "$calls")" = embed ] || { echo "all redid the pass: $(cat "$calls")"; exit 1; }
-    current bk
-    # without the scratch text the pass runs again
-    rm -rf "$INDEX/bk" "$BUILD/bk"; mkdir -p "$BUILD/bk"
-    printf "index" >"$BUILD/bk/books.xapian"; printf "1\tBook\tfile.pdf\ten\tgeneral\t1\t0\t0\n" >"$BUILD/bk/docs.tsv"
-    : >"$calls"
-    do_pass() { echo pass >>"$calls"; : >"$BUILD/bk/text.tsv"; }
-    do_all bk >/dev/null
-    [ "$(tr "\n" " " <"$calls")" = "pass embed " ] || { echo "all did not rebuild and embed: $(cat "$calls")"; exit 1; }
-  ' "$root/bin/lookup-build" "$TMP/calls" 2>&1 || return 1
 }
 
 t_lkbooks_reads_books_with_worker_processes() {

@@ -6,12 +6,13 @@
     Finds a Python of the version manifests/versions.env names (PYTHON_MIN) or newer, offering to install one with
     winget when there is none, reads the machine's cores and memory, and hands over to lib/cos_setup/windows.py,
     which installs llama.cpp, Node and Pi, Git Bash for Pi's bash tool, the chosen models, the cartridges' Python
-    environment, and the cos, qwen-server, cos-job and cos-train commands in ~/.local/bin (added to the user's PATH). Nothing needs
-    administrator rights. Run it again to update; the choices of the last run are kept.
+    environment, COS's commands in ~/.local/bin (added to the user's PATH), and the library: the search tools, the
+    Kiwix archives and the indexes. At a terminal it asks for each choice not given as a parameter; run it again to
+    update, or to change the choices, which are kept. Nothing needs administrator rights.
 
 .PARAMETER Yes
-    Answer yes to every question (installing Python, and Git for Windows for Pi's bash tool, with winget when they
-    are missing).
+    Ask nothing: install what is missing (Python, and Git for Windows for Pi's bash tool, with winget), and use the
+    parameters, then the choices of the last run, then the defaults.
 
 .PARAMETER Backend
     The llama.cpp build: auto (the default: CUDA on an NVIDIA GPU, else Vulkan, else the CPU), cpu, vulkan, cuda12
@@ -21,8 +22,26 @@
     SLOT=ID pairs, ID from manifests/models.tsv, or SLOT=skip; SLOT is core, fast, abl or uabl. The default is the
     core slot's 4B model alone.
 
+.PARAMETER Data
+    The folder for the archives, the indexes and COS's notebook. The default is cos-data in the home folder.
+
+.PARAMETER Books
+    The folder with your books. They are read where they are and never changed. "" means no books.
+
+.PARAMETER Archives
+    The Kiwix archives to download, as KEYs of manifests/kiwix.tsv (wpn is Wikipedia without pictures, so Stack
+    Overflow). A download that was interrupted continues.
+
+.PARAMETER Index
+    Build the archives' search indexes when the downloads are done (hours for Wikipedia and Stack Overflow). -Index:$false
+    leaves that to cos-index.
+
+.PARAMETER LookupTools
+    A folder with search tools built from cartridges/lookup/src, used in place of the published ones.
+
 .PARAMETER Skip
-    Steps to leave out: files, python, llama, node_pi, git_bash, models, env, launchers, path.
+    Steps to leave out: files, python, llama, node_pi, git_bash, models, search_tools, env, launchers, path, archives,
+    index.
 
 .PARAMETER DryRun
     Say what would be done and change nothing.
@@ -31,12 +50,19 @@
     powershell -ExecutionPolicy Bypass -File install.ps1
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File install.ps1 -Yes -Backend cpu -Model core=skip,uabl=qwen35-2b-heretic-uabl
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File install.ps1 -Yes -Archives wpn,ee -Books D:\Books -Index
 #>
 [CmdletBinding()]
 param(
     [switch]$Yes,
     [ValidateSet("auto", "cpu", "vulkan", "cuda12", "cuda13")][string]$Backend = "auto",
     [string[]]$Model = @(),
+    [string]$Data,
+    [AllowEmptyString()][string]$Books,
+    [string[]]$Archives,
+    [switch]$Index,
+    [string]$LookupTools,
     [string[]]$Skip = @(),
     [switch]$DryRun
 )
@@ -101,7 +127,13 @@ $ramMib = [int64]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1
 
 $arguments = @("-X", "utf8", $Setup, "install", "--repo", $Repo, "--cores", $cores, "--ram-mib", $ramMib, "--backend", $Backend)
 foreach ($m in $Model) { $arguments += @("--model", $m) }
-foreach ($s in $Skip) { $arguments += @("--skip", $s) }
+foreach ($s in ($Skip -split ",")) { $arguments += @("--skip", $s) }
+# --name=value: Windows PowerShell drops an argument that is an empty string of its own
+if ($PSBoundParameters.ContainsKey("Data")) { $arguments += "--data=$Data" }
+if ($PSBoundParameters.ContainsKey("Books")) { $arguments += "--books=$Books" }
+if ($PSBoundParameters.ContainsKey("Archives")) { $arguments += "--archives=$($Archives -join ',')" }
+if ($PSBoundParameters.ContainsKey("Index")) { $arguments += $(if ($Index) { "--index" } else { "--no-index" }) }
+if ($LookupTools) { $arguments += "--lookup-tools=$LookupTools" }
 if ($DryRun) { $arguments += "--dry-run" }
 if ($Yes) { $arguments += "--yes" }
 $pythonRest = @($python | Select-Object -Skip 1)

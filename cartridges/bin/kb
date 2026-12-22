@@ -90,7 +90,7 @@ def build(quiet=False):
         if kind in ("card", "case"):
             tags = title.split(":")[1].split("/")[0]
         elif kind == "idf":
-            tags = "embedded,c99" + (",electronics" if "/hw-reference/" in path else "")
+            tags = "embedded,c99" + (",electronics" if "/hw-reference/" in path.replace(os.sep, "/") else "")
         else:
             tags = tags_for(title)
         cur = c.execute("INSERT INTO src(title, kind, path, mtime, tags) VALUES(?,?,?,?,?)", (title, kind, path, mt, tags))

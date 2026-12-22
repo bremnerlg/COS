@@ -6,8 +6,8 @@
   cos-job show ID        a job's answer (or why it failed)
   cos-job run            work through the queue (cos-job add starts this when it is not running)
 
-Jobs run one at a time, each for at most 30 minutes. A finished answer is saved as a note in the "COS notebook"
-folder of the books folder (LOOKUP_BOOKS in ~/.config/cos/env), as YYYY-MM/Notebook DATE QUESTION.md, and
+Jobs run one at a time, each for at most 30 minutes. A finished answer is saved as a note in the notebook (the "COS
+notebook" folder of the books folder, or LOOKUP_NOTEBOOK in ~/.config/cos/env), as YYYY-MM/Notebook DATE QUESTION.md, and
 books-index adds it to kb, so later questions find it. A desktop notification says when each job ends; its "Open note" action opens the note.
 The model server answers one request at a time, so questions asked in COS while a job runs wait for the job's
 current step. Job files are kept in ~/.local/state/cos/jobs/.
@@ -36,7 +36,6 @@ COS = os.environ.get("COS_JOB_COS") or os.path.join(HOME, ".local", "bin", cospl
 BOOKS_INDEX = os.path.join(HOME, ".local", "bin", cosplat.exe("books-index"))
 ENV_FILE = os.path.join(HOME, ".config/cos/env")
 JOB_TIMEOUT = int(os.environ.get("COS_JOB_TIMEOUT", 30 * 60))
-NOTEBOOK = "COS notebook"
 RESEARCH_MODE = "research"                     # the COS mode a job runs in (COS_MODE, read by the cartridges extension)
 UNFINISHED = ("error", "aborted", "toolUse")   # how a last assistant message ends when the run did not finish
 
@@ -106,7 +105,7 @@ def save_note(jid, question, answer):
     if not books or not os.path.isdir(books):
         return None
     day = time.strftime("%Y-%m-%d")
-    folder = os.path.join(books, NOTEBOOK, day[:7])
+    folder = os.path.join(cosplat.notebook_dir(books), day[:7])
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, f"Notebook {day} {slug(question)}.md")      # the title kb shows
     write(path, f"# {question}\n\n_Researched by COS on {day} (background job {jid})._\n\n{answer}\n")

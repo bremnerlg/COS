@@ -160,14 +160,29 @@ export function notebookNote(question: string, answer: string, mode: string, day
   };
 }
 
-/** The books folder (LOOKUP_BOOKS in COS's env file), or "" when none is set. */
-export function booksFolder(envFile = join(homedir(), ".config/cos/env")): string {
+const ENV_FILE = join(homedir(), ".config/cos/env");
+
+/** A folder named by KEY in COS's env file, or "" when it is not set. */
+function envFolder(key: string, envFile: string): string {
   try {
-    const m = readFileSync(envFile, "utf8").match(/^\s*(?:export\s+)?LOOKUP_BOOKS=["']?([^"'\n]*)/m);
+    const m = readFileSync(envFile, "utf8").match(new RegExp(`^\\s*(?:export\\s+)?${key}=["']?([^"'\\n]*)`, "m"));
     return m ? m[1].replace(/^~(?=\/)/, homedir()).replace(/^\$HOME(?=\/)/, homedir()) : "";
   } catch {
     return "";
   }
+}
+
+/** The books folder (LOOKUP_BOOKS in COS's env file), or "" when none is set. */
+export function booksFolder(envFile = ENV_FILE): string {
+  return envFolder("LOOKUP_BOOKS", envFile);
+}
+
+/** The notebook's folder: LOOKUP_NOTEBOOK in COS's env file, else "COS notebook" in the books folder; "" when no books
+ *  folder is set or it is missing. */
+export function notebookFolder(envFile = ENV_FILE): string {
+  const books = booksFolder(envFile);
+  if (!books || !existsSync(books)) return "";
+  return envFolder("LOOKUP_NOTEBOOK", envFile) || join(books, NOTEBOOK);
 }
 
 const regexes = (list: unknown) => (Array.isArray(list) ? list : []).map((t: string) => new RegExp(t, "i"));
@@ -533,11 +548,11 @@ export default function (pi: ExtensionAPI) {
     const r = run;
     if ((event as { aborted?: boolean }).aborted || process.env.CART_NO_CASEBOOK === "1") return;
     if (current && r.finalText && r.searched && process.env.COS_NO_NOTEBOOK !== "1") {
-      const books = booksFolder();
-      const note = books && existsSync(books) ? notebookNote(r.prompt, r.finalText, current.mode, new Date().toLocaleDateString("en-CA")) : null;
+      const notebook = notebookFolder();
+      const note = notebook ? notebookNote(r.prompt, r.finalText, current.mode, new Date().toLocaleDateString("en-CA")) : null;
       if (note) {
         try {
-          const dir = join(books, NOTEBOOK, note.folder);
+          const dir = join(notebook, note.folder);
           mkdirSync(dir, { recursive: true });
           writeFileSync(join(dir, note.file), note.body);
           // indexed at once (an unchanged library takes well under a second), without holding up the next prompt

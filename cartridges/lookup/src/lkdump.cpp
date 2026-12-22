@@ -3,9 +3,11 @@
 #include <zim/archive.h>
 #include <zim/item.h>
 #include <iostream>
+#include "platform.h"
 #include "text.h"
 
 int main(int c, char** v) {
+    lk::platform_init();
     if (c < 4) { std::cerr << "usage: lkdump wp|se FILE.zim PATH [MAX]\n"; return 2; }
     size_t max = c > 4 ? size_t(atoi(v[4])) : 30;
     try {

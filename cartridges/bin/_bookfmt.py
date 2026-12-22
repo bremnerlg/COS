@@ -16,9 +16,12 @@ so they are cut at chapters, sections or headings, and long stretches every PAGE
 
 Nothing here needs the network.
 """
-import fnmatch, os, re, shutil, subprocess, tempfile, zipfile
+import fnmatch, os, re, shutil, subprocess, sys, tempfile, zipfile
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir, "lib"))
+import cosplat  # noqa: E402
 
 PAGE_CHARS = 4000
 BUILT_IN = {".pdf", ".epub", ".html", ".htm", ".xhtml", ".xml", ".fb2", ".txt", ".md", ".markdown", ".rst", ".tex",
@@ -110,8 +113,14 @@ def html_text(markup):
     return tidy("".join(p.out))
 
 
+def pdftotext():
+    """poppler's pdftotext: the one the installer put in POPPLER_DIR (Windows), else the one on the PATH"""
+    folder = cosplat.setting("POPPLER_DIR")
+    return os.path.join(folder, cosplat.exe("pdftotext")) if folder else "pdftotext"
+
+
 def pdf_pages(path):
-    r = subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", path, "-"], capture_output=True, timeout=600)
+    r = subprocess.run([pdftotext(), "-layout", "-enc", "UTF-8", path, "-"], capture_output=True, timeout=600)
     pages = [tidy(p) for p in r.stdout.decode("utf8", "replace").split("\f")]
     while pages and not pages[-1]: pages.pop()
     return pages

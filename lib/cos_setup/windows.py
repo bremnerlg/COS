@@ -1,7 +1,8 @@
 """COS's installer for Windows 10 and 11, run by install.ps1 once it has found a Python:
 
   python -X utf8 windows.py install --repo REPO --cores N --ram-mib N [--backend B] [--model SLOT=ID ...]
-                                    [--skip STEP ...] [--dry-run] [--yes]
+                                    [--data DIR] [--books DIR] [--archives KEY ...] [--index | --no-index]
+                                    [--lookup-tools DIR] [--skip STEP ...] [--dry-run] [--yes]
 
 It lays COS out the way the Linux installer does, under the user's home folder:
 
@@ -11,43 +12,48 @@ It lays COS out the way the Linux installer does, under the user's home folder:
   ~/.local/share/llm-models          the models and their llama-server profiles (profiles/SLOT.conf)
   ~/.local/opt/llama.cpp-TAG/FLAVOR  llama.cpp's Windows build (cpu, vulkan, cuda12 or cuda13)
   ~/.local/opt/node-vVERSION-win-ARCH  COS's own Node
-  ~/.local/bin                       cos, qwen-server, cos-job and cos-train: NAME.exe beside each script
-  ~/.config/cos/env                  KEY="value" settings the commands read (LLAMA_DIR, COS_NODE, ...)
+  ~/.local/opt/poppler-VERSION       pdftotext, which reads the PDF books
+  ~/.local/bin                       COS's commands: NAME.exe beside each script
+  ~/.config/cos/env                  KEY="value" settings the commands read (LLAMA_DIR, COS_NODE, LOOKUP_BOOKS, ...)
+  ~/.config/cos/answers.env          the choices cos-doctor checks for
   ~/.config/cos/windows-install.json the choices made, reused when the installer runs again
+  ~/cos-data (or --data)             the Kiwix archives (kiwix), the indexes (index) and COS's notebook
 
-Steps, in order: files, python, llama, node_pi, git_bash, models, env, launchers, path. --skip leaves any of them
-out. The .exe commands are made the way pip makes its own (distlib's launcher with a zipped __main__.py), so Windows
+Without --yes a person at a terminal is asked for every choice not given as an option (wizard.py); a later run shows the
+saved choices and asks whether to change them.
+
+Steps, in order: files, python, llama, node_pi, git_bash, models, search_tools, env, launchers, path, archives, index.
+The large downloads and the indexing come last, when COS already runs. --skip leaves any step out. The .exe commands are made the way pip makes its own (distlib's launcher with a zipped __main__.py), so Windows
 runs them like any program, Node's spawn included: the extensions start ~/.local/bin/qwen-server and Windows finds
 qwen-server.exe.
 Every download is checked against the sha256 its manifest pins. Standard library only.
 """
-import argparse, hashlib, importlib.util, io, json, os, re, shutil, subprocess, sys, urllib.request, zipfile
+import argparse, importlib.util, io, json, os, re, shutil, subprocess, sys, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import agent                                                    # noqa: E402 (the module beside this one)
+import agent, library, wizard                                   # noqa: E402 (the modules beside this one)
+from library import fetch, log                                  # noqa: E402
 
-STEPS = ("files", "python", "llama", "node_pi", "git_bash", "models", "env", "launchers", "path")
+STEPS = ("files", "python", "llama", "node_pi", "git_bash", "models", "search_tools", "env", "launchers", "path", "archives",
+         "index")
 SLOTS = ("core", "fast", "abl", "uabl")
 DEFAULT_SLOTS = {"core": "qwen35-4b"}                    # the tuned 4B: fits a 4 GB card, and runs on a CPU
 BACKENDS = ("auto", "cpu", "vulkan", "cuda12", "cuda13")
 CUDA13_DRIVER = 580                                       # the oldest NVIDIA driver (major version) CUDA 13 runs on
 PI_PROMPT_TOKENS = 8000                                   # Pi's fixed prompt, as lib/steps.sh counts it
-CHUNK = 1 << 20                                           # download and hashing block size
 SYSTEM_RAM_MIB = 4096                                     # memory a GPU that shares RAM always leaves to the system
 # llama-server --verbose --list-devices: "ggml_vulkan: 0 = NAME (DRIVER) | uma: 1 | ..." (uma: it shares the RAM), and
 # "  Vulkan0: NAME (18408 MiB, 17640 MiB free)"
 VULKAN_UMA = re.compile(r"ggml_vulkan: (\d+) = .*\| uma: ([01]) ")
 VULKAN_MEMORY = re.compile(r"^\s*Vulkan(\d+): .*\((\d+) MiB, \d+ MiB free\)\s*$", re.M)
-# the scripts of the repo's bin/ that run on Windows, each started by NAME.exe beside it in ~/.local/bin
-COMMANDS = ("cos", "qwen-server", "cos-job")
+# the scripts that run on Windows, each started by NAME.exe beside it: the repo's bin/ (in ~/.local/bin), and the
+# cartridges' tools (in ~/.local/share/cartridges)
+COMMANDS = ("cos", "qwen-server", "cos-job", "cos-tour", "cos-chat", "cos-doctor", "cos-index", "books-index", "book-search")
+CARTRIDGE_COMMANDS = ("bin/kb", "bin/library-map", "bin/ecalc", "bin/isa", "lookup/bin/lookup", "lookup/bin/lookup-build")
+LOOKUP_LINK = "bin/lookup"                                # a link to lookup/bin/lookup, which Windows checks out as text
 COS_TRAIN_DIR = ("cartridges", "train")                   # cos-train.exe runs python -m ct.cli from this folder
 GIT_WINGET_ID = "Git.Git"                                 # Git for Windows, which brings Git Bash for Pi's bash tool
-
-
-def log(text):
-    """One line of progress for the person watching the install."""
-    print(text, flush=True)
 
 
 def read_env(path):
@@ -90,34 +96,6 @@ def layout(home, versions, arch):
 def machine_arch():
     """x64 or arm64: the Windows builds this machine runs (PROCESSOR_ARCHITECTURE is AMD64 or ARM64)."""
     return "arm64" if os.environ.get("PROCESSOR_ARCHITECTURE", "").upper() == "ARM64" else "x64"
-
-
-def sha256_of(path):
-    """The sha256 of a file, read in blocks."""
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(CHUNK), b""):
-            h.update(block)
-    return h.hexdigest()
-
-
-def fetch(url, dest, sha, dry_run=False):
-    """DEST downloaded from URL unless it is already there with the pinned SHA. A download that does not match is
-    kept as DEST.bad and stops the install."""
-    name = os.path.basename(dest)
-    if os.path.isfile(dest) and sha256_of(dest) == sha:
-        log(f"ok (present): {name}"); return
-    if dry_run:
-        log(f"[dry-run] download {url}"); return
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    log(f"downloading {name}")
-    part = dest + ".part"
-    with urllib.request.urlopen(url) as r, open(part, "wb") as f:
-        shutil.copyfileobj(r, f, CHUNK)
-    if sha256_of(part) != sha:
-        os.replace(part, dest + ".bad")
-        sys.exit(f"checksum mismatch for {name} (kept as {name}.bad)")
-    os.replace(part, dest)
 
 
 def copy_tree(src, dest):
@@ -335,11 +313,56 @@ def install_node_pi(repo, paths, versions, arch):
                     "--no-fund"], check=True, env=env)
 
 
-def env_text(paths, llama_folder, device, tier):
+def install_search_tools(repo, paths, versions, arch, local, dry_run=False):
+    """What the library needs besides Python: pdftotext, the compiled lookup tools, and the embedding model and rerankers
+    (manifests/lookup-models.tsv)."""
+    models = library_models(repo, paths)
+    if dry_run:
+        log(f"[dry-run] pdftotext, the search tools and {len(models)} search models"); return
+    library.install_poppler(paths, versions, paths["cache"])
+    rows = read_tsv(os.path.join(repo, "manifests", "lookup-tools-windows.tsv"))
+    library.install_lookup_tools(rows, arch, os.path.join(paths["cartridges"], "lookup", "bin"), paths["cache"], local)
+    for url, dest, sha in models: fetch(url, dest, sha)
+
+
+def library_models(repo, paths):
+    """[(address, path, sha256)] of the lookup's own small models."""
+    return [(r[1], os.path.join(paths["models"], "lookup", r[0]), r[2])
+            for r in read_tsv(os.path.join(repo, "manifests", "lookup-models.tsv"))]
+
+
+def poppler_dir(paths, versions):
+    """The folder of the installed pdftotext, or "" (then the one on the PATH is used)."""
+    folder = os.path.join(paths["home"], ".local", "opt", f"poppler-{versions['POPPLER_VERSION']}", "bin")
+    return folder if os.path.isfile(os.path.join(folder, "pdftotext.exe")) else ""
+
+
+def answers_text(chosen):
+    """~/.config/cos/answers.env, the file install.sh keeps its answers in: what cos-doctor expects to find."""
+    yes = {True: "yes", False: "no"}
+    return "\n".join(["# written by COS install.ps1", f"DATA_DIR={chosen['data']}", f"BOOKS_DIR={chosen['books']}",
+                      f"KIWIX={' '.join(chosen['archives'])}", f"LOOKUP_BUILD={yes[chosen['index']]}", "VOICE=no",
+                      "DEVTOOLS=no", "DESKTOP=no"]) + "\n"
+
+
+def build_indexes(paths, archives):
+    """The books' text and kb index and, with ARCHIVES, every lookup index that is missing (cos-index)."""
+    cos_index = [venv_python(paths), "-X", "utf8", os.path.join(paths["bin"], "cos-index")]
+    env = {**os.environ, "PYTHONUTF8": "1"}
+    if subprocess.run([*cos_index, "books"], env=env).returncode != 0:
+        log("indexing the books failed: run cos-index books later")
+    if archives and subprocess.run([*cos_index, "archives"], env=env).returncode != 0:
+        log("indexing stopped: run cos-index to continue")
+
+
+def env_text(paths, llama_folder, device, tier, chosen, poppler):
     """~/.config/cos/env: the settings COS's commands read (cosplat.setting)."""
+    where = library.folders(chosen["data"], chosen["books"])
     lines = ["# written by COS install.ps1",
              f'LLAMA_DIR="{llama_folder}"', f'LLAMA_DEVICE="{device}"',
-             f'COS_NODE="{paths["node"]}"', f'COS_AGENT_DIR="{paths["agent"]}"', f'COS_TIER="{tier}"']
+             f'COS_NODE="{paths["node"]}"', f'COS_AGENT_DIR="{paths["agent"]}"', f'COS_TIER="{tier}"',
+             f'LOOKUP_BOOKS="{where["books"]}"', f'LOOKUP_ZIMS="{where["zims"]}"', f'LOOKUP_INDEX="{where["index"]}"',
+             f'LOOKUP_NOTEBOOK="{where["notebook"]}"', f'POPPLER_DIR="{poppler}"']
     return "\n".join(lines) + "\n"
 
 
@@ -357,28 +380,35 @@ def find_console_launcher(paths, arch):
 
 def launcher_exe(launcher, python, main):
     """A NAME.exe the way pip makes console commands: the launcher, a #! line naming PYTHON, and a zip holding MAIN as
-    __main__.py. The launcher runs PYTHON on the .exe itself, which runs the zip's __main__.py."""
+    __main__.py. The launcher runs PYTHON on the .exe itself, which runs the zip's __main__.py. -X utf8: Pi reads what
+    a command prints as UTF-8, and a book title need not fit Windows' own code page."""
     zipped = io.BytesIO()
     with zipfile.ZipFile(zipped, "w") as z:
         z.writestr("__main__.py", main)
-    return launcher + b'#!"' + python.encode("utf8") + b'"\n' + zipped.getvalue()
+    return launcher + b'#!"' + python.encode("utf8") + b'" -X utf8\n' + zipped.getvalue()
 
 
 # __main__.py of each script command's .exe: the script of the same name beside it (~/.local/bin/cos for cos.exe), run
-# as if started directly, so the .exe never needs rebuilding when the script changes
+# as if started directly, so the .exe never needs rebuilding when the script changes. PYTHONUTF8: the Python programs
+# it starts use UTF-8 too
 SCRIPT_MAIN = """import os, runpy, sys
-script = os.path.splitext(os.path.abspath(sys.argv[0]))[0]
+os.environ.setdefault("PYTHONUTF8", "1")
+script = {script}
 sys.argv[0] = script
 runpy.run_path(script, run_name="__main__")
 """
 
 
 def launchers(paths):
-    """{NAME: __main__.py} for each Windows command's .exe in ~/.local/bin: the scripts, and cos-train, which runs the
-    training cartridge's CLI (python -m ct.cli with its folder on the module path)."""
-    out = {name: SCRIPT_MAIN for name in COMMANDS}
+    """{path of the .exe: its __main__.py} for each Windows command: the scripts, and cos-train, which runs the training
+    cartridge's CLI (python -m ct.cli with its folder on the module path)."""
+    beside = SCRIPT_MAIN.format(script="os.path.splitext(os.path.abspath(sys.argv[0]))[0]")
+    out = {os.path.join(paths["bin"], name + ".exe"): beside for name in COMMANDS}
+    for name in CARTRIDGE_COMMANDS: out[os.path.join(paths["cartridges"], *name.split("/")) + ".exe"] = beside
+    lookup = os.path.join(paths["cartridges"], "lookup", "bin", "lookup")
+    out[os.path.join(paths["cartridges"], *LOOKUP_LINK.split("/")) + ".exe"] = SCRIPT_MAIN.format(script=repr(lookup))
     train = os.path.join(paths["home"], ".local", "share", *COS_TRAIN_DIR)
-    out["cos-train"] = ("import runpy, sys\n"
+    out[os.path.join(paths["bin"], "cos-train.exe")] = ("import runpy, sys\n"
                         f"sys.path.insert(0, {train!r})\n"
                         "sys.argv[0] = 'cos-train'\n"
                         "runpy.run_module('ct.cli', run_name='__main__', alter_sys=True)\n")
@@ -389,11 +419,11 @@ def write_launchers(paths, python, launcher):
     """NAME.exe for each command (see launchers), from LAUNCHER (the launcher program's bytes) and PYTHON, replacing
     the .cmd launchers of earlier installs. A running .exe cannot be overwritten but can be renamed, so one in use is
     moved aside to NAME.exe.old (removed next time)."""
-    for name, main in launchers(paths).items():
-        dest = os.path.join(paths["bin"], name + ".exe")
-        for stale in (dest + ".old", os.path.join(paths["bin"], name + ".cmd")):
+    for dest, main in launchers(paths).items():
+        for stale in (dest + ".old", os.path.splitext(dest)[0] + ".cmd"):
             try: os.remove(stale)
             except OSError: pass
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
         with open(dest + ".new", "wb") as f:
             f.write(launcher_exe(launcher, python, main))
         try:
@@ -467,17 +497,48 @@ def add_to_user_path(folder):
     return True
 
 
-def choices(saved, backend, models):
-    """The backend and slot models for this run: the ones given on the command line, else the ones of the last
-    install, else the defaults (the core slot's 4B model, the build that suits the GPU)."""
-    slots = dict(saved.get("slots") or DEFAULT_SLOTS)
-    for pair in models:
+def choices(saved, args, home):
+    """This run's choices: the ones given on the command line, else the ones of the last install, else the defaults (the
+    core slot's 4B model, the build that suits the GPU, the data folder ~/cos-data, no archives and no books). Returns
+    (the choices, the names of the given ones)."""
+    out = {"backend": saved.get("backend") or "auto", "slots": dict(saved.get("slots") or DEFAULT_SLOTS),
+           "data": saved.get("data") or os.path.join(home, "cos-data"), "books": saved.get("books") or "",
+           "archives": list(saved.get("archives") or []), "index": bool(saved.get("index"))}
+    given = {name for name in ("data", "books", "archives", "index") if getattr(args, name) is not None}
+    if args.backend != "auto": out["backend"] = args.backend
+    for name in ("data", "books"):
+        if name in given: out[name] = os.path.abspath(os.path.expanduser(getattr(args, name))) if getattr(args, name) else ""
+    if out["books"] and not os.path.isdir(out["books"]): sys.exit(f"--books: there is no folder {out['books']}")
+    if "archives" in given: out["archives"] = [k for item in args.archives for k in item.split(",") if k]
+    if "index" in given: out["index"] = args.index
+    for pair in args.model:
+        given.add("slots")
         for item in pair.split(","):
             slot, _, model_id = item.partition("=")
             if slot not in SLOTS or not model_id: sys.exit(f"--model: SLOT=ID with SLOT one of {', '.join(SLOTS)}")
-            slots[slot] = model_id
-    if backend == "auto" and saved.get("backend"): backend = saved["backend"]
-    return backend, slots
+            out["slots"][slot] = model_id
+    return out, given
+
+
+def ask_choices(repo, chosen, given, saved, memory):
+    """The choices after asking a person about the ones not GIVEN: all of them the first time, and later only when the
+    person wants to change the saved ones."""
+    if saved:
+        print("\nYour choices of the last time:")
+        for slot in SLOTS: print(f"  {slot:<9}{chosen['slots'].get(slot, 'skip')}")
+        for name in ("data", "books"): print(f"  {name:<9}{chosen[name] or 'none'}")
+        print(f"  {'archives':<9}{' '.join(chosen['archives']) or 'none'}")
+        if not wizard.ask_yes("Change them?", False): return chosen
+    return wizard.run(chosen, given, [r for r in read_tsv(os.path.join(repo, "manifests", "models.tsv")) if len(r) >= 10],
+                      read_tsv(os.path.join(repo, "manifests", "kiwix.tsv")), memory)
+
+
+def check_model_space(repo, paths, slots):
+    """Stop before the first download when the models would not fit on the disk (the archives have their own check)."""
+    rows = {r[0]: r for r in read_tsv(os.path.join(repo, "manifests", "models.tsv")) if len(r) >= 10}
+    need = sum(library.missing_bytes(int(rows[m][3]) * library.MIB, os.path.join(paths["models"], *rows[m][6].split("/")))
+               for m in slots.values() if m in rows)
+    library.check_space(paths["models"], need)
 
 
 def install(args):
@@ -490,13 +551,17 @@ def install(args):
         saved = json.load(open(state_file, encoding="utf8"))
     except (OSError, ValueError):
         saved = {}
-    backend, slots = choices(saved, args.backend, args.model)
+    chosen, given = choices(saved, args, home)
     run = [s for s in STEPS if s not in args.skip]
     if not args.dry_run:
         for d in (paths["config"], paths["cache"], paths["bin"]):
             os.makedirs(d, exist_ok=True)
     nvidia = nvidia_gpu()
     log(f"COS for Windows ({arch}): {args.cores} cores, {args.ram_mib} MiB RAM; steps: {', '.join(run)}")
+    if not (args.yes or args.dry_run) and sys.stdin and sys.stdin.isatty():
+        chosen = ask_choices(repo, chosen, given, saved, nvidia[0] if nvidia else args.ram_mib // 2)
+    slots, where = chosen["slots"], library.folders(chosen["data"], chosen["books"])
+    if "models" in run and not args.dry_run: check_model_space(repo, paths, slots)
 
     if "files" in run and not args.dry_run: install_files(repo, paths)
     if "python" in run and not args.dry_run:
@@ -504,7 +569,7 @@ def install(args):
         install_python(repo, paths)
     flavor, llama_folder = saved.get("flavor", "cpu"), saved.get("llama_dir", os.path.join(paths["llama"], "cpu"))
     if "llama" in run:
-        flavor, llama_folder = install_llama(repo, paths, versions, arch, choose_backend(backend, nvidia, vulkan_present()),
+        flavor, llama_folder = install_llama(repo, paths, versions, arch, choose_backend(chosen["backend"], nvidia, vulkan_present()),
                                              args.dry_run)
     device, tier, vram = model_device(flavor, llama_folder, nvidia, args.ram_mib)
     if not args.dry_run:                                            # a dry run has no llama.cpp to ask
@@ -514,11 +579,15 @@ def install(args):
         install_node_pi(repo, paths, versions, arch)
     if "git_bash" in run and not args.dry_run: install_git_bash(paths, args.yes)
     if "models" in run: install_models(repo, paths, slots, vram, args.ram_mib, args.cores, args.dry_run)
+    if "search_tools" in run: install_search_tools(repo, paths, versions, arch, args.lookup_tools, args.dry_run)
     if args.dry_run:
+        if "archives" in run: log(f"[dry-run] archives in {where['zims']}: {' '.join(chosen['archives']) or 'none'}")
         log("[dry-run] nothing was changed"); return
     if "env" in run:
+        os.makedirs(where["data"], exist_ok=True)
         with open(os.path.join(paths["config"], "env"), "w", encoding="utf8") as f:
-            f.write(env_text(paths, llama_folder, device, tier))
+            f.write(env_text(paths, llama_folder, device, tier, chosen, poppler_dir(paths, versions)))
+        with open(os.path.join(paths["config"], "answers.env"), "w", encoding="utf8") as f: f.write(answers_text(chosen))
     if "launchers" in run:
         launcher = find_console_launcher(paths, arch)
         if not launcher: sys.exit("no pip in this Python or the cartridges' venv, so COS's commands cannot be made")
@@ -527,8 +596,13 @@ def install(args):
     if "path" in run and add_to_user_path(paths["bin"]):
         log(f"{paths['bin']} is on your PATH from the next terminal you open")
     with open(state_file, "w", encoding="utf8") as f:
-        json.dump({"backend": backend, "slots": slots, "flavor": flavor, "llama_dir": llama_folder}, f, indent=2)
+        json.dump({**chosen, "flavor": flavor, "llama_dir": llama_folder}, f, indent=2)
     log("COS is installed: open a new terminal and run cos")
+    if "archives" in run and chosen["archives"]:
+        rows = read_tsv(os.path.join(repo, "manifests", "kiwix.tsv"))
+        library.install_archives(library.plan_archives(rows, chosen["archives"], where["zims"]), where["zims"])
+    if "index" in run and (chosen["books"] or chosen["index"]):
+        build_indexes(paths, chosen["index"] and library.have_lookup_tools(os.path.join(paths["cartridges"], "lookup", "bin")))
 
 
 def main(argv):
@@ -541,6 +615,11 @@ def main(argv):
     i.add_argument("--ram-mib", type=int, required=True, help="the machine's memory in MiB")
     i.add_argument("--backend", choices=BACKENDS, default="auto", help="the llama.cpp build (default: suits the GPU)")
     i.add_argument("--model", action="append", default=[], help="SLOT=ID (or SLOT=skip), comma-separated or repeated")
+    i.add_argument("--data", help="the folder of the archives, the indexes and the notebook (default: ~/cos-data)")
+    i.add_argument("--books", help="your books folder, read where it is (empty: none)")
+    i.add_argument("--archives", action="append", help="Kiwix archives, KEYs of manifests/kiwix.tsv, comma-separated or repeated")
+    i.add_argument("--index", action=argparse.BooleanOptionalAction, default=None, help="build the archives' indexes now")
+    i.add_argument("--lookup-tools", default="", help="a folder with search tools built from cartridges/lookup/src")
     i.add_argument("--skip", action="append", default=[], choices=STEPS, help="a step to leave out")
     i.add_argument("--dry-run", action="store_true", help="say what would be done; change nothing")
     i.add_argument("--yes", action="store_true", help="install what is missing (Git for Windows) without asking")

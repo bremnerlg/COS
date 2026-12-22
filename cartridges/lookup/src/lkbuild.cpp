@@ -391,7 +391,7 @@ int build_wp(const std::string& file, const std::string& out) {
             std::string l;
             while (std::getline(f, l)) all.push_back({uint32_t(strtoul(l.c_str(), nullptr, 10)), l});
             f.close();
-            unlink(fn.c_str());
+            std::remove(fn.c_str());
         }
         std::sort(all.begin(), all.end(), [](const L& a, const L& b) { return a.idx < b.idx; });
         std::ofstream o(out + "/text.tsv");
@@ -439,6 +439,7 @@ int build_wp(const std::string& file, const std::string& out) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    platform_init();
     if (argc != 4) { std::cerr << "usage: lkbuild se|wp FILE.zim OUTDIR\n"; return 2; }
     try {
         std::string m = argv[1];

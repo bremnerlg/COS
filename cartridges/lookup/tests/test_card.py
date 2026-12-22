@@ -1,5 +1,5 @@
 """card: every cited page gets an address the person can open, when its archive has one."""
-import os, tempfile, unittest
+import os, pathlib, tempfile, unittest
 
 from lk import card, conf
 
@@ -17,6 +17,10 @@ class Links(unittest.TestCase):
     def test_other_archives_have_no_link(self):
         self.assertEqual(card.link({"src": "ddgit", "p": "git-commit"}), "")
 
+    def books_uri(self):
+        """the books folder as a file: address, e.g. file:///home/u/Books or file:///C:/Users/U/Books"""
+        return pathlib.Path(conf.BOOKS).as_uri()
+
     def test_a_book_links_to_its_file_at_the_page(self):
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(f"{d}/bk")
@@ -25,8 +29,8 @@ class Links(unittest.TestCase):
                 f.write("7\tA Novel\tEpubs/novel.epub\tepub\ten\tbook\t10\t0\n")
             card._BOOKS.clear()
             card.book_file("156", index=d)
-            self.assertEqual(card.link({"src": "bk", "p": "156/52"}), f"file://{conf.BOOKS}/Pdfs/Practical%20Electronics.pdf#page=52")
-            self.assertEqual(card.link({"src": "bk", "p": "7/3"}), f"file://{conf.BOOKS}/Epubs/novel.epub")
+            self.assertEqual(card.link({"src": "bk", "p": "156/52"}), f"{self.books_uri()}/Pdfs/Practical%20Electronics.pdf#page=52")
+            self.assertEqual(card.link({"src": "bk", "p": "7/3"}), f"{self.books_uri()}/Epubs/novel.epub")
             self.assertEqual(card.link({"src": "bk", "p": "999/1"}), "")
             card._BOOKS.clear()
 

@@ -2,6 +2,7 @@
 //
 //   lookupd --sources sources.tsv --zim-dir DIR --index-dir DIR --socket PATH [--idle MINUTES]
 //
+// PATH is a Unix socket on Linux and a pipe name (\\.\pipe\NAME) on Windows.
 // Protocol: one request per line, fields separated by tabs; one JSON object per line as reply. A connection may
 // carry any number of requests. Requests (S = source key from sources.tsv):
 //   status
@@ -13,14 +14,6 @@
 //   open   S PATH FROM COUNT                            passages of one page in order
 // For the books source, "ft" in search is replaced by a language code (en, es, de, fr, pt) and paths are DOC/PAGE.
 // The daemon never writes to the archives or indexes and never runs a model.
-#include <signal.h>
-#include <sys/mman.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <dirent.h>
-#include <fcntl.h>
-#include <unistd.h>
 #include <xapian.h>
 #include <zim/archive.h>
 #include <zim/item.h>
@@ -28,6 +21,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -39,6 +33,7 @@
 
 #include "books.h"
 #include "pagecache.h"
+#include "platform.h"
 #include "text.h"
 #include "zimraw.h"
 
@@ -53,21 +48,6 @@ std::atomic<int> active{0};
 int64_t now_s() { return std::chrono::duration_cast<std::chrono::seconds>(Clock::now().time_since_epoch()).count(); }
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 
-struct Map {                                             // read-only mapped file
-    const uint8_t* p = nullptr;
-    size_t n = 0;
-    bool open(const std::string& f) {
-        int fd = ::open(f.c_str(), O_RDONLY);
-        if (fd < 0) return false;
-        struct stat st {};
-        fstat(fd, &st);
-        n = size_t(st.st_size);
-        if (n) { void* q = mmap(nullptr, n, PROT_READ, MAP_SHARED, fd, 0); p = q == MAP_FAILED ? nullptr : static_cast<const uint8_t*>(q); }
-        ::close(fd);
-        return p != nullptr;
-    }
-};
-
 #pragma pack(push, 1)
 struct SeMeta { uint32_t qid; int16_t score, top_answer; uint8_t views_log2x8, answers, year2000, flags; uint16_t tags[5]; uint16_t pad; };
 struct AliasRow { uint64_t hash; uint32_t target, count; };
@@ -79,7 +59,7 @@ struct Source {
     std::string key, kind, file, uuid, lang, date;
     std::unique_ptr<zim::Archive> zim;
     uint64_t ft_off = 0, title_off = 0;
-    Map meta, alias, inlinks, vec, ids, bonus;
+    FileMap meta, alias, inlinks, vec, ids, bonus;
     std::vector<float> mean;
     std::vector<std::string> tags;
     std::string note;
@@ -90,7 +70,9 @@ struct Source {
     std::map<int, Doc> docs;                             // books
 };
 
-std::map<std::string, std::unique_ptr<Source>> sources;
+// Never destroyed: a closing archive uses libzim's own global cache, which is gone by the time the globals made before
+// main are destroyed.
+auto& sources = *new std::map<std::string, std::unique_ptr<Source>>;
 
 std::vector<std::string> split(const std::string& s, char d) {
     std::vector<std::string> o;
@@ -102,12 +84,10 @@ std::vector<std::string> split(const std::string& s, char d) {
 
 std::string newest(const std::string& dir, const std::string& prefix) {
     std::string best;
-    if (DIR* d = opendir(dir.c_str())) {
-        while (dirent* e = readdir(d)) {
-            std::string n = e->d_name;
-            if (n.compare(0, prefix.size(), prefix) == 0 && n.size() > 4 && n.compare(n.size() - 4, 4, ".zim") == 0 && n > best) best = n;
-        }
-        closedir(d);
+    std::error_code none;                                // a missing folder has no archives
+    for (auto& e : std::filesystem::directory_iterator(dir, none)) {
+        std::string n = e.path().filename().string();
+        if (n.compare(0, prefix.size(), prefix) == 0 && n.size() > 4 && n.compare(n.size() - 4, 4, ".zim") == 0 && n > best) best = n;
     }
     return best.empty() ? best : dir + "/" + best;
 }
@@ -122,7 +102,7 @@ void load(const std::string& line, const std::string& zim_dir, const std::string
     if (s->bk()) {
         std::string dir = index_dir + "/" + s->key;
         s->file = dir + "/books.xapian";
-        if (access(s->file.c_str(), R_OK) != 0) { std::cerr << "source " << s->key << ": no index yet\n"; return; }
+        if (!std::ifstream(s->file)) { std::cerr << "source " << s->key << ": no index yet\n"; return; }
         std::ifstream df(dir + "/docs.tsv");
         for (std::string l; std::getline(df, l);) { auto x = fields(l); if (x.size() >= 8) s->docs[atoi(x[0].c_str())] = {x[1], x[2], x[4], x[5], atoi(x[7].c_str())}; }
         std::ifstream mf(dir + "/mean.f32", std::ios::binary);
@@ -186,9 +166,8 @@ struct Handles {
         if (!off) return nullptr;
         auto& d = db[s.key + (title ? "/t" : "/f")];
         if (!d) {
-            int fd = open(s.file.c_str(), O_RDONLY);
+            int fd = open_at(s.file, off);
             if (fd < 0) return nullptr;
-            lseek(fd, off_t(off), SEEK_SET);
             d = std::make_unique<Xapian::Database>(fd);              // takes ownership of fd
         }
         return d.get();
@@ -634,7 +613,7 @@ std::string op_dense(Source& s, const std::vector<std::string>& f) {
                     uint64_t v[WORDS];
                     memcpy(v, s.vec.p + r * BYTES, BYTES);
                     int ham = 0;
-                    for (int i = 0; i < WORDS; i++) ham += __builtin_popcountll(v[i] ^ qb[i]);
+                    for (int i = 0; i < WORDS; i++) ham += popcount64(v[i] ^ qb[i]);
                     int sc = DIM - 2 * ham + (boost ? add[bn[r]] : 0);
                     if (sc > thr) {
                         c.push_back({sc, uint32_t(r)});
@@ -890,11 +869,11 @@ std::string handle(const std::string& line) {
     throw std::runtime_error("unknown request " + f[0]);
 }
 
-void serve(int fd) {
+void serve(Conn c) {
     std::string in;
     char buf[65536];
     for (;;) {
-        ssize_t n = read(fd, buf, sizeof buf);
+        int64_t n = conn_read(c, buf, sizeof buf);
         if (n <= 0) break;
         in.append(buf, size_t(n));
         if (in.size() > (32u << 20)) break;
@@ -911,22 +890,21 @@ void serve(int fd) {
             out += "\n";
             bool failed = false;
             for (size_t o = 0; o < out.size() && !failed;) {
-                ssize_t w = write(fd, out.data() + o, out.size() - o);
-                if (w > 0) o += size_t(w);
-                else if (w < 0 && errno == EINTR) continue;
-                else failed = true;
+                int64_t w = conn_write(c, out.data() + o, out.size() - o);
+                if (w > 0) o += size_t(w); else failed = true;
             }
             last_request = now_s();
             active--;
-            if (failed) { close(fd); return; }
+            if (failed) { conn_close(c); return; }
         }
     }
-    close(fd);
+    conn_close(c);
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
+    platform_init();
     std::string src, zim_dir, index_dir, sock;
     int idle = 60;
     for (int i = 1; i + 1 < argc; i += 2) {
@@ -941,39 +919,24 @@ int main(int argc, char** argv) {
         std::cerr << "usage: lookupd --sources F --zim-dir D --index-dir D --socket PATH [--idle MINUTES]\n";
         return 2;
     }
-    signal(SIGPIPE, SIG_IGN);
     std::ifstream sf(src);
     for (std::string l; std::getline(sf, l);)
         if (!l.empty() && l[0] != '#') { try { load(l, zim_dir, index_dir); } catch (const std::exception& e) { std::cerr << "source skipped (" << l << "): " << e.what() << "\n"; } }
     if (sources.empty()) { std::cerr << "no sources loaded\n"; return 1; }
-    int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    sockaddr_un ad{};
-    ad.sun_family = AF_UNIX;
-    if (sock.size() >= sizeof ad.sun_path) { std::cerr << "socket path too long\n"; return 1; }
-    strcpy(ad.sun_path, sock.c_str());
-    {                                                                // another daemon already listening: leave its socket alone
-        int probe = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        bool live = probe >= 0 && connect(probe, reinterpret_cast<sockaddr*>(&ad), sizeof ad) == 0;
-        if (probe >= 0) close(probe);
-        if (live) { std::cerr << "lookupd already running on " << sock << "\n"; return 0; }
+    Listener listener;
+    switch (listener.open(sock)) {
+        case Listener::Opened::already_running: std::cerr << "lookupd already running on " << sock << "\n"; return 0;
+        case Listener::Opened::failed: return 1;
+        case Listener::Opened::yes: break;
     }
-    unlink(sock.c_str());
-    umask(077);
-    if (bind(ls, reinterpret_cast<sockaddr*>(&ad), sizeof ad) || listen(ls, 64)) { perror("bind"); return 1; }
     last_request = now_s();
     std::thread([&] {
-        for (;;) { std::this_thread::sleep_for(std::chrono::seconds(20)); if (idle > 0 && active == 0 && now_s() - last_request > idle * 60) { unlink(sock.c_str()); _exit(0); } }
+        for (;;) { std::this_thread::sleep_for(std::chrono::seconds(20)); if (idle > 0 && active == 0 && now_s() - last_request > idle * 60) { listener.remove(); _exit(0); } }
     }).detach();
     std::cerr << "lookupd ready: " << sources.size() << " sources\n";
-    for (;;) {
-        int c = accept(ls, nullptr, nullptr);
-        if (c < 0) {
-            if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM) { std::this_thread::sleep_for(std::chrono::milliseconds(200)); continue; }
-            if (errno == EINTR || errno == ECONNABORTED || errno == EPROTO) continue;
-            break;
-        }
+    for (Conn c; listener.accept(c);) {
         last_request = now_s();
-        try { std::thread(serve, c).detach(); } catch (const std::exception&) { close(c); }
+        try { std::thread(serve, c).detach(); } catch (const std::exception&) { conn_close(c); }
     }
     return 0;
 }

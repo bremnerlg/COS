@@ -2,7 +2,6 @@
 //   lkbooks BUILD_DIR
 // Every chunk is a document. Terms: stems with a per-language prefix (English has none), raw identifiers with prefix R,
 // boolean terms Q<doc>/<page> (page) and L<lang>. Positions are kept, so exact phrases can be searched.
-#include <unistd.h>
 #include <xapian.h>
 #include <filesystem>
 #include <fstream>
@@ -10,10 +9,12 @@
 #include <map>
 #include <sstream>
 #include "books.h"
+#include "platform.h"
 
 using namespace lk;
 
 int main(int c, char** v) {
+    platform_init();
     if (c != 2) { std::cerr << "usage: lkbooks BUILD_DIR\n"; return 2; }
     std::string d = v[1];
     struct Doc { std::string title, lang, cls; int dup; };
@@ -59,7 +60,7 @@ int main(int c, char** v) {
         }
         db.commit();
         std::string single = d + "/books.xapian";
-        unlink(single.c_str());
+        std::filesystem::remove(single);
         db.compact(single, Xapian::DBCOMPACT_SINGLE_FILE);
         db.close();
         std::filesystem::remove_all(tmp);

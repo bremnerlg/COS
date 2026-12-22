@@ -11,7 +11,8 @@
 
 The server keeps one COS (`cos --mode rpc`, in the home folder) running, so a follow-up question keeps the
 conversation's context and the model server only reads the new turn. That COS neither speaks nor listens for its name
-(COS_VOICE_OFF): the panel speaks its answers itself. It listens on $XDG_RUNTIME_DIR/cos/chat.sock.
+(COS_VOICE_OFF): the panel speaks its answers itself. It listens on $XDG_RUNTIME_DIR/cos/chat.sock, or on a named pipe
+on Windows, which only this user can open.
 After 15 idle minutes the next question starts a new conversation; after 30 the server exits. Sessions are saved
 like any COS session: `cos --session FILE` continues one in a terminal.
 
@@ -22,24 +23,44 @@ confirmation, so it is declined. A command that starts a prompt (/research QUEST
 attachment (selected text, text read off the screen) is sent marked as data, not instructions; text longer than 6,000
 characters is saved to a file and the question names the file.
 """
-import json, os, re, socket, stat, subprocess, sys, threading, time
+import json, os, re, stat, subprocess, sys, threading, time
+
+
+def find_lib():
+    """cartridges/lib, which holds cosplat (the platform layer): beside this script in the repository, else the
+    installed copy in ~/.local/share/cartridges/lib."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for d in (os.path.join(here, os.pardir, "cartridges", "lib"),
+              os.path.join(os.path.expanduser("~"), ".local", "share", "cartridges", "lib")):
+        if os.path.isfile(os.path.join(d, "cosplat.py")):
+            return d
+    sys.exit(f"{os.path.basename(__file__)}: cosplat.py is missing: re-run the installer")
+
+
+sys.path.insert(0, find_lib())
+import cosplat  # noqa: E402
 
 HOME = os.path.expanduser("~")
-_XDG = os.environ.get("XDG_RUNTIME_DIR")
-_RUN_BASE = _XDG or f"/tmp/cos-{os.getuid()}"
+_XDG = "" if cosplat.WINDOWS else os.environ.get("XDG_RUNTIME_DIR")
+_RUN_BASE = cosplat.runtime_base()
 RUN = os.path.join(_RUN_BASE, "cos")
-SOCK = os.path.join(RUN, "chat.sock")
-COS = os.environ.get("COS_CHAT_COS") or os.path.join(HOME, ".local/bin/cos")
+SOCK = cosplat.ipc_address("chat") if cosplat.WINDOWS else os.path.join(RUN, "chat.sock")
+COS = os.environ.get("COS_CHAT_COS") or os.path.join(HOME, ".local", "bin", cosplat.exe("cos"))
 IDLE_NEW = float(os.environ.get("COS_CHAT_IDLE_NEW", 15 * 60))     # seconds idle before a new conversation
 IDLE_EXIT = float(os.environ.get("COS_CHAT_IDLE_EXIT", 30 * 60))   # seconds idle before the server exits
 ATTACH_MAX = 6000
 COMMAND_RUN_WAIT = float(os.environ.get("COS_CHAT_COMMAND_WAIT", 5))   # seconds for the prompt a command starts
 POLL_S = 0.1
+ACCEPT_S = 5                       # seconds between the server's checks whether it has been idle for long
 
 
 def ensure_run_dir():
     """Make and verify COS's private runtime folder (owned by this user, mode 700, never a link). Without
-    XDG_RUNTIME_DIR the fallback is /tmp/cos-<uid>/cos, so another local user cannot pre-create it and intercept chat."""
+    XDG_RUNTIME_DIR the fallback is /tmp/cos-<uid>/cos, so another local user cannot pre-create it and intercept chat.
+    On Windows it is under %LOCALAPPDATA%, which only this user can read."""
+    if cosplat.WINDOWS:
+        try: cosplat.private_dir(_RUN_BASE); return cosplat.private_dir(RUN)
+        except OSError as e: raise RuntimeError(f"unsafe runtime folder: {e}")
     if not _XDG:
         base = _RUN_BASE
         try: os.mkdir(base, 0o700)
@@ -64,7 +85,7 @@ class Server:
 
     def __init__(self):
         """Start COS in RPC mode and the thread that reads its records."""
-        self.pi = subprocess.Popen([COS, "--mode", "rpc"], cwd=HOME, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.pi = subprocess.Popen([*cosplat.script_argv(COS), "--mode", "rpc"], cwd=HOME, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, env={**os.environ, "COS_VOICE_OFF": "1"})
         self.lock = threading.Lock()
         self.waiting = {}                  # command id -> [threading.Event, response record]
@@ -247,28 +268,18 @@ def prompt_text(req):
 
 
 def serve():
-    """Run the server until it has been idle for IDLE_EXIT seconds. On the way out the socket is removed only while it
-    is still this server's: two clients starting servers at once leave the second one's socket in place."""
+    """Run the server until it has been idle for IDLE_EXIT seconds."""
     ensure_run_dir()
-    try:
-        os.unlink(SOCK)
-    except FileNotFoundError:
-        pass
-    srv = socket.socket(socket.AF_UNIX); srv.bind(SOCK); os.chmod(SOCK, 0o600); srv.listen(8); srv.settimeout(5)
-    mine = os.stat(SOCK).st_ino
+    listener = cosplat.ipc_listen(SOCK)
     server = Server()
     while True:
         try:
-            conn, _ = srv.accept()
+            conn = listener.accept(ACCEPT_S)
             threading.Thread(target=server.handle, args=(conn,), daemon=True).start()
-        except socket.timeout:
+        except TimeoutError:
             if server.asker is None and time.time() - server.last_used > IDLE_EXIT:
                 break
-    srv.close()
-    try:
-        if os.stat(SOCK).st_ino == mine: os.unlink(SOCK)
-    except FileNotFoundError:
-        pass
+    listener.close()
     server.pi.stdin.close()
     try: server.pi.wait(20)
     except subprocess.TimeoutExpired: server.pi.terminate()
@@ -280,32 +291,22 @@ def connect(start=True):
     """A connection to the server, starting it first when it is not running."""
     ensure_run_dir()
     for attempt in range(100):
-        s = socket.socket(socket.AF_UNIX)
         try:
-            s.connect(SOCK); return s
+            return cosplat.ipc_connect(SOCK, None)
         except OSError:
-            s.close()
             if not start: return None
-            if attempt == 0:
-                subprocess.Popen([sys.executable, os.path.abspath(__file__), "serve"], stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            if attempt == 0: cosplat.spawn_detached([sys.executable, os.path.abspath(__file__), "serve"])
             time.sleep(0.2)
     print(json.dumps({"type": "error", "error": "the COS chat server did not start"})); sys.exit(1)
 
 
 def request(req):
     """Send one request and yield the records that come back until the server closes the connection."""
-    s = connect()
-    s.sendall(json.dumps(req).encode() + b"\n")
-    buf = b""
-    while True:
-        chunk = s.recv(65536)
-        if not chunk: break
-        buf += chunk
-        while b"\n" in buf:
-            line, buf = buf.split(b"\n", 1)
-            yield json.loads(line)
-    s.close()
+    f = connect()
+    f.write(json.dumps(req).encode() + b"\n")
+    f.flush()
+    while line := f.readline(): yield json.loads(line)
+    f.close()
 
 
 def main(argv):
@@ -323,7 +324,7 @@ def main(argv):
         words = [a for i, a in enumerate(argv[1:], 1) if not a.startswith("--") and argv[i - 1] not in ("--attach", "--attach-name")]
         req = {"type": "ask", "text": " ".join(words)}
         if opt("--attach"):
-            req["attachments"] = [{"name": opt("--attach-name") or "attachment", "text": open(opt("--attach"), errors="replace").read()}]
+            req["attachments"] = [{"name": opt("--attach-name") or "attachment", "text": open(opt("--attach"), encoding="utf8", errors="replace").read()}]
         code = 1
         for r in request(req):
             if "--stream" in argv:

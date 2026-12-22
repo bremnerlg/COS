@@ -9,6 +9,9 @@ Re-run after `books-index && kb build` so the map lists the current books.
 """
 import glob, os, re, subprocess, sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+import cosplat  # noqa: E402
+
 HOME = os.path.expanduser("~")
 C = os.path.join(HOME, ".local/share/cartridges")
 AGENTS = os.path.join(os.environ.get("COS_AGENT_DIR") or os.path.join(HOME, ".local/share/cos/agent"), "AGENTS.md")
@@ -56,7 +59,7 @@ def join_titles(head, titles, max_lines=2):
 
 
 def build():
-    rows = subprocess.run([os.path.join(C, "bin/kb"), "books"], capture_output=True, text=True).stdout.splitlines()
+    rows = subprocess.run([*cosplat.script_argv(os.path.join(C, "bin", "kb")), "books"], capture_output=True, encoding="utf8").stdout.splitlines()
     by_mod, other, n_books, n_idf, notebook = {}, [], 0, 0, False
     for r in rows:
         m = re.match(r"^(\w+)\s+\[([^\]]*)\]\s+(.*)$", r)
@@ -135,7 +138,7 @@ def installed_sources():
     """(key, language, label) of the lookup sources this machine has: an archive in the Kiwix folder or a built index,
     and the books"""
     zims, index, out = data_folder("LOOKUP_ZIMS", "kiwix"), data_folder("LOOKUP_INDEX", "index"), []
-    for line in open(os.path.join(C, "lookup/sources.tsv")):
+    for line in open(os.path.join(C, "lookup/sources.tsv"), encoding="utf8"):
         if line.startswith("#") or not line.strip(): continue
         key, kind, prefix, lang, label = line.rstrip("\n").split("\t")[:5]
         if kind == "bk" or glob.glob(os.path.join(zims, glob.escape(prefix) + "*.zim")) or os.path.isdir(os.path.join(index, key)):
@@ -150,12 +153,12 @@ def main(a):
     text = "\n".join(sec)
     if "--print" in a:
         print(text); return
-    doc = open(AGENTS).read()
+    doc = open(AGENTS, encoding="utf8").read()
     if BEGIN in doc and END in doc:
         doc = doc[:doc.index(BEGIN)] + text + doc[doc.index(END) + len(END):]
     else:
         doc = doc.rstrip("\n") + "\n\n" + text + "\n"
-    open(AGENTS, "w").write(doc)
+    open(AGENTS, "w", encoding="utf8", newline="\n").write(doc)
     print(f"library-map: {len(sec) - 2} lines written to {AGENTS}")
 
 

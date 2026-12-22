@@ -31,6 +31,7 @@ class EnvFile(unittest.TestCase):
                 self.assertEqual(conf.setting("COS_SERVER_KEY", "/default.key"), "/from/file.key")
 
 
+@unittest.skipIf(conf.cosplat.WINDOWS, "Linux folder modes; the Windows folder is checked in cartridges/lib/tests")
 class RuntimeFolder(unittest.TestCase):
     def test_the_fallback_is_private_and_refuses_links_or_open_folders(self):
         import stat

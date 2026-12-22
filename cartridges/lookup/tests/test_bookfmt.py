@@ -109,7 +109,7 @@ class Readers(unittest.TestCase):
             write(self.p(f), "x")
         write(self.p(".cosignore"), "# not books\nmedia/\n")
         found, missing = bf.scan(self.d)
-        self.assertEqual(sorted(os.path.relpath(f, self.d) for f in found), ["Pdfs/a.pdf", "c.html", "deep/x/b.epub"])
+        self.assertEqual(sorted(os.path.relpath(f, self.d).replace(os.sep, "/") for f in found), ["Pdfs/a.pdf", "c.html", "deep/x/b.epub"])
         self.assertEqual(missing, [])
 
 
@@ -123,7 +123,7 @@ class BooksIndex(unittest.TestCase):
             epub(os.path.join(books, "Epubs", "Circuits.epub"))
             write(os.path.join(books, "a", "Same.md"), "# A\none"); write(os.path.join(books, "b", "Same.md"), "# B\ntwo, long enough for a book")
             run = lambda: subprocess.run([sys.executable, os.path.join(REPO, "bin", "books-index"), books, "--no-kb"],
-                                         env=dict(os.environ, HOME=home), capture_output=True, text=True)
+                                         env=dict(os.environ, HOME=home, USERPROFILE=home), capture_output=True, text=True)
             r = run(); self.assertEqual(r.returncode, 0, r.stderr)
             out = os.path.join(home, ".local/share/llm-models/books-text")
             self.assertEqual(sorted(f for f in os.listdir(out) if not f.startswith(".")), ["Circuits.txt", "Diodes.txt", "a - Same.txt", "b - Same.txt"])
@@ -132,6 +132,20 @@ class BooksIndex(unittest.TestCase):
             self.assertIn("0 new or changed", run().stdout)                          # nothing changed: nothing read
             os.remove(os.path.join(books, "Epubs", "Circuits.epub"))
             r = run(); self.assertIn("1 removed", r.stdout); self.assertFalse(os.path.exists(os.path.join(out, "Circuits.txt")))
+        finally:
+            shutil.rmtree(home)
+
+    def test_a_notebook_outside_the_books_folder_is_read_with_the_books(self):
+        home = tempfile.mkdtemp()
+        try:
+            books, notes = os.path.join(home, "Books"), os.path.join(home, "data", "COS notebook")
+            write(os.path.join(books, "Diodes.md"), "# Diodes\none")
+            write(os.path.join(notes, "2026-12", "Notebook 2026-12-22 what-is-i2c.md"), "# What is I2C?\nA bus.")
+            env = dict(os.environ, HOME=home, USERPROFILE=home, LOOKUP_NOTEBOOK=notes)
+            r = subprocess.run([sys.executable, os.path.join(REPO, "bin", "books-index"), books, "--no-kb"], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = os.path.join(home, ".local/share/llm-models/books-text")
+            self.assertEqual(sorted(f for f in os.listdir(out) if not f.startswith(".")), ["Diodes.txt", "Notebook 2026-12-22 what-is-i2c.txt"])
         finally:
             shutil.rmtree(home)
 

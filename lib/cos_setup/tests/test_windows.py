@@ -1,7 +1,7 @@
 """The Windows installer's steps (lib/cos_setup/windows.py), run on Linux and Windows against a scratch home folder and
 a small repo of fake downloads (file:// URLs with their real sha256), plus parity with the Linux installer's profile
 rendering (lib/catalog.sh) where bash is available."""
-import hashlib, io, json, os, shutil, subprocess, sys, tempfile, time, unittest, zipfile
+import argparse, hashlib, io, json, os, shutil, subprocess, sys, tempfile, time, unittest, zipfile
 from contextlib import redirect_stdout
 from unittest import mock
 
@@ -96,7 +96,7 @@ class Installer(unittest.TestCase):
         self.assertEqual(on("", flavor="cuda13", nvidia=(8192, 581)), ("", "gpu", 8192))
 
     def test_a_dry_run_of_the_install_makes_no_folders(self):
-        for name in ("llama-assets-windows.tsv", "models.tsv"):
+        for name in ("llama-assets-windows.tsv", "models.tsv", "lookup-models.tsv"):
             shutil.copy(os.path.join(REPO, "manifests", name), os.path.join(self.repo, "manifests"))
         home = os.path.join(self.tmp, "untouched")
         os.makedirs(home)
@@ -120,7 +120,7 @@ class Installer(unittest.TestCase):
         dest = os.path.join(self.tmp, "models", "model.gguf")
         quiet(windows.fetch, url, dest, good)
         self.assertEqual(open(dest, "rb").read(), b"weights")
-        with mock.patch.object(windows.urllib.request, "urlopen", side_effect=AssertionError("downloaded again")):
+        with mock.patch.object(windows.library.urllib.request, "urlopen", side_effect=AssertionError("downloaded again")):
             quiet(windows.fetch, url, dest, good)                                 # present and matching: no download
         other = os.path.join(self.tmp, "models", "other.gguf")
         with self.assertRaises(SystemExit) as e:
@@ -216,10 +216,12 @@ class Installer(unittest.TestCase):
     def test_the_env_file_and_launchers_point_at_what_was_installed(self):
         llama = os.path.join(self.paths["llama"], "cpu")
         path = os.path.join(self.paths["config"], "env")
-        with open(path, "w", encoding="utf8") as f: f.write(windows.env_text(self.paths, llama, "Vulkan1", "igpu"))
+        with open(path, "w", encoding="utf8") as f: f.write(windows.env_text(self.paths, llama, "Vulkan1", "igpu", {"data": "D:\\data", "books": "C:\\My Books"}, ""))
         env = cosplat.env_file(path)
         self.assertEqual((env["LLAMA_DIR"], env["LLAMA_DEVICE"], env["COS_NODE"], env["COS_AGENT_DIR"], env["COS_TIER"]),
                          (llama, "Vulkan1", self.paths["node"], self.paths["agent"], "igpu"))
+        self.assertEqual((env["LOOKUP_BOOKS"], env["LOOKUP_ZIMS"]), ("C:\\My Books", os.path.join("D:\\data", "kiwix")))
+        self.assertEqual(env["LOOKUP_NOTEBOOK"], os.path.join("D:\\data", "COS notebook"))
 
     def test_each_command_is_an_exe_that_runs_the_script_beside_it_and_cos_train_runs_the_cli(self):
         os.makedirs(self.paths["bin"])
@@ -235,13 +237,15 @@ class Installer(unittest.TestCase):
         launcher = open(real, "rb").read() if real else b"MZ launcher stand-in\n"
         windows.write_launchers(self.paths, sys.executable, launcher)
         self.assertEqual(sorted(f for f in os.listdir(self.paths["bin"]) if f.endswith(".exe")),
-                         ["cos-job.exe", "cos-train.exe", "cos.exe", "qwen-server.exe"])
+                         sorted([f"{name}.exe" for name in windows.COMMANDS] + ["cos-train.exe"]))
+        lookup = os.path.join(self.paths["cartridges"], "lookup", "bin", "lookup")
+        with open(lookup, "w") as f: f.write(echo)
         self.assertFalse(os.path.exists(os.path.join(self.paths["bin"], "cos.cmd")))         # the old launcher goes
         exe = os.path.join(self.paths["bin"], "cos.exe")
         data = open(exe, "rb").read()
-        self.assertTrue(data.startswith(launcher + b'#!"' + sys.executable.encode() + b'"\n'))
+        self.assertTrue(data.startswith(launcher + b'#!"' + sys.executable.encode() + b'" -X utf8\n'))
         with zipfile.ZipFile(exe) as z:
-            self.assertEqual(z.read("__main__.py").decode(), windows.SCRIPT_MAIN)
+            self.assertIn("runpy.run_path(script", z.read("__main__.py").decode())
         # Windows runs the .exe itself; elsewhere Python runs its zip, which is what the launcher does
         run = lambda path, *a: json.loads(subprocess.run(([path] if real else [sys.executable, path]) + list(a),
                                                           capture_output=True, text=True, check=True).stdout)
@@ -249,6 +253,7 @@ class Installer(unittest.TestCase):
         script = os.path.join(self.paths["bin"], "cos")
         self.assertEqual(got, {"argv": [script, "--version", "two words"], "file": script})
         self.assertEqual(run(os.path.join(self.paths["bin"], "cos-train.exe"), "status")["argv"][1:], ["status"])
+        self.assertEqual(run(os.path.join(self.paths["cartridges"], "bin", "lookup.exe"), "status")["file"], lookup)
 
     def test_the_install_command_makes_the_exes_from_pips_launcher(self):
         if not windows.find_console_launcher(self.paths, windows.machine_arch()):
@@ -294,13 +299,21 @@ class Installer(unittest.TestCase):
             self.assertIn("winget is not here", run_quiet(windows.install_git_bash, self.paths, True))
 
     def test_choices_come_from_the_command_line_then_the_last_install_then_the_defaults(self):
-        self.assertEqual(windows.choices({}, "auto", []), ("auto", {"core": "qwen35-4b"}))
-        saved = {"backend": "vulkan", "slots": {"core": "qwen35-9b"}}
-        self.assertEqual(windows.choices(saved, "auto", []), ("vulkan", {"core": "qwen35-9b"}))
-        self.assertEqual(windows.choices(saved, "cpu", ["core=skip,uabl=qwen35-2b-heretic-uabl"]),
-                         ("cpu", {"core": "skip", "uabl": "qwen35-2b-heretic-uabl"}))
-        with self.assertRaises(SystemExit):
-            windows.choices({}, "auto", ["nope=x"])
+        def choose(saved, **given):
+            args = dict(backend="auto", model=[], data=None, books=None, archives=None, index=None)
+            return windows.choices(saved, argparse.Namespace(**{**args, **given}), self.home)
+        first = {"backend": "auto", "slots": {"core": "qwen35-4b"}, "data": os.path.join(self.home, "cos-data"), "books": "",
+                 "archives": [], "index": False}
+        self.assertEqual(choose({}), (first, set()))
+        saved = {**first, "backend": "vulkan", "slots": {"core": "qwen35-9b"}, "archives": ["wpn"], "books": self.tmp, "index": True}
+        self.assertEqual(choose(saved), (saved, set()))
+        got, given = choose(saved, backend="cpu", model=["core=skip,uabl=qwen35-2b-heretic-uabl"], archives=["ee,so", "ham"],
+                            books="", index=False)
+        self.assertEqual(got, {**saved, "backend": "cpu", "slots": {"core": "skip", "uabl": "qwen35-2b-heretic-uabl"},
+                               "archives": ["ee", "so", "ham"], "books": "", "index": False})
+        self.assertEqual(given, {"slots", "archives", "books", "index"})
+        for wrong in ({"model": ["nope=x"]}, {"books": os.path.join(self.tmp, "no such folder")}):
+            with self.assertRaises(SystemExit): choose({}, **wrong)
 
     @unittest.skipIf(cosplat.WINDOWS or not shutil.which("bash"), "the Linux installer's shell library needs bash")
     def test_profiles_match_the_linux_installers_for_every_model_and_vram(self):

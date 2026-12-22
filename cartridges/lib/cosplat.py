@@ -15,6 +15,7 @@ import os, re, signal, stat, subprocess, sys, time
 WINDOWS = os.name == "nt"
 HOME = os.path.expanduser("~")
 ENV_LINE = re.compile(r'^([A-Z_][A-Z0-9_]*)="?([^"]*)"?$')   # KEY="value" lines of ~/.config/cos/env
+NOTEBOOK = "COS notebook"                                     # the notebook's folder in the books folder
 LOCK_POLL_SECONDS = 0.1                                       # how often a blocking lock retries on Windows
 PIPE_PREFIX = "\\\\.\\pipe\\cos-"                             # named pipes: \\.\pipe\cos-<name>-<user>
 
@@ -24,8 +25,16 @@ _PROCESS_TERMINATE = 0x0001
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _WAIT_TIMEOUT = 0x102
 _ERROR_PIPE_BUSY = 231
+_ERROR_PIPE_CONNECTED = 535
+_PIPE_ACCESS_DUPLEX = 0x3
+_FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000
+_PIPE_REJECT_REMOTE_CLIENTS = 0x8
+_PIPE_UNLIMITED_INSTANCES = 255
+_PIPE_BUFFER = 65536                                          # bytes a pipe holds before a writer waits
+_TOKEN_QUERY = 0x8
+_TOKEN_USER = 1
+_SDDL_REVISION_1 = 1
 _TH32CS_SNAPPROCESS = 0x2
-_DETACHED_PROCESS = 0x00000008
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
 _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 _CREATE_NO_WINDOW = 0x08000000
@@ -124,6 +133,26 @@ def setting(key, default=None, path=None):
     return os.environ.get(key) or env_file(path).get(key) or default
 
 
+def notebook_dir(books):
+    """The folder of COS's own notes (answers it found by searching, background research).
+
+    "COS notebook" in the books folder, unless LOOKUP_NOTEBOOK names another folder. The env file's LOOKUP_NOTEBOOK
+    belongs to the env file's books folder, so it never leaks into a caller's own books folder (tests).
+
+    Args:
+        books: the books folder.
+
+    Returns:
+        The notebook's path (it may not exist yet).
+    """
+    chosen = os.environ.get("LOOKUP_NOTEBOOK")
+    if not chosen:
+        env = env_file()
+        same = os.path.normcase(os.path.normpath(env.get("LOOKUP_BOOKS") or "-")) == os.path.normcase(os.path.normpath(books))
+        chosen = env.get("LOOKUP_NOTEBOOK") if same else ""
+    return chosen or os.path.join(books, NOTEBOOK)
+
+
 def runtime_base():
     """The per-user runtime folder that COS's runtime files go under (not created; see private_dir).
 
@@ -217,7 +246,7 @@ def ipc_connect(address, timeout):
 
     Args:
         address: a socket path or a pipe name, from ipc_address.
-        timeout: seconds.
+        timeout: seconds, or None to wait as long as it takes.
 
     Returns:
         A file with write, flush, readline and close.
@@ -238,7 +267,7 @@ def ipc_connect(address, timeout):
         s.close()                         # the file keeps the connection open
         return f
     import io
-    end = time.time() + timeout
+    end = time.time() + timeout if timeout is not None else float("inf")
     while True:
         try:
             raw = open(address, "r+b", buffering=0)
@@ -247,6 +276,196 @@ def ipc_connect(address, timeout):
             if getattr(e, "winerror", None) != _ERROR_PIPE_BUSY or time.time() > end:
                 raise
             time.sleep(LOCK_POLL_SECONDS)
+
+
+class _SocketListener:
+    """A Unix socket that only this user can connect to (ipc_listen on Linux)."""
+
+    def __init__(self, address):
+        import socket
+        try:
+            os.unlink(address)
+        except FileNotFoundError:
+            pass
+        self.address, self.socket = address, socket.socket(socket.AF_UNIX)
+        self.socket.bind(address)
+        os.chmod(address, 0o600)
+        self.socket.listen(8)
+        self.inode = os.stat(address).st_ino
+
+    def accept(self, timeout):
+        """The next client's connection; TimeoutError when none comes within timeout seconds."""
+        self.socket.settimeout(timeout)
+        conn = self.socket.accept()[0]
+        conn.settimeout(None)
+        return conn
+
+    def close(self):
+        """Stop listening. The socket file is removed only while it is still this listener's: two services started at
+        once leave the second one's in place."""
+        self.socket.close()
+        try:
+            if os.stat(self.address).st_ino == self.inode:
+                os.unlink(self.address)
+        except FileNotFoundError:
+            pass
+
+
+class _PipeConnection:
+    """One client of a named pipe, with the three socket methods COS's services use."""
+
+    def __init__(self, handle):
+        self.handle = handle
+
+    def recv(self, size):
+        """Up to size bytes, waiting for the first; b"" when the client closed its end."""
+        import ctypes
+        from ctypes import wintypes
+        buf, got = ctypes.create_string_buffer(size), wintypes.DWORD()
+        if not _pipe_api().ReadFile(self.handle, buf, size, ctypes.byref(got), None):
+            return b""
+        return buf.raw[:got.value]
+
+    def sendall(self, data):
+        """Write all of data; OSError when the client is gone."""
+        import ctypes
+        from ctypes import wintypes
+        sent = wintypes.DWORD()
+        if not _pipe_api().WriteFile(self.handle, data, len(data), ctypes.byref(sent), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def close(self):
+        """Close this end once the client has read what was sent; the client then reads the end of the file."""
+        handle, self.handle = self.handle, None
+        if handle is not None:
+            _pipe_api().FlushFileBuffers(handle)
+            _pipe_api().CloseHandle(handle)
+
+
+class _PipeListener:
+    """A named pipe that only this user, on this computer, can open (ipc_listen on Windows)."""
+
+    def __init__(self, address):
+        import queue, threading
+        self.address, self.clients, self.closed = address, queue.Queue(), False
+        self.waiting = self._instance(first=True)
+        threading.Thread(target=self._wait_for_clients, daemon=True).start()
+
+    def _instance(self, first=False):
+        """One more instance of the pipe, for one more client. The first fails when another program has the name."""
+        import ctypes
+        k, attributes = _pipe_api(), _user_only_attributes()
+        handle = k.CreateNamedPipeW(self.address, _PIPE_ACCESS_DUPLEX | (_FILE_FLAG_FIRST_PIPE_INSTANCE if first else 0),
+                                    _PIPE_REJECT_REMOTE_CLIENTS, _PIPE_UNLIMITED_INSTANCES, _PIPE_BUFFER, _PIPE_BUFFER, 0,
+                                    ctypes.byref(attributes))
+        error = ctypes.get_last_error()
+        k.LocalFree(attributes.lpSecurityDescriptor)
+        if handle == ctypes.c_void_p(-1).value:
+            raise ctypes.WinError(error)
+        return handle
+
+    def _wait_for_clients(self):
+        """Queue every client that connects (a thread's work, since waiting for a client cannot be given a time limit)."""
+        import ctypes
+        while not self.closed:
+            handle = self.waiting
+            if _pipe_api().ConnectNamedPipe(handle, None) or ctypes.get_last_error() == _ERROR_PIPE_CONNECTED:
+                self.waiting = self._instance()
+                self.clients.put(_PipeConnection(handle))
+            else:                                       # the client left before it was seen
+                self.waiting = self._instance()
+                _pipe_api().CloseHandle(handle)
+
+    def accept(self, timeout):
+        """The next client's connection; TimeoutError when none comes within timeout seconds."""
+        import queue
+        try:
+            return self.clients.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError("no client") from None
+
+    def close(self):
+        """Stop listening: a last client of our own lets the waiting thread see that the listener is closed."""
+        self.closed = True
+        try:
+            ipc_connect(self.address, 1).close()
+        except OSError:
+            pass
+
+
+def ipc_listen(address):
+    """Listen at an ipc_address, for this user's programs only.
+
+    Args:
+        address: a socket path (in a runtime_dir) or a pipe name, from ipc_address.
+
+    Returns:
+        A listener: accept(timeout) returns a connection with recv, sendall and close, or raises TimeoutError; close()
+        stops listening.
+
+    Raises:
+        OSError: the address cannot be used; on Windows also when another program already listens there.
+    """
+    return (_PipeListener if WINDOWS else _SocketListener)(address)
+
+
+def _pipe_api():
+    """kernel32 with the types of the named pipe functions (HANDLEs are pointers on x64)."""
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    pointer, dword, handle = ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE
+    k.CreateNamedPipeW.argtypes = [wintypes.LPCWSTR, dword, dword, dword, dword, dword, dword, pointer]
+    k.CreateNamedPipeW.restype = handle
+    k.ConnectNamedPipe.argtypes = [handle, pointer]
+    k.ReadFile.argtypes = [handle, pointer, dword, pointer, pointer]
+    k.WriteFile.argtypes = [handle, ctypes.c_char_p, dword, pointer, pointer]
+    k.FlushFileBuffers.argtypes = k.CloseHandle.argtypes = [handle]
+    k.LocalFree.argtypes = [pointer]
+    k.LocalFree.restype = pointer
+    k.GetCurrentProcess.restype = handle
+    return k
+
+
+def _user_sid():
+    """This user's security identifier as text (S-1-5-21-...)."""
+    import ctypes
+    from ctypes import wintypes
+    k, a = _pipe_api(), ctypes.WinDLL("advapi32", use_last_error=True)
+    a.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    a.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                      ctypes.POINTER(wintypes.DWORD)]
+    a.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    token, size, text = wintypes.HANDLE(), wintypes.DWORD(), ctypes.c_void_p()
+    if not a.OpenProcessToken(k.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        a.GetTokenInformation(token, _TOKEN_USER, None, 0, ctypes.byref(size))
+        buf = ctypes.create_string_buffer(size.value)
+        if not a.GetTokenInformation(token, _TOKEN_USER, buf, size, ctypes.byref(size)) \
+                or not a.ConvertSidToStringSidW(ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.byref(text)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        sid = ctypes.wstring_at(text.value)
+        k.LocalFree(text)
+        return sid
+    finally:
+        k.CloseHandle(token)
+
+
+def _user_only_attributes():
+    """SECURITY_ATTRIBUTES that admit only this user; the caller frees lpSecurityDescriptor with LocalFree."""
+    import ctypes
+    from ctypes import wintypes
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [("nLength", wintypes.DWORD), ("lpSecurityDescriptor", ctypes.c_void_p), ("bInheritHandle", wintypes.BOOL)]
+    a, descriptor = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.c_void_p()
+    a.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD,
+                                                                       ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+    if not a.ConvertStringSecurityDescriptorToSecurityDescriptorW(f"D:P(A;;GA;;;{_user_sid()})", _SDDL_REVISION_1,
+                                                                 ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
 
 
 def lock_file(fh, blocking=True):
@@ -298,8 +517,8 @@ def unlock_file(fh):
 def spawn_detached(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw):
     """Start a program that keeps running after this one, and after the terminal, ends.
 
-    Linux: a new session (no controlling terminal, so closing the terminal does not stop it). Windows: a detached
-    process in its own process group, with no console window, broken away from the terminal's job when Windows
+    Linux: a new session (no controlling terminal, so closing the terminal does not stop it). Windows: its
+    own process group and a console without a window, which the programs it starts share, broken away from the terminal's job when Windows
     allows it, so closing Windows Terminal does not end it either.
 
     Args:
@@ -312,11 +531,11 @@ def spawn_detached(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, st
     """
     if not WINDOWS:
         return subprocess.Popen(argv, stdin=stdin, stdout=stdout, stderr=stderr, start_new_session=True, **kw)
-    flags = _DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW
+    flags = _CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW
     try:
         return subprocess.Popen(argv, stdin=stdin, stdout=stdout, stderr=stderr,
                                 creationflags=flags | _CREATE_BREAKAWAY_FROM_JOB, **kw)
-    except PermissionError:                      # the job does not allow breakaway: still detached, but in the job
+    except PermissionError:                      # the job does not allow breakaway: still in the job
         return subprocess.Popen(argv, stdin=stdin, stdout=stdout, stderr=stderr, creationflags=flags, **kw)
 
 

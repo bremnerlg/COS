@@ -11,22 +11,39 @@ command reference). See docs/TUTORIAL.md for the written version.
 """
 import json, os, queue, re, shlex, shutil, subprocess, sys, tempfile, textwrap, threading, time
 
+
+def find_lib():
+    """cartridges/lib, which holds cosplat (the platform layer): beside this script in the repository, else the
+    installed copy in ~/.local/share/cartridges/lib."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for d in (os.path.join(here, os.pardir, "cartridges", "lib"),
+              os.path.join(os.path.expanduser("~"), ".local", "share", "cartridges", "lib")):
+        if os.path.isfile(os.path.join(d, "cosplat.py")):
+            return d
+    sys.exit(f"{os.path.basename(__file__)}: cosplat.py is missing: re-run the installer")
+
+
+sys.path.insert(0, find_lib())
+import cosplat  # noqa: E402
+
 HOME = os.path.expanduser("~")
 LOCAL_BIN = os.path.join(HOME, ".local/bin")
 CART_BIN = os.path.join(HOME, ".local/share/cartridges/bin")
 AGENT_DIR = os.environ.get("COS_AGENT_DIR") or os.path.join(HOME, ".local/share/cos/agent")
 ENV_FILE = os.path.join(HOME, ".config/cos/env")
 VOICE_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "cos", "voice.json")
-COS = os.environ.get("COS_TOUR_COS") or os.path.join(LOCAL_BIN, "cos")
-COS_TRAIN = os.environ.get("COS_TOUR_COS_TRAIN") or os.path.join(LOCAL_BIN, "cos-train")
-COS_DOCTOR = os.environ.get("COS_TOUR_COS_DOCTOR") or os.path.join(LOCAL_BIN, "cos-doctor")
-COS_DESKTOP = os.environ.get("COS_TOUR_COS_DESKTOP") or os.path.join(LOCAL_BIN, "cos-desktop")
-COS_JOB = os.environ.get("COS_TOUR_COS_JOB") or os.path.join(LOCAL_BIN, "cos-job")
-COS_INDEX = os.environ.get("COS_TOUR_COS_INDEX") or os.path.join(LOCAL_BIN, "cos-index")
-COS_VOICE = os.environ.get("COS_TOUR_COS_VOICE") or os.path.join(LOCAL_BIN, "cos-voice")
-KB = os.path.join(CART_BIN, "kb")
-ECALC = os.path.join(CART_BIN, "ecalc")
+COS = os.environ.get("COS_TOUR_COS") or os.path.join(LOCAL_BIN, cosplat.exe("cos"))
+COS_TRAIN = os.environ.get("COS_TOUR_COS_TRAIN") or os.path.join(LOCAL_BIN, cosplat.exe("cos-train"))
+COS_DOCTOR = os.environ.get("COS_TOUR_COS_DOCTOR") or os.path.join(LOCAL_BIN, cosplat.exe("cos-doctor"))
+COS_DESKTOP = os.environ.get("COS_TOUR_COS_DESKTOP") or os.path.join(LOCAL_BIN, cosplat.exe("cos-desktop"))
+COS_JOB = os.environ.get("COS_TOUR_COS_JOB") or os.path.join(LOCAL_BIN, cosplat.exe("cos-job"))
+COS_INDEX = os.environ.get("COS_TOUR_COS_INDEX") or os.path.join(LOCAL_BIN, cosplat.exe("cos-index"))
+COS_VOICE = os.environ.get("COS_TOUR_COS_VOICE") or os.path.join(LOCAL_BIN, cosplat.exe("cos-voice"))
+KB = os.path.join(CART_BIN, cosplat.exe("kb"))
+ECALC = os.path.join(CART_BIN, cosplat.exe("ecalc"))
 ESP_BOARD = os.path.join(CART_BIN, "esp-board")
+# desktop control and the ESP32 tools are for Linux
+TOPICS_ELSEWHERE = {"desktop"} if cosplat.WINDOWS else set()
 TIMEOUT = float(os.environ.get("COS_TOUR_TIMEOUT", "180"))
 COMMAND_TIMEOUT = float(os.environ.get("COS_TOUR_COMMAND_TIMEOUT", "90"))
 COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
@@ -161,6 +178,9 @@ TOPICS = [
 ]
 
 
+TOPICS = [t for t in TOPICS if t["id"] not in TOPICS_ELSEWHERE]
+
+
 # ---------------------------------------------------------------------------------------------------- terminal
 def tint(code, text):
     """ANSI colour TEXT when the output is a terminal (NO_COLOR or a pipe disables it)."""
@@ -236,7 +256,7 @@ def run_command(argv, timeout=COMMAND_TIMEOUT, clip=16, quiet=False):
     shown = " ".join(quote_arg(short(str(a))) for a in argv)
     print(dim(f"  $ {shown}"))
     try:
-        p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+        p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf8", errors="replace",
                            timeout=timeout)
     except FileNotFoundError:
         print(yellow(f"  {short(str(argv[0]))} is not installed"))
@@ -285,7 +305,7 @@ def ask_cos(prompt, mode=None, cwd=None):
     try:
         proc = subprocess.Popen([COS, "--no-session", "--mode", "json", "--", prompt], cwd=cwd or HOME,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                text=True, errors="replace", bufsize=1, env=env)
+                                encoding="utf8", errors="replace", bufsize=1, env=env)
     except OSError as e:
         print(yellow(f"  COS could not start: {e}"))
         return {"ok": False, "text": "", "mode": mode or "", "tools": [], "timed_out": False, "interrupted": False}
@@ -407,7 +427,7 @@ def books_folder():
 def notebook_notes():
     """Saved notebook notes as [(mtime, path, title)], newest first."""
     books = books_folder()
-    root = os.path.join(books, "COS notebook") if books else ""
+    root = cosplat.notebook_dir(books) if books else ""
     if not root or not os.path.isdir(root): return []
     found = []
     for folder, _, names in os.walk(root):
@@ -516,7 +536,8 @@ def maker_live():
     """Run two quick maker calculations/commands live."""
     if os.access(ECALC, os.X_OK): run_command([ECALC, "led", "5", "2.0", "20mA"], clip=5)
     else: print(yellow("  ecalc is not installed"))
-    if os.access(ESP_BOARD, os.X_OK): run_command([ESP_BOARD, "ports"], clip=5)
+    if cosplat.WINDOWS: print(dim("  The ESP32 board tools are for Linux only."))
+    elif os.access(ESP_BOARD, os.X_OK): run_command([ESP_BOARD, "ports"], clip=5)
     else: print(yellow("  esp-board is not installed"))
 
 
