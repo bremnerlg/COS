@@ -29,6 +29,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { loadIdentity, saveName, validName } from "../persona/identity.ts";
 import { ConversationContext, SentenceChunker, addressed, messageText, spokenCommand } from "./speech-text.ts";
 
@@ -218,7 +219,8 @@ export default function (pi: ExtensionAPI) {
     rec = { child: null, started: Date.now() };
     rec.timer = setInterval(() => setStatus(), 200);
     setStatus();
-    await wakeEnded();               // until then the wake recording has the microphone and cos-voice's listen lock
+    // the cancelled wake recording has the microphone and cos-voice's listen lock until it exits
+    if (wakeRun) await Promise.race([wakeRun, sleep(WAKE_STOP_WAIT_MS, undefined, { ref: false })]);
     const stop = wait && settings.stop === "key" ? "pause" : settings.stop;   // hands-free: no alt+v to end it
     const args = ["listen", "--stop", stop, ...(wait ? ["--wait", String(wait)] : [])];
     const r = await voice(args, writeContext(), (c) => rec && (rec.child = c));
@@ -239,20 +241,20 @@ export default function (pi: ExtensionAPI) {
 
   /** a dictated transcript into the prompt box, or sent; true when a message was sent */
   function handleTranscript(raw: string): boolean {
+    const fromWake = requestFromWake;                                // the name asked for this dictation only
+    requestFromWake = false;
     if (!raw) {
-      requestFromWake = false;
       if (converse) endConverse("no speech heard; conversation mode off");
       else notify("no speech heard", "info");
       return false;
     }
     const { text, action } = spokenCommand(raw);
     if (action === "drop") {                                         // "... scratch that": this dictation only
-      requestFromWake = false;
       notify('dictation dropped ("scratch that")', "info");
       return false;
     }
-    if (requestFromWake) {                                           // asked for by the name: sent on its own,
-      requestFromWake = false;                                       // whatever is in the prompt box stays there
+    // asked for by the name: sent on its own, and whatever is in the prompt box stays there
+    if (fromWake) {
       if (action === null || action === "send") { if (text) { send(text); return true; } }
       return false;
     }
@@ -323,14 +325,6 @@ export default function (pi: ExtensionAPI) {
     if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = undefined; }
     if (waking || wakeChild) wakeCancelled = true;
     if (wakeChild) killChild(wakeChild);
-  }
-
-  /** resolves once the wake recording cancelWake stopped has exited, or after WAKE_STOP_WAIT_MS */
-  async function wakeEnded(): Promise<void> {
-    if (!wakeRun) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([wakeRun, new Promise<void>((r) => { timer = setTimeout(r, WAKE_STOP_WAIT_MS); })]);
-    clearTimeout(timer);
   }
 
   async function wakeLoop(): Promise<void> {

@@ -57,8 +57,8 @@ SELFTEST_TEXT="the quick brown fox jumps over the lazy dog"
 
 have() { command -v "$1" >/dev/null 2>&1; }
 err()  { printf 'cos-voice: %s\n' "$*" >&2; }
-# alive FILE: the pid file names a running process (it may go between the test and the read: a listen ending)
-alive() { [ -f "$1" ] && kill -0 "$(cat "$1" 2>/dev/null)" 2>/dev/null; }
+# alive FILE: the pid file names a running process (false when there is no such file)
+alive() { kill -0 "$(cat "$1" 2>/dev/null)" 2>/dev/null; }
 # drop_pid FILE PID: remove a pid file only while it still names PID (a newer recording may have written its own)
 drop_pid() { [ "$(cat "$1" 2>/dev/null)" != "$2" ] || rm -f "$1"; }
 
@@ -262,27 +262,26 @@ MIN_SPEECH=9644
 # recording ends only the last, short segment is left. MODE says what ends it (see VOICE_STOP); finish, MAX seconds
 # in total, and WAIT seconds with nothing said always do. Prints the transcript. A segment that runs past
 # VOICE_MAX_SEG seconds without sox hearing a pause (the room is louder than the level) is closed and the recorder
-# restarted, so the stop phrase keeps being looked for; the restarted recorder gets only what is left of MAX, and a
-# finish or stop that comes while the closed segment is transcribed (no recorder runs then) ends the recording.
+# restarted, so the stop phrase keeps being looked for. Each recorder gets only what is left of MAX, and a finish or
+# stop that comes while the closed segment is transcribed (no recorder runs then) ends the recording.
 listen_segments() {
-  local max=$1 wait=$2 mode=$3 dir="$STATE/seg" run=0 k=1 cur next rpid rrc=0 text="" t heard=0 start="" gap="" sz capped=0 bad=0
+  local max=$1 wait=$2 mode=$3 dir="$STATE/seg" run=0 k=1 cur next rpid rrc=0 text="" t heard=0 start gap="" sz capped=0 bad=0
   local log="$STATE/rec.err" max_us wait_us hold_us cap_bytes first
   max_us=$(usecs "$max"); wait_us=$(usecs "$wait"); hold_us=$(usecs "$VOICE_PAUSE" "$VOICE_SEGMENT")
   cap_bytes=$(awk -v s="$VOICE_MAX_SEG" 'BEGIN { printf "%d", s * 32000 }')
   rm -rf "$dir"; mkdir -p "$dir"; : >"$log"
   first="$dir/r001/s001.wav"
   start_rec() {
-    local rdir secs=$max left; run=$((run + 1)); k=1; rec_ended=""; capped=0; gap=""
+    local rdir left secs; run=$((run + 1)); k=1; rec_ended=""; capped=0; gap=""
     rdir="$dir/r$(printf '%03d' "$run")"; mkdir -p "$rdir"
-    if [ -n "$start" ]; then                                           # a restart: what is left of MAX, at least 1 ms
-      left=$(( max_us - (${EPOCHREALTIME//[!0-9]/} - start) )); [ "$left" -ge 1000 ] || left=1000
-      printf -v secs '%d.%06d' $((left / 1000000)) $((left % 1000000))
-    fi
+    # what is left of MAX, at least 1 ms (timeout takes 0 for no limit)
+    left=$(( max_us - (${EPOCHREALTIME//[!0-9]/} - start) )); [ "$left" -ge 1000 ] || left=1000
+    printf -v secs '%d.%06d' $((left / 1000000)) $((left % 1000000))
     "${REC_TIMEOUT[@]}" "$secs" rec -q -c 1 -r 16000 -b 16 "$rdir/s.wav" \
       silence 1 "$VOICE_ONSET" "$VOICE_LEVEL" 1 "$VOICE_SEGMENT" "$VOICE_LEVEL" : newfile : restart 2>>"$log" &
     rpid=$!; echo "$rpid" >"$STATE/rec.pid"
   }
-  start_rec; start=${EPOCHREALTIME//[!0-9]/}
+  start=${EPOCHREALTIME//[!0-9]/}; start_rec
   while :; do
     printf -v cur '%s/r%03d/s%03d.wav' "$dir" "$run" "$k"; printf -v next '%s/r%03d/s%03d.wav' "$dir" "$run" $((k + 1))
     if [ -e "$next" ] || ! kill -0 "$rpid" 2>/dev/null; then          # segment k is complete
@@ -303,7 +302,7 @@ listen_segments() {
       fi
       k=$((k + 1)); continue
     fi
-    # asked to end while the last recorder was being replaced: this one has not been told
+    # finish or stop was asked for: a recorder started after they looked for one has not been told
     if asked_to_end; then stop_rec; continue; fi
     sz=$(size_of "$cur")
     if [ "$sz" -le 44 ]; then                                            # nothing in the current segment yet
@@ -321,7 +320,7 @@ listen_segments() {
 # helpers of listen_segments (they share its variables)
 rec_done() { [ -z "${rec_ended:-}" ] || return 0; rec_ended=1; wait "$rpid" 2>/dev/null || rrc=$?; drop_pid "$STATE/rec.pid" "$rpid"; [ -f "$STATE/cancel" ] || [ "${capped:-}" = 1 ] || beep stop >&2; }
 stop_rec() { kill -0 "$rpid" 2>/dev/null && kill -INT "$rpid" 2>/dev/null; rec_done; }
-# asked_to_end: stop was asked for (the cancel flag), or finish found no recorder to stop (the finish flag)
+# asked_to_end: finish (the finish flag) or stop (the cancel flag) was asked for
 asked_to_end() { [ -f "$STATE/finish" ] || [ -f "$STATE/cancel" ]; }
 # usecs A [B]: A - B seconds, in whole microseconds
 usecs() { awk -v a="$1" -v b="${2:-0}" 'BEGIN { printf "%d\n", (a - b) * 1000000 }'; }
@@ -363,12 +362,14 @@ listen() {
   printf '%s\n' "$text"
 }
 
-# finish: end the recording, which is then transcribed. A listen between two recorders (a capped segment being
-# transcribed) has none to stop: the finish flag ends it before it starts the next one
+# interrupt_rec: SIGINT to the recorder rec.pid names, if one runs (it ends its file cleanly and exits)
+interrupt_rec() { kill -INT "$(cat "$STATE/rec.pid" 2>/dev/null)" 2>/dev/null || true; }
+
+# finish: end the recording, which is then transcribed. The finish flag also ends a listen that is between two
+# recorders (a capped segment being transcribed), which has none to stop
 finish() {
-  if alive "$STATE/rec.pid"; then kill -INT "$(cat "$STATE/rec.pid" 2>/dev/null)" 2>/dev/null || true
-  elif alive "$STATE/listen.pid"; then touch "$STATE/finish"; fi
-  return 0
+  if alive "$STATE/listen.pid"; then touch "$STATE/finish"; fi
+  interrupt_rec
 }
 
 # kill_tree PID: a process and all its descendants
@@ -380,7 +381,7 @@ stop() {
   rm -f "$STATE/say.pid"
   # a listen still transcribing (its recorder already stopped) is cancelled too
   if alive "$STATE/listen.pid" || alive "$STATE/rec.pid"; then touch "$STATE/cancel"; fi
-  if alive "$STATE/rec.pid"; then kill -INT "$(cat "$STATE/rec.pid")" 2>/dev/null || true; fi
+  interrupt_rec
   return 0
 }
 

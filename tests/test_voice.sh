@@ -30,22 +30,21 @@ fake_rec() { stub rec 'for a; do case $a in *.wav) f=$a;; esac; done; b=${f%.wav
     i=$((i + 1)); head -c 44 /dev/zero >"$(printf "%s%03d.wav" "$b" $i)"; done;; esac
   if [ "${GROW:-}" = 1 ]; then while kill -0 $$ 2>/dev/null; do head -c 3200 /dev/zero >>"$(printf "%s%03d.wav" "$b" $i)"; sleep 0.1; done & g=$!; fi
   n=0; while [ $n -lt 600 ]; do sleep 0.1; n=$((n + 1)); done'; }
-# echo_whisper: a whisper-cli that hears the text a fake_rec segment starts with (a segment of pure noise hears nothing)
-echo_whisper() { mkdir -p "$TMP/w"; printf '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do [ "$1" = -f ] && head -n1 "$2" | tr -d "\\000"; shift; done\n' >"$TMP/w/whisper-cli"
+# echo_whisper [SECS]: a whisper-cli that hears the text a fake_rec segment starts with (a segment of pure noise hears
+# nothing), taking SECS (0 by default) to answer, with $TMP/w/busy there while it works
+echo_whisper() { mkdir -p "$TMP/w"
+  printf '#!/usr/bin/env bash\n: >"%s/w/busy"; sleep %s\nwhile [ $# -gt 0 ]; do [ "$1" = -f ] && head -n1 "$2" | tr -d "\\000"; shift; done\nrm -f "%s/w/busy"\n' \
+    "$TMP" "${1:-0}" "$TMP" >"$TMP/w/whisper-cli"
   chmod +x "$TMP/w/whisper-cli"; : >"$TMP/w/model.bin"; export VOICE_WHISPER_DIR="$TMP/w" VOICE_MODEL="$TMP/w/model.bin"; }
 # capped_rec: a recorder whose first run hears "hello there" and then sound with no pause (a room louder than the
 # level), so its part grows until VOICE_MAX_SEG closes it; a restarted recorder hears silence until SIGINT
 capped_rec() { stub rec 'for a; do case $a in *.wav) f=$a;; esac; done; s=$(printf "%s001.wav" "${f%.wav}")
-  trap '"'"'exit 0'"'"' INT TERM
+  trap "exit 0" INT TERM
   case "$f" in
     *r001*) { printf "hello there\n"; head -c 3200 /dev/zero; } >"$s"
             n=0; while [ $n -lt 600 ]; do head -c 3200 /dev/zero >>"$s"; sleep 0.1; n=$((n + 1)); done ;;
     *) head -c 44 /dev/zero >"$s"; n=0; while [ $n -lt 600 ]; do sleep 0.1; n=$((n + 1)); done ;;
   esac'; }
-# slow_whisper SECS: echo_whisper taking SECS to answer, with $TMP/w/busy there while it works
-slow_whisper() { echo_whisper
-  printf '#!/usr/bin/env bash\n: >"%s/w/busy"; sleep %s\nwhile [ $# -gt 0 ]; do [ "$1" = -f ] && head -n1 "$2" | tr -d "\\000"; shift; done\nrm -f "%s/w/busy"\n' \
-    "$TMP" "$1" "$TMP" >"$TMP/w/whisper-cli"; }
 # timed VAR CMD...: run CMD, store its output in VAR and the seconds it took in SECS
 timed() { local _s; _s=$(date +%s.%N); printf -v "$1" '%s' "$("${@:2}")"; SECS=$(awk -v a="$_s" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }'); }
 WAV() { [ -f "$TMP/a.wav" ] || head -c 20000 /dev/zero >"$TMP/a.wav"; echo "$TMP/a.wav"; }
@@ -195,7 +194,7 @@ t_ency_voice_listen_finish_and_cancel() { echo_whisper; fake_rec; local p
     SEGS="a|stop listening" VOICE_SEGMENT=0.2 VOICE_PAUSE=0.4 ev listen $opt >"$TMP/out" & p=$!
     sleep 1.5; has "$(ev status)" "listening=yes"; fails ev listen
     ev finish; wait "$p"; eq "$(cat "$TMP/out")" "a stop listening"; done
-  SEGS="hello" GAP=5 ev listen & p=$!
+  ev listen & p=$!
   for _ in $(seq 50); do [ -f "$TMP/state/cos-voice/rec.pid" ] && break; sleep 0.1; done
   ev stop; local rc=0; wait "$p" || rc=$?; eq "$rc" 130
   stub rec 'for a; do case $a in *.wav) : >"${a%.wav}001.wav";; esac; done'; eq "$(ev listen)" ""   # too short: nothing said
@@ -222,7 +221,7 @@ t_ency_voice_listen_cancelled_through_its_process_group_stops_the_recorder() { e
   if pgrep -f "$TMP/bin/rec" >/dev/null; then pkill -f "$TMP/bin/rec"; echo "the recorder outlived its cancelled listen"; return 1; fi
   unset VOICE_WHISPER_DIR VOICE_MODEL; }
 
-t_ency_voice_finish_between_two_recorders_ends_the_dictation() { capped_rec; slow_whisper 1; local p
+t_ency_voice_finish_between_two_recorders_ends_the_dictation() { capped_rec; echo_whisper 1; local p
   # the first part is capped and transcribed before the recorder restarts: finish in that gap, with no recorder to
   # stop, still ends the dictation there
   VOICE_MAX_SEG=0.5 ev listen --stop key --max 30 >"$TMP/out" & p=$!
@@ -236,7 +235,7 @@ t_ency_voice_finish_between_two_recorders_ends_the_dictation() { capped_rec; slo
   [ ! -d "$TMP/state/cos-voice/seg/r002" ] || { echo "a recorder was started after finish"; return 1; }
   unset VOICE_WHISPER_DIR VOICE_MODEL; }
 
-t_ency_voice_listen_keeps_to_max_after_a_capped_segment() { capped_rec; slow_whisper 1.5; local out
+t_ency_voice_listen_keeps_to_max_after_a_capped_segment() { capped_rec; echo_whisper 1.5; local out
   # capped at 0.4 s and transcribed for 1.5 s: the restarted recorder gets what is left of --max 3, not 3 s more
   VOICE_MAX_SEG=0.5 timed out ev listen --stop key --max 3; eq "$out" "hello there"
   awk -v s="$SECS" 'BEGIN { exit !(s < 4.2) }' || { echo "listen --max 3 took ${SECS}s"; return 1; }
@@ -245,12 +244,12 @@ t_ency_voice_listen_keeps_to_max_after_a_capped_segment() { capped_rec; slow_whi
 t_ency_voice_clear_and_delete_that_end_a_recording_only_on_their_own() { echo_whisper; fake_rec; local out
   export VOICE_SEGMENT=0.2
   # in phrase mode only a stop phrase ends it: after other words "delete that" belongs to the request ...
-  SEGS="the temp file in tmp, delete that.|stop listening." GAP=0.3 timed out ev listen --stop phrase
+  SEGS="the temp file in tmp, delete that.|stop listening." timed out ev listen --stop phrase
   eq "$out" "the temp file in tmp, delete that. stop listening."
   # ... while on its own it takes the last dictation back, and "scratch that" drops this one wherever it ends a part
-  SEGS="Delete that.|never heard" GAP=0.3 timed out ev listen --stop phrase; eq "$out" "Delete that."
-  SEGS="Clear that|never heard" GAP=0.3 timed out ev listen --stop phrase; eq "$out" "Clear that"
-  SEGS="turn on the LED, scratch that.|never heard" GAP=0.3 timed out ev listen --stop phrase
+  SEGS="Delete that.|never heard" timed out ev listen --stop phrase; eq "$out" "Delete that."
+  SEGS="Clear that|never heard" timed out ev listen --stop phrase; eq "$out" "Clear that"
+  SEGS="turn on the LED, scratch that.|never heard" timed out ev listen --stop phrase
   eq "$out" "turn on the LED, scratch that."
   unset VOICE_SEGMENT VOICE_WHISPER_DIR VOICE_MODEL; }
 

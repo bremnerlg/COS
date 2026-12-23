@@ -301,8 +301,8 @@ export function describeCode(lang: string, lines: number): string {
   return name ? `Code block, ${n} of ${name}.` : `Code block, ${n}.`;
 }
 
-const SCRATCH_PHRASES = ["scratch that", "clear that", "delete that"];   // alone: take the last dictation back
 const UNDO_PHRASE = "scratch that";        // after other words: drop this dictation ("delete that" is a request then)
+const SCRATCH_PHRASES = [UNDO_PHRASE, "clear that", "delete that"];      // alone: take the last dictation back
 const STOP_PHRASES = ["stop listening", "stop conversation", "goodbye"];
 const SEND_PHRASES = ["send it", "send that"];
 const anyOf = (phrases: string[]) => `(${phrases.join("|")})`;
