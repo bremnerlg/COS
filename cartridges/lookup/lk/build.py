@@ -119,6 +119,11 @@ def do_pass(key):
     run([tool("lkbuild"), kind_of(key), zim, out])
 
 
+# A text longer than a slot's tokens is found by halving its batch and then cut (lkembed.embed). At 256 tokens that happened
+# to one book passage in seven; with 512 the books were embedded 1.7 times as fast (Arc 140V).
+EMBED_SLOTS, EMBED_TOKENS = 32, 512
+
+
 @contextmanager
 def embedding_server():
     """The embedding model on the GPU, on PORT, for as long as the with block runs."""
@@ -126,7 +131,7 @@ def embedding_server():
     log_path = os.path.join(BUILD, "embed-server.log")
     argv = [svc.helper_server(), "-m", os.path.join(conf.MODELS, conf.EMBED_MODEL), "--embedding", "--pooling", "mean",
             "--embd-normalize", "2", "-ngl", "99", *(["--device", conf.LLAMA_DEVICE] if conf.LLAMA_DEVICE else []),
-            "-c", "16384", "-b", "2048", "-ub", "2048", "-np", "64", "--host", "127.0.0.1", "--port", str(PORT)]
+            "-c", str(EMBED_SLOTS * EMBED_TOKENS), "-b", "2048", "-ub", "2048", "-np", str(EMBED_SLOTS), "--host", "127.0.0.1", "--port", str(PORT)]
     env = dict(os.environ)
     if not cosplat.WINDOWS: env["LD_LIBRARY_PATH"] = conf.LLAMA      # Windows finds the DLLs beside the program
     with open(log_path, "wb") as log:

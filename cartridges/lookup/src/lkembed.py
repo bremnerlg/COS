@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-DIM, BATCH, SAMPLE = 384, 64, 120_000
+DIM, BATCH, SAMPLE = 384, 64, 20_000
 META = np.dtype([("qid", "<u4"), ("score", "<i2"), ("top", "<i2"), ("views", "u1"), ("answers", "u1"), ("year", "u1"),
                  ("flags", "u1"), ("tags", "<u2", (5,)), ("pad", "<u2")])
 
