@@ -109,8 +109,9 @@ On Linux bubblewrap runs the code a model writes; on Windows `cartridges/lib/win
 - In the program's token the user's identity counts only for refusals. A file or registry key that is open to the user
   alone stays closed to the program; it can use its work folder, the sandbox's own Python, and what Windows opens to
   every app (Windows and Program Files).
-- A job object limits memory and the number of processes, keeps the program off the clipboard and other programs'
-  windows, and ends everything the run started when it is over.
+- A job object limits memory and the number of processes, keeps the program from reading the clipboard or putting
+  anything on it (Windows still lets it empty the clipboard) and off other programs' windows, and ends everything the
+  run started when it is over.
 
 A run that cannot be set up this way starts nothing. `cartridges/lib/tests/test_sandbox.py` runs the same checks against
 both sandboxes.

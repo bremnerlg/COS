@@ -7,6 +7,19 @@ LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, LIB)
 import cosplat  # noqa: E402
 
+# Run in the sandbox: whether it can read the clipboard's text, and put text of its own there.
+CLIPBOARD_PROBE = """import ctypes
+u, k = ctypes.WinDLL('user32'), ctypes.WinDLL('kernel32')
+u.GetClipboardData.restype = u.SetClipboardData.restype = k.GlobalAlloc.restype = k.GlobalLock.restype = ctypes.c_void_p
+u.SetClipboardData.argtypes, k.GlobalLock.argtypes = [ctypes.c_uint, ctypes.c_void_p], [ctypes.c_void_p]
+if not u.OpenClipboard(None): print('read refused write refused'); raise SystemExit
+data = 'cos-sandbox-write'.encode('utf-16-le') + bytes(2)
+memory = k.GlobalAlloc(2, len(data)); ctypes.memmove(k.GlobalLock(memory), data, len(data)); k.GlobalUnlock(ctypes.c_void_p(memory))
+print('read', 'reached' if u.GetClipboardData(13) else 'refused', 'write',
+      'reached' if u.EmptyClipboard() and u.SetClipboardData(13, memory) else 'refused')
+u.CloseClipboard()
+"""
+
 SANDBOX = os.path.join(os.path.dirname(LIB), "bin", "sandbox")
 CLIENT = os.path.join(tempfile.gettempdir(), "cos-sandbox-test-python")    # the Windows sandbox's Python, kept between runs
 
@@ -20,6 +33,33 @@ def why_not():
 
 
 @unittest.skipIf(why_not(), why_not())
+def clipboard(text=False):
+    """This user's clipboard text (None when it holds none); with TEXT, the clipboard set to it first (None empties it)."""
+    import ctypes
+    u, k = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+    u.GetClipboardData.restype = k.GlobalAlloc.restype = k.GlobalLock.restype = ctypes.c_void_p
+    u.SetClipboardData.argtypes, k.GlobalLock.argtypes, k.GlobalUnlock.argtypes = [ctypes.c_uint, ctypes.c_void_p], [ctypes.c_void_p], [ctypes.c_void_p]
+    for _ in range(40):                                           # another program may have it open for a moment
+        if u.OpenClipboard(None): break
+        time.sleep(0.05)
+    else:
+        raise OSError("the clipboard stays open in another program")
+    try:
+        if text is not False:
+            u.EmptyClipboard()
+            if text is not None:
+                data = text.encode("utf-16-le") + bytes(2)
+                memory = k.GlobalAlloc(2, len(data))
+                ctypes.memmove(k.GlobalLock(memory), data, len(data)); k.GlobalUnlock(memory)
+                u.SetClipboardData(13, memory)
+        h = u.GetClipboardData(13)
+        if not h: return None
+        try: return ctypes.wstring_at(k.GlobalLock(h))
+        finally: k.GlobalUnlock(h)
+    finally:
+        u.CloseClipboard()
+
+
 class Sandbox(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -129,9 +169,18 @@ class Sandbox(unittest.TestCase):
         api = "import ctypes; k = ctypes.WinDLL('kernel32', use_last_error=True); u = ctypes.WinDLL('user32', use_last_error=True)\n"
         failed = "if not {}: raise ctypes.WinError(ctypes.get_last_error())\nprint('reached')"
         self.refused(api + failed.format("k.OpenProcess(0x1000, False, int(sys.argv[1]))"), str(os.getpid()))
-        self.refused(api + failed.format("(u.OpenClipboard(None) and u.EmptyClipboard())"), works_outside=False)
         self.refused("import subprocess\nif subprocess.run(['schtasks', '/Query', '/TN', r'\\Microsoft\\Windows\\Defrag\\ScheduledDefrag'], "
                      "capture_output=True).returncode: raise OSError\nprint('reached')", works_outside=False)
+
+    @unittest.skipUnless(cosplat.WINDOWS, "Windows' clipboard")
+    def test_the_clipboard_can_be_neither_read_nor_written(self):
+        """What was copied stays private, and nothing can be put there to be pasted. Windows still lets the program
+        empty the clipboard, so the person's text is put back afterwards."""
+        self.addCleanup(clipboard, clipboard())
+        self.assertEqual(clipboard("cos-sandbox-test"), "cos-sandbox-test")
+        r = self.run_code(CLIPBOARD_PROBE)
+        self.assertEqual((r.stdout.split(), r.stderr.strip(), r.returncode), (["read", "refused", "write", "refused"], "", 0))
+        self.assertNotEqual(clipboard(), "cos-sandbox-write")
 
     @unittest.skipUnless(cosplat.WINDOWS, "Windows permissions")
     def test_the_work_folder_keeps_no_permission_of_the_run(self):

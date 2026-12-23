@@ -52,7 +52,7 @@ NO_PRIVILEGES = 0x1                              # leaves only the one that lets
 TOKEN_USER, TOKEN_DEFAULT_ACCESS, TOKEN_LOGON = 1, 6, 28
 JOB_LIMITS_CLASS, JOB_UI_CLASS = 9, 4
 LIMIT_PROCESSES, LIMIT_JOB_MEMORY, LIMIT_NO_ERROR_BOX, LIMIT_KILL_ON_CLOSE = 0x8, 0x200, 0x400, 0x2000
-UI_ALL = 0xFF                                    # no clipboard, other programs' windows, desktop settings, sign-out
+UI_ALL = 0xFF                                    # no clipboard data, other programs' windows, desktop settings, sign-out
 GROUP_ENABLED = 0x4
 WAIT_TIMEOUT = 0x102
 
