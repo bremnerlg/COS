@@ -226,7 +226,8 @@ def start(prof=""):
             print(f"already running ({cur}, pid {read(PIDFILE)}) on :{PORT}"); return 0
     elif running() and (not prof or prof == cur):
         # a server that is still loading is alive but not healthy yet: wait for it instead of killing and restarting it
-        for _ in range(load_seconds(cur)):
+        end = time.monotonic() + load_seconds(cur)
+        while time.monotonic() < end:
             if healthy():
                 print(f"already running ({cur}, pid {read(PIDFILE)}) on :{PORT}"); return 0
             if not running(): break
@@ -264,7 +265,8 @@ def start(prof=""):
                                     "--host", "127.0.0.1", "--port", PORT], stdout=log, stderr=subprocess.STDOUT, env=env)
     with open(PIDFILE, "w") as f: f.write(f"{p.pid}\n")
     with open(PROFFILE, "w") as f: f.write(f"{prof}\n")
-    for _ in range(load_seconds(prof)):
+    end = time.monotonic() + load_seconds(prof)        # a deadline: each check below can itself take seconds
+    while time.monotonic() < end:
         if healthy():
             print(f"ready: {prof} on http://127.0.0.1:{PORT} (pid {p.pid})"); return 0
         if not running():
