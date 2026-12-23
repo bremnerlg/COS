@@ -714,6 +714,20 @@ def terminate(pid, force=False):
         k.CloseHandle(h)
 
 
+def stay_awake():
+    """Keep Windows from going to sleep by itself while this thread runs, for downloads and index builds that take hours.
+    The screen still turns off, and closing the lid or choosing Sleep still works. Returns whether it is on: not on
+    battery power, and not on Linux, where the desktop's own settings decide."""
+    if not WINDOWS: return False
+    import ctypes
+    continuous, system_required, mains = 0x80000000, 0x1, 1
+    power = (ctypes.c_ubyte * 12)()                              # SYSTEM_POWER_STATUS: its first byte is ACLineStatus
+    k = ctypes.WinDLL("kernel32")
+    k.SetThreadExecutionState.argtypes, k.SetThreadExecutionState.restype = [ctypes.c_uint32], ctypes.c_uint32
+    if not k.GetSystemPowerStatus(power) or power[0] != mains: return False
+    return k.SetThreadExecutionState(continuous | system_required) != 0
+
+
 def free_ram_mib():
     """Memory available for new programs, in MiB (MemAvailable on Linux, ullAvailPhys on Windows), or None."""
     if WINDOWS:

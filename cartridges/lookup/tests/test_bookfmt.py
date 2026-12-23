@@ -1,6 +1,7 @@
 """bookfmt and books-index: every supported format read from a real sample file, the folder scan, and the index
 that books-index keeps up to date (new, changed and removed books)."""
 import os, shutil, subprocess, sys, tempfile, unittest, zipfile
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
@@ -65,7 +66,7 @@ class Readers(unittest.TestCase):
     def p(self, name):
         return os.path.join(self.d, name)
 
-    @unittest.skipUnless(shutil.which("pdftotext"), "pdftotext (poppler) is not installed")
+    @unittest.skipUnless(shutil.which(bf.pdftotext()), "pdftotext (poppler) is not installed")
     def test_pdf_keeps_its_pages(self):
         tiny_pdf(self.p("b.pdf"), ["First page about diodes", "Second page about transistors"])
         pages = bf.pages(self.p("b.pdf"))
@@ -104,6 +105,13 @@ class Readers(unittest.TestCase):
         pages = bf.pages(self.p("b.txt"))
         self.assertGreater(len(pages), 2); self.assertTrue(all(len(p) <= bf.PAGE_CHARS + 1000 for p in pages))
 
+    def test_a_program_that_fails_is_not_taken_for_a_scanned_book(self):
+        done = lambda code, out=b"": subprocess.CompletedProcess([], code, out, b"May not be a PDF file\r\n")
+        with mock.patch.object(bf.subprocess, "run", return_value=done(1)), self.assertRaisesRegex(ValueError, r"exit 1\): May not be a PDF"):
+            bf.pdf_pages("x.pdf")
+        with mock.patch.object(bf.subprocess, "run", return_value=done(0, b"\f\f")): self.assertEqual(bf.pdf_pages("x.pdf"), [])
+        with mock.patch.object(bf.subprocess, "run", return_value=done(1, b"some\f")): self.assertEqual(bf.pdf_pages("x.pdf"), ["some"])
+
     def test_scan_walks_subfolders_and_skips_archives_indexes_and_ignored(self):
         for f in ("Pdfs/a.pdf", "deep/x/b.epub", "c.html", "kiwix/w.zim", "index/i.txt", "media/m.htm", "notes.json", ".hidden/h.txt"):
             write(self.p(f), "x")
@@ -113,7 +121,7 @@ class Readers(unittest.TestCase):
         self.assertEqual(missing, [])
 
 
-@unittest.skipUnless(shutil.which("pdftotext"), "pdftotext (poppler) is not installed")
+@unittest.skipUnless(shutil.which(bf.pdftotext()), "pdftotext (poppler) is not installed")
 class BooksIndex(unittest.TestCase):
     def test_new_changed_and_removed_books(self):
         home = tempfile.mkdtemp()
@@ -123,7 +131,7 @@ class BooksIndex(unittest.TestCase):
             epub(os.path.join(books, "Epubs", "Circuits.epub"))
             write(os.path.join(books, "a", "Same.md"), "# A\none"); write(os.path.join(books, "b", "Same.md"), "# B\ntwo, long enough for a book")
             run = lambda: subprocess.run([sys.executable, os.path.join(REPO, "bin", "books-index"), books, "--no-kb"],
-                                         env=dict(os.environ, HOME=home, USERPROFILE=home), capture_output=True, text=True)
+                                         env=dict(os.environ, HOME=home, USERPROFILE=home, POPPLER_DIR=os.path.dirname(bf.pdftotext())), capture_output=True, text=True)
             r = run(); self.assertEqual(r.returncode, 0, r.stderr)
             out = os.path.join(home, ".local/share/llm-models/books-text")
             self.assertEqual(sorted(f for f in os.listdir(out) if not f.startswith(".")), ["Circuits.txt", "Diodes.txt", "a - Same.txt", "b - Same.txt"])

@@ -120,9 +120,13 @@ def pdftotext():
 
 
 def pdf_pages(path):
+    """a PDF's pages; a program that fails without giving any text is an error, not a scanned book"""
     r = subprocess.run([pdftotext(), "-layout", "-enc", "UTF-8", path, "-"], capture_output=True, timeout=600)
     pages = [tidy(p) for p in r.stdout.decode("utf8", "replace").split("\f")]
     while pages and not pages[-1]: pages.pop()
+    if not pages and r.returncode != 0:
+        said = " ".join(r.stderr.decode("utf8", "replace").split())
+        raise ValueError(f"pdftotext failed (exit {r.returncode}){': ' + said if said else ''}")
     return pages
 
 

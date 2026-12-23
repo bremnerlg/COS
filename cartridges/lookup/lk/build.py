@@ -294,6 +294,7 @@ def status():
 def main(argv):
     """Run one command; returns the exit code."""
     cmd, keys = argv[0] if argv else "status", argv[1:]
+    if cmd in ("all", "embed", "pass"): cosplat.stay_awake()
     try:
         if cmd == "status": status()
         elif cmd == "all": do_all(keys)

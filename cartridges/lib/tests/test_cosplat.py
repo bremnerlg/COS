@@ -189,6 +189,17 @@ class CosplatTest(unittest.TestCase):
         """The system reports some free memory."""
         self.assertGreater(cosplat.free_ram_mib(), 0)
 
+    def test_long_work_keeps_windows_awake_only_on_mains_power(self):
+        """The request goes to Windows with power[0] 1 (mains), and is not made on battery power."""
+        if not cosplat.WINDOWS: self.assertFalse(cosplat.stay_awake()); return
+        import ctypes
+        for mains in (1, 0):
+            k = mock.MagicMock()
+            k.GetSystemPowerStatus.side_effect = lambda power: power.__setitem__(0, mains) or 1
+            k.SetThreadExecutionState.return_value = 0x80000000
+            with mock.patch.object(ctypes, "WinDLL", return_value=k): self.assertEqual(cosplat.stay_awake(), bool(mains))
+            self.assertEqual([c.args[0] for c in k.SetThreadExecutionState.call_args_list], [0x80000001] if mains else [])
+
     def test_path_list_uses_the_system_separator(self):
         """Empty entries are left out."""
         self.assertEqual(cosplat.path_list("a", "", "b"), "a" + os.pathsep + "b")

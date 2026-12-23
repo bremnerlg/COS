@@ -2,6 +2,10 @@
 search tools and pdftotext, and the folders everything goes in. Standard library only; windows.py runs these steps."""
 import hashlib, os, re, shutil, struct, subprocess, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
 
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(REPO, "cartridges", "lib"))
+import cosplat                                                   # noqa: E402 (the platform layer of COS's commands)
+
 CHUNK = 1 << 20                                           # download and hashing block size
 MIB, GIB = 1 << 20, 1 << 30
 TIMEOUT_S = 60                                            # how long a download may stay silent before it is resumed
@@ -235,6 +239,7 @@ def check_space(folder, need):
 def install_archives(plan, zims):
     """Download the planned archives into the folder ZIMS and check each against the sha256 Kiwix publishes."""
     check_space(zims, sum(int(missing_bytes(size, os.path.join(zims, name)) + size * INDEX_SHARE) for _u, name, size in plan))
+    if plan: cosplat.stay_awake()
     for url, name, size in plan:
         log(f"{name}: {human(size)}")
         fetch(url, os.path.join(zims, name), kiwix_sha(url), sources=by_speed(url))
