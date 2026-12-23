@@ -5,7 +5,8 @@ t_default_for_picks_the_tuned_model_when_it_fits() {
   eq "$(default_for uabl 3000 16000)" qwen35-2b-heretic-uabl      # the tuned one does not fit: the largest that does
   eq "$(default_for core 2048 16000)" qwen35-4b                   # nothing fits the GPU: the smallest
   eq "$(default_for nothing 4096 16000)" skip
-  for s in core fast abl; do eq "$(cat_rows | awk -F'\t' -v s=$s '$2 == s' | wc -l)" 3; done
+  for s in fast abl; do eq "$(cat_rows | awk -F'\t' -v s=$s '$2 == s' | wc -l)" 3; done
+  eq "$(cat_rows | awk -F'\t' '$2 == "core"' | wc -l)" 4
   eq "$(cat_rows | awk -F'\t' '$2 == "uabl"' | wc -l)" 5
   cat_rows | awk -F'\t' '{ if (prev[$2] != "" && $4 < prev[$2]) { print "not weakest-first: " $1; exit 1 } prev[$2] = $4 }'; }
 t_wizard_auto_writes_answers() { ENCY_YES=1; ENCY_CONFIG="$TMP/a.env"; laptop

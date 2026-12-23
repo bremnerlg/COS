@@ -1,8 +1,8 @@
 # flavor	arch	file	sha256	runtime_file	runtime_sha256   (prebuilt llama.cpp $LLAMA_TAG from github.com/ggml-org/llama.cpp/releases; "-" = none)
-cpu	x86_64	llama-b12580-bin-ubuntu-x64.tar.gz	3eb62c48526645728fa186a57c1d8a0ae1910d22d6c0f99e5b4643e3937e72ce	-	-
-cpu	aarch64	llama-b12580-bin-ubuntu-arm64.tar.gz	6e3e56d080f1b51bf3c7bf2afd4904c2de66fb7eafb3729d59becd412a4d5cf3	-	-
-vulkan	x86_64	llama-b12580-bin-ubuntu-vulkan-x64.tar.gz	0173c9fa25bf3630f9f3c98b391e66680fa459ddba6648e2fa796308b18d1bc9	-	-
-vulkan	aarch64	llama-b12580-bin-ubuntu-vulkan-arm64.tar.gz	d35ca5ddf02270c463bbdb479809bf2db8f4ad23d20d41f4f08182e936eff869	-	-
-cuda13	x86_64	llama-b12580-bin-ubuntu-cuda-13.5-x64.tar.gz	294f94e317f9ec15e7460769726f47e14792b93517dab123c89d2515cf479b50	cudart-llama-b12580-bin-ubuntu-cuda-13.5-x64.tar.gz	0e223a12a14f1a6921f8eac4b745c150cc64f6fe74c24937d662243cfe55aa80
-cuda12	x86_64	llama-b12580-bin-ubuntu-cuda-12.8-x64.tar.gz	e085da0656f36c93ae4bf7ba0f05c3c06dcc2826b57d71543c30da3a43da998f	cudart-llama-b12580-bin-ubuntu-cuda-12.8-x64.tar.gz	003fc18cd3cc70f9c3b4431b832631c93d443f0841b8ebc6eab1d3b94e3ac8cf
-cuda13	aarch64	llama-b12580-bin-ubuntu-cuda-13.5-arm64.tar.gz	19f90bbf21df4c52591c5eb568992713b3b11b8a38a23aef0ef9095ca8a4ff30	cudart-llama-b12580-bin-ubuntu-cuda-13.5-arm64.tar.gz	bb32a7816964382288144222813b7bcc2b55ddfdb4d2a7c52a813361895d5f2b
+cpu	x86_64	llama-b13656-bin-ubuntu-x64.tar.gz	0e6edff6d2ca850c88bbfe83fa48c22886717be9ea0a80b22c8e6a035e92d42a	-	-
+cpu	aarch64	llama-b13656-bin-ubuntu-arm64.tar.gz	0b723454378b80f31b2f929a2507eb0e433485179f80d864d76018ca3fdc2afa	-	-
+vulkan	x86_64	llama-b13656-bin-ubuntu-vulkan-x64.tar.gz	3f796667903ec0ed853f38e2061c52105288e6cc2cd6bddf0f79643746866582	-	-
+vulkan	aarch64	llama-b13656-bin-ubuntu-vulkan-arm64.tar.gz	53f875a17b18cd7101fc09871736d7b4365b220a996c7434ef9dc03dd9ca2ed5	-	-
+cuda13	x86_64	llama-b13656-bin-ubuntu-cuda-13.5-x64.tar.gz	7144783daad51e27746d89917115c912d71ec9f0d24610b600bf2101dfc604c5	cudart-llama-b13656-bin-ubuntu-cuda-13.5-x64.tar.gz	877d6996322f1eba0a67aeb553a00a9d238dcb9f214ffdbd25e5ecb71cc1239d
+cuda12	x86_64	llama-b13656-bin-ubuntu-cuda-12.8-x64.tar.gz	f48b2874f9befffb2b33241e92503fea996a11e69d3279e07010df8e9ae7b858	cudart-llama-b13656-bin-ubuntu-cuda-12.8-x64.tar.gz	0358c4fb22d4139b53a642dbe4c5f878120d79f079b7bdf989626814c54940d9
+cuda13	aarch64	llama-b13656-bin-ubuntu-cuda-13.5-arm64.tar.gz	03f9a27086da531c789e2d2d626d9c549fc2859652b2b0c16e93582d5cd32765	cudart-llama-b13656-bin-ubuntu-cuda-13.5-arm64.tar.gz	c70bd3e76f5b823505f8f991db4f1c47b9faca237aa4fef6adf612da2f673230

@@ -53,7 +53,7 @@ VULKAN_MEMORY = re.compile(r"^\s*Vulkan(\d+): .*\((\d+) MiB, \d+ MiB free\)\s*$"
 COMMANDS = ("cos", "qwen-server", "cos-job", "cos-tour", "cos-chat", "cos-doctor", "cos-index", "books-index", "book-search",
             "ccheck")
 CARTRIDGE_COMMANDS = ("bin/kb", "bin/library-map", "bin/ecalc", "bin/isa", "lookup/bin/lookup", "lookup/bin/lookup-build",
-                      "bin/sandbox", "bin/pyrun", "bin/crun", "bin/verify", "bin/mcheck", "bin/vote")
+                      "bin/sandbox", "bin/pyrun", "bin/crun", "bin/verify", "bin/mcheck", "bin/vote", "bin/cart-eval")
 VOICE_COMMAND = ("cos-voice", "lib/winvoice.py")           # the voice program of Windows; bin/cos-voice is the Linux one
 SPEECH_MODELS = ("base", "vad")                           # of manifests/voice-models.tsv: recognition, voice detection
 LOOKUP_LINK = "bin/lookup"                                # a link to lookup/bin/lookup, which Windows checks out as text
@@ -212,6 +212,18 @@ def ngl_ctx(size, need, layers, vram):
     return max(0, min(layers, int(layers * (vram - 1024) / size))), 16384
 
 
+def chat_template(file):
+    """The COS chat template for a model FILE (templates/chat; the same rule as lib/catalog.sh's chat_template)."""
+    return "qwen4.jinja" if os.path.basename(file).startswith("Qwen4") else "qwen3.5.jinja"
+
+
+def model_files(repo, row):
+    """(file below the models folder, size in MiB, URL, SHA-256) of every file of catalogue ROW: its own, then its
+    further parts (manifests/model-parts.tsv)."""
+    parts = read_tsv(os.path.join(repo, "manifests", "model-parts.tsv"))
+    return [(row[6], int(row[3]), row[7], row[8])] + [(p[2], int(p[1]), p[3], p[4]) for p in parts if p[0] == row[0]]
+
+
 def render_profile(repo, row, slot, vram, ram_mib, cores, models):
     """The llama-server profile for the model of catalogue ROW (manifests/models.tsv) in SLOT: its tuned profile when
     the VRAM fits it, else the generic one sized for the VRAM, or the CPU one when no layer fits on a GPU. The same
@@ -220,7 +232,7 @@ def render_profile(repo, row, slot, vram, ram_mib, cores, models):
     size, need, layers = int(size), int(need), int(layers)
     ckpt = 12 if ram_mib >= 14336 else 6                           # context checkpoints: ~50 MiB each
     model = os.path.join(models, *file.split("/"))
-    chat = os.path.join(models, "profiles", "qwen3.5.jinja")
+    chat = os.path.join(models, "profiles", chat_template(file))
     tuned = os.path.join(repo, "templates", tpl + ".conf.in")
     if tpl.startswith("profiles/") and os.path.isfile(tuned) and vram >= need:
         text = open(tuned, encoding="utf8").read()
@@ -247,7 +259,9 @@ def install_models(repo, paths, slots, vram, ram_mib, cores, dry_run=False):
         for slot in SLOTS: log(f"[dry-run] {slot}: {slots.get(slot, 'skip')}")
         return
     os.makedirs(profiles, exist_ok=True)
-    shutil.copy(os.path.join(repo, "templates", "chat", "qwen3.5.jinja"), os.path.join(profiles, "qwen3.5.jinja"))
+    chats = os.path.join(repo, "templates", "chat")
+    for name in os.listdir(chats):                                 # the profiles' chat templates
+        if name.endswith(".jinja"): shutil.copy(os.path.join(chats, name), os.path.join(profiles, name))
     pairs = []
     for slot in SLOTS:
         conf = os.path.join(profiles, f"{slot}.conf")
@@ -257,7 +271,7 @@ def install_models(repo, paths, slots, vram, ram_mib, cores, dry_run=False):
             continue
         if model_id not in catalogue: sys.exit(f"no model {model_id} in manifests/models.tsv")
         row = catalogue[model_id]
-        fetch(row[7], os.path.join(paths["models"], *row[6].split("/")), row[8])
+        for file, _size, url, sha in model_files(repo, row): fetch(url, os.path.join(paths["models"], *file.split("/")), sha)
         text = render_profile(repo, row, slot, vram, ram_mib, cores, paths["models"])
         with open(conf, "w", encoding="utf8") as f:
             f.write(text)
@@ -607,8 +621,8 @@ def ask_choices(repo, chosen, given, saved, memory):
 def check_model_space(repo, paths, slots):
     """Stop before the first download when the models would not fit on the disk (the archives have their own check)."""
     rows = {r[0]: r for r in read_tsv(os.path.join(repo, "manifests", "models.tsv")) if len(r) >= 10}
-    need = sum(library.missing_bytes(int(rows[m][3]) * library.MIB, os.path.join(paths["models"], *rows[m][6].split("/")))
-               for m in slots.values() if m in rows)
+    need = sum(library.missing_bytes(size * library.MIB, os.path.join(paths["models"], *file.split("/")))
+               for m in slots.values() if m in rows for file, size, _url, _sha in model_files(repo, rows[m]))
     library.check_space(paths["models"], need)
 
 

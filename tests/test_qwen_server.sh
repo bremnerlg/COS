@@ -110,3 +110,26 @@ t_qwen_server_starts_without_nvidia_smi_and_handles_odd_vram() {
   stub nvidia-smi 'echo 100'
   out=$("$QS" start core 2>&1); has "$out" "only 100 MiB VRAM free"; has "$out" "ready: core"
 }
+
+t_qwen_server_waits_as_long_as_the_profile_allows() {   # a profile's "# load-seconds N" replaces the default wait
+  qs_setup; trap qs_stop RETURN
+  local p="$HOME/.local/share/llm-models/profiles"
+  printf '# slow profile\n# load-seconds 2\nctx-size 2048\n' >"$p/slow.conf"; touch "$TMP/llama/loading"
+  local t0=$SECONDS
+  if out=$("$QS" start slow 2>&1); then echo "a start that times out must fail"; return 1; fi
+  has "$out" "timed out waiting for the model to load"; [ $((SECONDS - t0)) -lt 30 ]
+  qs_stop; sleep 0.3
+  ( sleep 3; rm -f "$TMP/llama/loading" ) &
+  printf '# slow profile\n# load-seconds 20\nctx-size 2048\n' >"$p/slow.conf"
+  out=$("$QS" start slow 2>&1); has "$out" "ready: slow"; }
+
+t_qwen_server_stops_a_server_of_an_earlier_build() {     # after an upgrade LLAMA_DIR names the new build's folder
+  qs_setup; mkdir -p "$TMP/old" "$HOME/.local/state/qwen-server"
+  cp "$(type -P sleep)" "$TMP/old/llama-server"; "$TMP/old/llama-server" 60 & local old=$!
+  echo "$old" >"$HOME/.local/state/qwen-server/pid"
+  cp "$(type -P sleep)" "$TMP/old/other"; "$TMP/old/other" 60 & local other=$!
+  has "$("$QS" stop 2>&1)" "stopped"
+  for _ in $(seq 30); do kill -0 "$old" 2>/dev/null || break; sleep 0.2; done
+  ! kill -0 "$old" 2>/dev/null
+  echo "$other" >"$HOME/.local/state/qwen-server/pid"; "$QS" stop >/dev/null   # a recorded pid that is no llama-server
+  kill -0 "$other"; kill "$other"; }

@@ -1,0 +1,40 @@
+# core: Qwen4-35B-A3B (UD-IQ3_XXS) on graphics that share 32 GB of RAM, 64K context
+# One "flag value" (or "flag") per line; turned into llama-server --flag value.
+model @MODEL@
+alias qwen3.5-4b
+no-mmproj
+n-gpu-layers 999
+ctx-size 65536
+# 64K context, measured on an Intel Arc 140V (Vulkan, 32 GB shared, lookup's reranker and embedder loaded): the server
+# holds 15.6 GB; generation 18.6 tok/s on a short prompt, 14.4 at 8K and 13.1 at 56K filled; prompts 250 to 500 tok/s,
+# about 200 at 56K; 8 of 8 facts recalled from 56K tokens. 3B of its 35B weights work per token, so it generates
+# about as fast as the 4B. Only 10 of its 41 layers keep a KV cache, so 64K of q8_0 costs well under 1 GB.
+# The model's second file is a 10.7 GB n-gram table: memory-mapped and read row by row from disk, never resident.
+load-mode mmap
+lazy-mode on
+override-tensor per_layer_token_embd=CPU
+# require-free-ram-mib 16384
+# loading took 126 to 182 s from an SSD whose disk cache was cold
+# load-seconds 600
+ubatch-size 512
+flash-attn on
+cache-type-k q8_0
+cache-type-v q8_0
+parallel 1
+jinja
+# the COS chat template keeps every turn's reasoning, so each request extends the one before it in the cache
+chat-template-file @CHAT@
+chat-template-kwargs {"preserve_thinking":true}
+ctx-checkpoints @CKPT@
+checkpoint-min-step 1024
+temp 1.0
+top-p 0.95
+top-k 20
+min-p 0
+presence-penalty 0
+# guard against runaway thinking; cartridges send lower per-request budgets
+reasoning-budget 8192
+cache-ram 1024
+# every size above is set, so llama.cpp's automatic fitting would only print a misleading warning
+fit off
+sleep-idle-seconds 1800

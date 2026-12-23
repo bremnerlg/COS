@@ -58,6 +58,7 @@ class Installer(unittest.TestCase):
         os.makedirs(os.path.join(self.repo, "manifests"))
         for d in ("templates", "pi-agent"):
             shutil.copytree(os.path.join(REPO, d), os.path.join(self.repo, d))
+        shutil.copy(os.path.join(REPO, "manifests", "model-parts.tsv"), os.path.join(self.repo, "manifests"))
         shutil.copy(os.path.join(REPO, "manifests", "versions.env"), os.path.join(self.repo, "manifests"))
         self.paths = windows.layout(self.home, VERSIONS, "x64")
         for d in (self.paths["cache"], self.paths["config"]): os.makedirs(d)
@@ -186,6 +187,33 @@ class Installer(unittest.TestCase):
         core = open(os.path.join(profiles, "core.conf"), encoding="utf8").read()
         self.assertIn("\nn-gpu-layers 999\n", core)
         self.assertIn("\nctx-size 32768\n", core)
+
+    def test_a_model_in_several_files_is_downloaded_whole_with_its_familys_template(self):
+        first, first_sha = self.serve("Qwen4-x-00001-of-00002.gguf", b"part one")
+        second, second_sha = self.serve("Qwen4-x-00002-of-00002.gguf", b"part two")
+        row = ["big", "core", "Two files", "100", "200", "4", "big/Qwen4-x-00001-of-00002.gguf", first, first_sha, "generic"]
+        part = ["big", "50", "big/Qwen4-x-00002-of-00002.gguf", second, second_sha]
+        for name, cells in (("models.tsv", row), ("model-parts.tsv", part)):
+            with open(os.path.join(self.repo, "manifests", name), "w") as f: f.write("\t".join(cells) + "\n")
+        shutil.copytree(os.path.join(self.repo, "pi-agent"), self.paths["agent"])
+        with mock.patch.object(windows.library, "check_space") as check:
+            windows.check_model_space(self.repo, self.paths, {"core": "big"})
+        self.assertEqual(check.call_args[0][1], 150 * windows.library.MIB)
+        quiet(windows.install_models, self.repo, self.paths, {"core": "big"}, 8192, 16384, 6)
+        folder = os.path.join(self.paths["models"], "big")
+        self.assertEqual([open(os.path.join(folder, n), "rb").read() for n in sorted(os.listdir(folder))], [b"part one", b"part two"])
+        conf = open(os.path.join(self.paths["models"], "profiles", "core.conf"), encoding="utf8").read()
+        self.assertIn(f"chat-template-file {os.path.join(self.paths['models'], 'profiles', 'qwen4.jinja')}\n", conf)
+        self.assertTrue(os.path.isfile(os.path.join(self.paths["models"], "profiles", "qwen4.jinja")))
+
+    def test_every_model_part_is_pinned_and_sits_beside_its_models_first_file(self):
+        catalogue = {r[0]: r for r in windows.read_tsv(os.path.join(REPO, "manifests", "models.tsv"))}
+        for part in windows.read_tsv(os.path.join(REPO, "manifests", "model-parts.tsv")):
+            with self.subTest(file=part[2]):
+                self.assertEqual(os.path.dirname(part[2]), os.path.dirname(catalogue[part[0]][6]))
+                self.assertGreater(int(part[1]), 0)
+                self.assertTrue(part[3].startswith("https://") and part[3].endswith(os.path.basename(part[2])))
+                self.assertRegex(part[4], "^[0-9a-f]{64}$")
 
     def test_a_dry_run_of_the_models_writes_nothing(self):
         shutil.copy(os.path.join(REPO, "manifests", "models.tsv"), os.path.join(self.repo, "manifests"))

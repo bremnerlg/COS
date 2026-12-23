@@ -70,3 +70,22 @@ or system prompt between requests; folds moved 8 tool results at a time past eve
 (templates/chat/qwen3.5.jinja) keeps all reasoning: tests/chat_template_live.py measured a follow-up after a thinking
 turn with a tool call reading 28 tokens (27 appended, 1 re-read); with the model's own template the rendered
 follow-up no longer starts with the previous request's prompt.
+
+# Qwen4-35B-A3B on an Intel Arc 140V, 32 GB shared memory (Vulkan, llama.cpp b13656, lookup's helpers loaded)
+UD-IQ3_XXS (14.4 GB of experts and layers, plus a 10.7 GB n-gram table read from disk on demand: `lazy-mode on`,
+`override-tensor per_layer_token_embd=CPU`). q8_0 KV cache, 512-token batches. Facts = of 8 codes hidden through the
+text, how many the reply gives back. Free memory = what Windows reports as free once the test ended.
+
+| context | filled | prompt tok/s | generation tok/s | facts | free memory |
+|---|---|---|---|---|---|
+| 32768 | short reply | | 15.5 | | |
+| 32768 | 2K | 249 | 19.3 | 8 | 7.1 GiB |
+| 32768 | 8K | 299 | 14.4 | 8 | 6.5 GiB |
+| **65536** | short reply | | 18.6 | | |
+| 65536 | 28K | 115 | 13.3 | 0: refused | 5.8 GiB |
+| 65536 | 56K | 191 | 13.1 | 8 | 2.3 GiB, 19 GiB of commit |
+The server holds 15.6 GB in either size; loading took 126 to 182 s with a cold disk cache. At 28K the model declined
+to repeat the "vault access codes", taking them for a prompt injection: a refusal, not a recall failure. While a
+model this large loads, a second process of the same size appears under llama-server for about a minute and takes
+commit charge with it: free memory fell under 1 GiB and commit headroom to about 4 GiB, so nothing else large
+should start while it loads.

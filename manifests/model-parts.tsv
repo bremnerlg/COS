@@ -1,0 +1,3 @@
+# id	size_mib	file	url	sha256
+# Further files of the models in models.tsv that come in several; llama.cpp finds them beside the first one.
+qwen4-35b-a3b	10987	qwen4-35b-a3b/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf	https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf	419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4

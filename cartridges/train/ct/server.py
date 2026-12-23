@@ -186,4 +186,4 @@ def llama_dir():
     except OSError:
         pass
     if d == "~" or d.startswith(("~/", "~\\")): d = paths.HOME + d[1:]      # only a leading ~ (C:\Users\RUNNER~1 has one inside)
-    return os.path.normpath(d or os.path.join(paths.HOME, ".local", "opt", "llama.cpp-b12580", "cuda", "llama-b12580"))
+    return os.path.normpath(d or os.path.join(paths.HOME, ".local", "opt", "llama.cpp-b13656", "cuda", "llama-b13656"))

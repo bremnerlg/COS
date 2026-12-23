@@ -11,6 +11,7 @@ Usage: qwen-server start [PROFILE]   start (default profile: core); no-op if alr
 
 Profile files: one "flag value" or "flag" per line -> --flag value. Optional directives:
   # require-free-vram-mib N      # require-free-ram-mib N
+  # load-seconds N               how long the model may take to load (default LOAD_SECONDS)
 A profile with a "lora PATH" line always gets --no-cache-prompt and --cache-ram 0: llama.cpp can reuse a mismatched
 cached prefix with a LoRA adapter and repeat an earlier answer.
 
@@ -36,7 +37,7 @@ def find_lib():
 sys.path.insert(0, find_lib())
 import cosplat  # noqa: E402
 
-LLAMA_DIR = cosplat.setting("LLAMA_DIR", cosplat.home(".local", "opt", "llama.cpp-b12580", "cuda", "llama-b12580"))
+LLAMA_DIR = cosplat.setting("LLAMA_DIR", cosplat.home(".local", "opt", "llama.cpp-b13656", "cuda", "llama-b13656"))
 LLAMA_DEVICE = cosplat.setting("LLAMA_DEVICE", "")
 PROFILES = cosplat.home(".local", "share", "llm-models", "profiles")
 PORT = cosplat.setting("QWEN_PORT", "9931")
@@ -45,7 +46,7 @@ PIDFILE, LOG, PROFFILE = (os.path.join(STATE, n) for n in ("pid", "server.log", 
 KEYFILE = cosplat.setting("COS_SERVER_KEY", os.path.join(cosplat.config_dir(), "server.key"))
 KEY_CHARS = 32                      # characters of the server key (letters and digits)
 NEED_VRAM_MIB = 3600                # free VRAM a profile is assumed to need when it names none
-LOAD_SECONDS = 240                  # how long a model may take to load
+LOAD_SECONDS = 240                  # how long a model may take to load, unless its profile says otherwise
 STOP_SECONDS = 10                   # how long a stopping server gets before it is ended at once
 CRASH = re.compile(r"CUDA error|out of memory|ErrorOutOfDeviceMemory|failed to allocate")
 LORA_CACHE_FLAGS = ("cache-prompt", "no-cache-prompt", "cache-ram")
@@ -141,6 +142,11 @@ def directive(path, name):
     return int(m.group(1)) if m else None
 
 
+def load_seconds(name):
+    """How long profile NAME's model may take to load: its "# load-seconds N" line, else LOAD_SECONDS."""
+    return directive(os.path.join(PROFILES, f"{name}.conf"), "load-seconds") or LOAD_SECONDS
+
+
 def profile_args(name):
     """llama-server's arguments from profile NAME; exits 1 when there is no such profile."""
     path = os.path.join(PROFILES, f"{name}.conf")
@@ -157,16 +163,28 @@ def profile_args(name):
     return args + (["--no-cache-prompt", "--cache-ram", "0"] if lora else [])
 
 
+def recorded_server():
+    """The pid in the pid file while that process runs a llama-server, from any llama.cpp build (after an upgrade
+    changed LLAMA_DIR, server_pids() no longer sees the server started from the old one), else None."""
+    pid = read(PIDFILE)
+    if not pid.isdigit(): return None
+    program = os.path.basename(cosplat.program_path(int(pid)) or "")
+    return int(pid) if program.startswith("llama-server") else None
+
+
 def stop():
-    """Stop every llama program of this build: politely, then at once after STOP_SECONDS. Returns the message."""
-    pids = server_pids()
+    """Stop every llama program of this build, and the recorded server of an earlier build: politely, then at once
+    after STOP_SECONDS. Returns the message."""
+    old = recorded_server()
+    pids = sorted(set(server_pids()) | ({old} if old else set()))
     if not pids:
         remove(PIDFILE)
         return "not running"
     for p in pids: cosplat.terminate(p)
     end = time.time() + STOP_SECONDS
-    while server_pids() and time.time() < end: time.sleep(0.5)
-    for p in server_pids(): cosplat.terminate(p, force=True)
+    left = lambda: [p for p in set(server_pids()) | {old} if p and cosplat.pid_alive(p)]
+    while left() and time.time() < end: time.sleep(0.5)
+    for p in left(): cosplat.terminate(p, force=True)
     remove(PIDFILE)
     return "stopped"
 
@@ -208,7 +226,7 @@ def start(prof=""):
             print(f"already running ({cur}, pid {read(PIDFILE)}) on :{PORT}"); return 0
     elif running() and (not prof or prof == cur):
         # a server that is still loading is alive but not healthy yet: wait for it instead of killing and restarting it
-        for _ in range(LOAD_SECONDS):
+        for _ in range(load_seconds(cur)):
             if healthy():
                 print(f"already running ({cur}, pid {read(PIDFILE)}) on :{PORT}"); return 0
             if not running(): break
@@ -246,7 +264,7 @@ def start(prof=""):
                                     "--host", "127.0.0.1", "--port", PORT], stdout=log, stderr=subprocess.STDOUT, env=env)
     with open(PIDFILE, "w") as f: f.write(f"{p.pid}\n")
     with open(PROFFILE, "w") as f: f.write(f"{prof}\n")
-    for _ in range(LOAD_SECONDS):
+    for _ in range(load_seconds(prof)):
         if healthy():
             print(f"ready: {prof} on http://127.0.0.1:{PORT} (pid {p.pid})"); return 0
         if not running():

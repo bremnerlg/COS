@@ -557,11 +557,12 @@ slot_model() { local m; m=$(cfg "SLOT_$1"); [ "$m" = skip ] && m=""; echo "$m"; 
 step_models() {
   local md slot id vram f u s; md=$(models_dir); vram=$(cfg VRAM_MIB); vram=${vram:-0}
   run mkdir -p "$md/profiles" "$md/lookup" || return 1
-  run cp "$ENCY_REPO/templates/chat/qwen3.5.jinja" "$md/profiles/qwen3.5.jinja" || return 1    # the profiles' chat template
+  run cp "$ENCY_REPO"/templates/chat/*.jinja "$md/profiles/" || return 1                       # the profiles' chat templates
   while IFS=$'\t' read -r f u s; do fetch "$u" "$md/lookup/$f" "$s" || return 1; done < <(grep -v '^#' "$ENCY_REPO/manifests/lookup-models.tsv")
   for slot in core fast abl uabl; do
     id=$(slot_model "$slot"); [ -n "$id" ] || { run rm -f "$md/profiles/$slot.conf" || return 1; continue; }
     fetch "$(cat_field "$id" 8)" "$md/$(cat_field "$id" 7)" "$(cat_field "$id" 9)" || return 1
+    while IFS=$'\t' read -r f u s; do fetch "$u" "$md/$f" "$s" || return 1; done < <(part_rows "$id")
     if [ "$ENCY_DRY_RUN" = 1 ]; then log "[dry-run] render profile $slot from $id"
     else render_profile "$id" "$slot" "$vram" "$md" >"$md/profiles/$slot.conf" || return 1; fi
   done

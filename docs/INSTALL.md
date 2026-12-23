@@ -38,8 +38,9 @@ after the final confirmation, so cancelling or failing leaves the original file 
    generation 12 to 18%), but it takes about 150 MiB more VRAM, which on a 4 GB card leaves room for less context
    (`cartridges/bench/SUMMARY.md`).
 2. **Assistants:** tick the entries for Pi's `/model` picker: Normal (C3P0), Normal fast (WALL-E), Abliterated (COS)
-   and Ultra-abliterated (Skynet). `manifests/models.tsv` offers three models for each, from the weakest hardware to
-   the strongest (4B, 9B, 27B), and five for Skynet (2B to 35B-A3B). Each gets its tuned 4B model when that fits the
+   and Ultra-abliterated (Skynet). `manifests/models.tsv` offers three models for WALL-E and COS, from the weakest
+   hardware to the strongest (4B, 9B, 27B), four for C3P0 (those, and Qwen4-35B-A3B, a mixture of experts for a 16 GB
+   GPU or 32 GB of RAM shared with the GPU), and five for Skynet (2B to 35B-A3B). Each gets its tuned 4B model when that fits the
    GPU (the setup measured on a 4 GB card), else the largest that fits, else the smallest; the checklist shows it
    with its size and fit ("fits GPU", "partial offload, slower", "CPU only, slow"). All four are
    ticked by default. Answering yes to "Choose the exact model for each assistant?" opens a menu of every model that
@@ -154,7 +155,7 @@ later gets the same software:
 | Pi and every package it needs | `manifests/pi/package-lock.json` (`npm ci`) | sha512 of each package |
 | The cartridges' Python packages | `manifests/requirements.txt` (`pip --require-hashes`) | sha256 of each file on PyPI |
 | The trainer's packages (PyTorch, Unsloth), made on first use, not by the installer | `cartridges/train/requirements.txt` (`uv pip --require-hashes`, Python 3.12 from uv) | sha256 of each file on PyPI |
-| Models, the lookup's models, speech models | `manifests/models.tsv`, `manifests/lookup-models.tsv`, `manifests/voice-models.tsv` | sha256 of each file |
+| Models, the lookup's models, speech models | `manifests/models.tsv` (and `manifests/model-parts.tsv`), `manifests/lookup-models.tsv`, `manifests/voice-models.tsv` | sha256 of each file |
 | ESP-IDF (Developer tools) | `IDF_VERSION`, installed by Espressif's installer `EIM_VERSION`, in `manifests/versions.env` | `EIM_SHA256_X64`, `EIM_SHA256_ARM64` for the installer |
 
 Two things come from the system and are not pinned: the system packages (`manifests/packages.tsv`, which also
@@ -276,12 +277,16 @@ then run `./install.sh --config FILE`. The installer writes them to `~/.config/c
 ## Profiles
 - When there is enough memory for them, the four original models get the original hand-tuned 4 GB profiles
   (`templates/profiles/`); the uabl template serves either uabl model in `manifests/models.tsv`.
+- Qwen4-35B-A3B has its own tuned profile, `templates/profiles/qwen4.conf.in`: 64K context, with the measurements
+  behind it in its comments and in `cartridges/bench/SUMMARY.md`. Its second file, a 10.7 GB n-gram table, stays on
+  disk and is read row by row (`lazy-mode on`). Files of a model after its first are listed in
+  `manifests/model-parts.tsv`; each model family has its chat template in `templates/chat/`.
 - Every other model, or less memory, gets a generated profile (`templates/generic.conf.in`):
   - full offload at 24K context when the model fits;
   - otherwise partial `n-gpu-layers` (or the CPU) at 16K context, the least that holds Pi's fixed prompt and a
     conversation.
 - Every profile bounds the server's host memory: `cache-ram` (llama.cpp's default prompt cache is 8 GiB) and
-  `ctx-checkpoints` (each checkpoint of Qwen3.5-4B's recurrent state is about 50 MiB), with `checkpoint-min-step 512`
+  `ctx-checkpoints` (each checkpoint of Qwen3.5-4B's recurrent state is about 50 MiB), with `checkpoint-min-step 1024`
   so the short one-off prompts of lookups and votes keep no checkpoint and the conversation stays in the cache.
   Tuned profiles (any profile with a `lora` line) always disable prompt caching (`no-cache-prompt`, `cache-ram 0`):
   reusing a cached prefix with a LoRA adapter can repeat an earlier answer.

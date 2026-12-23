@@ -30,3 +30,8 @@ t_render_profile_cpu_uses_physical_cores() { fake_root debian
   has "$out" "n-gpu-layers 0"; has "$out" "threads 2"; has "$out" "spec-type ngram-mod"; has "$out" "chat-template-file /M/profiles/qwen3.5.jinja"
   [ -z "$(grep -o '@[A-Z]*@' <<<"$out")" ]
   printf 'processor\t: 0\nprocessor\t: 1\n' >"$ENCY_ROOT/proc/cpuinfo"; eq "$(physical_cores)" 2; }
+t_part_rows() { local id; eq "$(part_rows nope)" ""       # every part names a model of the catalogue, and is pinned
+  for id in $(grep -v '^#' "$ENCY_REPO/manifests/model-parts.tsv" | cut -f1 | sort -u); do [ -n "$(cat_field "$id" 7)" ]
+    part_rows "$id" | awk -F'\t' '$2 !~ /^https:/ || length($3) != 64 { print "bad part " $1; exit 1 }'; done; }
+t_chat_template() { eq "$(chat_template a/Qwen4-35B-x.gguf)" qwen4.jinja; eq "$(chat_template Qwen3.5-4B-x.gguf)" qwen3.5.jinja
+  for id in $(cat_rows | cut -f1); do [ -f "$ENCY_REPO/templates/chat/$(chat_template "$(cat_field "$id" 7)")" ]; done; }
