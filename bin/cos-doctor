@@ -120,11 +120,11 @@ def check_server_key():
         add("BROKEN", "server key", f"{key_path} can be read by other users", f"chmod 600 {key_path}")
         return
     try:                                                    # a server started before the key existed runs without it
-        pid = open(os.path.join(QWEN_STATE, "pid")).read().strip()
-        argv = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
-    except OSError:
-        argv = None
-    if argv is not None and b"--api-key-file" not in argv:
+        pid = int(open(os.path.join(QWEN_STATE, "pid")).read().strip())
+    except (OSError, ValueError):
+        pid = 0
+    line = cosplat.command_line(pid) if pid > 0 else None
+    if line is not None and "--api-key-file" not in line.split():
         add("MISSING", "server key", "the running model server was started without it", "qwen-server restart")
     else:
         add("OK", "server key", "requests to the model server need it")

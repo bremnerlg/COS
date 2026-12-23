@@ -111,6 +111,16 @@ class CosplatTest(unittest.TestCase):
         self.assertFalse(cosplat.pid_alive(child_pid))
         self.assertEqual(cosplat.run_bounded([sys.executable, "-c", "raise SystemExit(3)"], 30), 3)
 
+    def test_command_line_shows_a_programs_flags(self):
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "--api-key-file", ODD_NAME])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        line = cosplat.command_line(p.pid)
+        self.assertIn("--api-key-file", line)
+        self.assertIn(ODD_NAME, line)
+        p.kill(); p.wait()
+        self.assertIsNone(cosplat.command_line(p.pid))
+
     def test_pids_by_program_finds_a_program_by_its_folder(self):
         """A program started from a folder is found by that folder's path, and not by another one."""
         if cosplat.WINDOWS:

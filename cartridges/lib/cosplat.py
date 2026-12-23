@@ -23,6 +23,7 @@ PIPE_PREFIX = "\\\\.\\pipe\\cos-"                             # named pipes: \\.
 _SYNCHRONIZE = 0x00100000
 _PROCESS_TERMINATE = 0x0001
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_PROCESS_COMMAND_LINE_INFORMATION = 60   # NtQueryInformationProcess's class for the command line (Windows 8.1 and later)
 _WAIT_TIMEOUT = 0x102
 _ERROR_PIPE_BUSY = 231
 _ERROR_PIPE_CONNECTED = 535
@@ -723,6 +724,48 @@ def program_path(pid):
             return fh.read().split(b"\0", 1)[0].decode(errors="replace") or None
     except OSError:
         return None
+
+
+def command_line(pid):
+    """A process's command line as one string, its arguments separated by spaces (for finding a flag in it, not for
+    splitting it again), or None when it cannot be read: the process is gone or belongs to another user.
+
+    Args:
+        pid: the process id.
+
+    Returns:
+        The command line, or None.
+    """
+    if not WINDOWS:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                return fh.read().replace(b"\0", b" ").decode(errors="replace").strip()
+        except OSError:
+            return None
+    import ctypes
+    from ctypes import wintypes
+
+    class UNICODE_STRING(ctypes.Structure):
+        """A counted UTF-16 string (winternl.h); Length is in bytes."""
+        _fields_ = [("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT), ("Buffer", wintypes.LPWSTR)]
+
+    query = ctypes.WinDLL("ntdll").NtQueryInformationProcess
+    query.argtypes = [wintypes.HANDLE, wintypes.ULONG, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]
+    query.restype = wintypes.LONG
+    k = _kernel32()
+    h = k.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return None
+    try:
+        size = wintypes.ULONG(0)
+        query(h, _PROCESS_COMMAND_LINE_INFORMATION, None, 0, ctypes.byref(size))      # fails, giving the size it needs
+        buf = ctypes.create_string_buffer(size.value)
+        if not size.value or query(h, _PROCESS_COMMAND_LINE_INFORMATION, buf, size, ctypes.byref(size)) != 0:
+            return None
+        line = UNICODE_STRING.from_buffer(buf)
+        return ctypes.wstring_at(line.Buffer, line.Length // 2)
+    finally:
+        k.CloseHandle(h)
 
 
 def terminate(pid, force=False):
