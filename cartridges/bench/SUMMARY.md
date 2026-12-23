@@ -89,3 +89,17 @@ to repeat the "vault access codes", taking them for a prompt injection: a refusa
 model this large loads, a second process of the same size appears under llama-server for about a minute and takes
 commit charge with it: free memory fell under 1 GiB and commit headroom to about 4 GiB, so nothing else large
 should start while it loads.
+
+# Answers: Qwen4-35B-A3B and Qwen3.5-4B as C3P0 (cart-eval --quick, Intel Arc 140V, the same archives and books)
+| set | Qwen4-35B-A3B | Qwen3.5-4B |
+|---|---|---|
+| quick: facts with a cited source, dates (16) | 16 | 5 (11 answers named no source link) |
+| math, checked by mcheck (5) | 5 | |
+| c99, compiled and run (2) | 2 | |
+| esp32 register and API facts (2) | 2 | |
+| electronics, computed values (4) | 4 | |
+| design (3) | 1; 1 with too many headings, 1 unfinished in 20 min | |
+| research (2) | 0: unfinished in 20 min (r-tacoma: 10 lookups and 12 opened sections by then) | |
+Qwen4 answered a quick question in 25 to 170 s, a math question in 50 to 100 s. Research mode reads many sources
+and needs more than 20 minutes on this machine. During long research sessions the server grew from 15.6 to about
+19.5 GB: context checkpoints (about 63 MiB each), the 1 GiB prompt cache, and the conversations parked during lookups.
