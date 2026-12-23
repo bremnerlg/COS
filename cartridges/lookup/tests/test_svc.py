@@ -1,11 +1,27 @@
 """svc: how the helper llama-servers (reranker, query embedder) are started."""
-import os, unittest
+import os, shutil, tempfile, unittest
 from unittest import mock
 
 from lk import conf, net, svc
+from lk.conf import cosplat
 
 
 class HelperArgv(unittest.TestCase):
+    def setUp(self):
+        self.llama = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, self.llama)
+        with open(os.path.join(self.llama, cosplat.exe("llama-server")), "wb") as f: f.write(b"the server")
+        p = mock.patch.object(conf, "LLAMA", self.llama); p.start(); self.addCleanup(p.stop)
+
+    def test_switching_the_model_leaves_the_helpers_running(self):
+        """qwen-server stops the programs whose path starts with LLAMA_DIR/llama; on Windows the helpers' must not."""
+        for link in (os.link, mock.Mock(side_effect=OSError)):                      # with hard links, and without
+            with mock.patch.object(svc.os, "link", link):
+                for _ in range(2): helper = svc.helper_server()
+            self.assertEqual(os.path.dirname(helper), self.llama)
+            with open(helper, "rb") as f: self.assertEqual(f.read(), b"the server")
+            if not cosplat.WINDOWS: return                                          # there the process gets another name
+            self.assertFalse(os.path.basename(helper).startswith("llama")); os.remove(helper)
+
     def test_gpu_helper_uses_the_chosen_device_and_no_prompt_cache(self):
         with mock.patch.object(conf, "LLAMA_DEVICE", "Vulkan1"):
             a = svc.llama_argv("m.gguf", 9932, ["--reranking"], True)
@@ -25,7 +41,6 @@ class HelperArgv(unittest.TestCase):
 
 class GpuRoom(unittest.TestCase):
     def test_need_grows_with_the_model_and_keeps_headroom(self):
-        import tempfile
         with tempfile.TemporaryDirectory() as d, mock.patch.object(conf, "MODELS", d):
             with open(os.path.join(d, "r.gguf"), "wb") as f: f.truncate(160 * 2**20)
             self.assertEqual(svc.gpu_need("r.gguf"), 160 + svc.RERANK_WORK_MIB + svc.SPARE_MIB)
@@ -47,7 +62,6 @@ class ConversationParked(unittest.TestCase):
         return calls, rm
 
     def lock(self):
-        import tempfile
         d = tempfile.mkdtemp()
         self.addCleanup(lambda: __import__("shutil").rmtree(d))
         return mock.patch.object(conf, "PARK_LOCK", os.path.join(d, "park.lock"))
@@ -92,7 +106,6 @@ class ConversationParked(unittest.TestCase):
 
 class AuthCache(unittest.TestCase):
     def test_the_server_key_is_cached_until_it_changes_or_disappears(self):
-        import tempfile
         with tempfile.TemporaryDirectory() as d:
             key = os.path.join(d, "server.key")
             with mock.patch.object(conf, "SERVER_KEY", key):
@@ -116,7 +129,6 @@ class PromptCache(unittest.TestCase):
             with open(os.path.join(profiles, f"{name}.conf"), "w") as f: f.write(conf_text)
 
     def test_lookup_cache_is_off_for_a_tuned_or_lora_profile_and_for_an_unknown_one(self):
-        import tempfile
         with tempfile.TemporaryDirectory() as d, mock.patch.object(conf, "HOME", d), \
              mock.patch.dict(os.environ, {k: v for k, v in os.environ.items() if k != "XDG_STATE_HOME"}, clear=True):
             svc.PARKED["now"] = True
@@ -132,7 +144,6 @@ class PromptCache(unittest.TestCase):
                 svc.PARKED["now"] = False
 
     def test_chat_requests_never_cache_when_a_lora_profile_is_active(self):
-        import tempfile
         from lk import llm
         bodies = []
         def post(port, path, body, timeout=300):

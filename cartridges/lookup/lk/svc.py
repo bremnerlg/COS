@@ -1,5 +1,5 @@
 """Start, stop and check the helper services (lookupd, reranker, query embedder) and the existing model server."""
-import json, os, subprocess, time
+import json, os, shutil, subprocess, time
 from contextlib import contextmanager
 
 from . import conf, net
@@ -106,11 +106,25 @@ def _cmdline(pid):
         return []
 
 
+def helper_server():
+    """The llama-server program the lookup's helpers run. On Windows, where a process is known by its program's path
+    alone, that is a second name for it, so that qwen-server, which stops every program of its folder that starts with
+    "llama", leaves the helpers running."""
+    server = os.path.join(conf.LLAMA, cosplat.exe("llama-server"))
+    if not cosplat.WINDOWS: return server
+    helper = os.path.join(conf.LLAMA, "lookup-server.exe")          # in the same folder, where its DLLs are
+    if not os.path.isfile(helper):
+        try: os.link(server, helper)
+        except FileExistsError: pass                                # another process made it
+        except OSError: shutil.copyfile(server, helper)             # a file system without hard links
+    return helper
+
+
 def llama_argv(model, port, extra, gpu):
     """A helper llama-server: no prompt cache (rerank and embedding requests never share a prompt, and the default
     cache reserves gigabytes of RAM); off the GPU it uses no device at all (CUDA_VISIBLE_DEVICES alone does not hide a
     Vulkan GPU, which then still takes memory and work)."""
-    argv = [os.path.join(conf.LLAMA, cosplat.exe("llama-server")), "-m", f"{conf.MODELS}/{model}", "-ngl", "99" if gpu else "0", "--host", "127.0.0.1", "--port", str(port),
+    argv = [helper_server(), "-m", f"{conf.MODELS}/{model}", "-ngl", "99" if gpu else "0", "--host", "127.0.0.1", "--port", str(port),
             "--cache-ram", "0"]
     if gpu and conf.LLAMA_DEVICE: argv += ["--device", conf.LLAMA_DEVICE]
     if not gpu: argv += ["--device", "none", "-t", "4"]
