@@ -324,8 +324,15 @@ def check_stray_archives(zims):
 def check_tools(devtools=False):
     """The programs that check answers, and access to serial ports for ESP32 boards. When Developer tools were not
     chosen in the installer, absent tools are OFF rather than problems."""
-    for name, why in (("gcc", "C checks"), ("ngspice", "circuit simulation"), ("nasm", "NASM-syntax x86 assembly"),
-                      ("cppcheck", "C static analysis")):
+    programs = [("ngspice", "circuit simulation"), ("nasm", "NASM-syntax x86 assembly"), ("cppcheck", "C static analysis")]
+    if cosplat.WINDOWS:                                         # C checks use Visual C++ there
+        import codebox
+        found = codebox.msvc()
+        if found: add("OK", "Visual C++", found[0])
+        else: add("OFF", "Visual C++", "not installed (C checks)")
+    else:
+        programs.insert(0, ("gcc", "C checks"))
+    for name, why in programs:
         path = shutil.which(name)
         if path: add("OK", name, path)
         elif devtools: add("MISSING", name, f"not installed ({why})", DEVTOOLS_FIX)

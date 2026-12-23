@@ -1,12 +1,14 @@
 # CI and releases.
 # Every push to main and every pull request runs the test suite on each distro family the installer supports
 # (tests/containers.sh, one job per image) and the extension and Python tests on the host (tests/ci_report.py annotates
-# each failing suite). On Windows it runs the platform layer, installer and training tests, installs with install.ps1
-# and asks the installed model a question through qwen-server and cos; the msi job builds the Windows installer
-# package (packaging/windows/cos.wxs) and installs and uninstalls it. A push to a windows-* branch runs the same jobs,
-# so Windows work is tested before it is merged. A pushed tag v* also builds the release: cos-<version>.tar.gz (the
-# tagged tree from git archive), cos-<version>-x64.msi and SHA256SUMS, checks that the unpacked tarball installs
-# without git, and publishes them on a GitHub Release. Tags with a "-" (v1.2.0-rc1) are marked as pre-releases.
+# each failing suite). On Windows it runs the same Python suites but the desktop's, installs with install.ps1, asks the
+# installed model a question through qwen-server and cos, checks the voice, and runs the extension tests; the
+# search-tools job compiles the library's search tools and indexes and searches a small archive with them; the msi job
+# builds the Windows installer package (packaging/windows/cos.wxs) and installs and uninstalls it. A push to a
+# windows-* branch runs the same jobs, so Windows work is tested before it is merged. A pushed tag v* also builds the
+# release: cos-<version>.tar.gz (the tagged tree from git archive), cos-<version>-x64.msi, the search tools
+# (lookup-tools-win-x64.zip) and SHA256SUMS, checks that the unpacked tarball installs without git, and publishes them
+# on a GitHub Release. Tags with a "-" (v1.2.0-rc1) are marked as pre-releases.
 # docs/INSTALL.md ("CI and releases") describes the process.
 name: ci
 
@@ -96,8 +98,8 @@ jobs:
             git ls-files --eol | grep 'w/crlf' | head; exit 1
           fi
       # the suites of the parts that run on Windows (docs/WINDOWS.md)
-      - name: Platform layer, installer and training tests
-        run: python tests/ci_report.py unittest cartridges/lib lib/cos_setup cartridges/train
+      - name: Python tests (platform layer, sandbox, voice, installer, lookup, training)
+        run: python tests/ci_report.py unittest cartridges/lib lib/cos_setup cartridges/lookup cartridges/train
       - name: Cache the test model
         uses: actions/cache@v6
         with:
@@ -107,14 +109,66 @@ jobs:
       - name: Install with install.ps1
         run: |
           python tests/ci_report.py run install.ps1 powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 \
-            -Yes -Backend cpu -Model core=skip,uabl=qwen35-2b-heretic-uabl
-      - name: The model answers through qwen-server and cos
+            -Yes -Backend cpu -Model core=skip,uabl=qwen35-2b-heretic-uabl -Voice
+      - name: The model answers through qwen-server and cos, and the voice is understood
         run: python tests/ci_report.py run "Windows smoke test" powershell -NoProfile -ExecutionPolicy Bypass -File tests/windows/smoke.ps1
-      # COS's Pi extensions under the Node and Pi install.ps1 installed; the step reports failures without failing
-      # the job, as some test files rely on Linux-only fakes (docs/WINDOWS.md)
-      - name: Extension tests
-        continue-on-error: true
+      - name: Extension tests, under the Node install.ps1 installed
         run: python tests/ci_report.py run "Windows extension tests" powershell -NoProfile -ExecutionPolicy Bypass -File tests/windows/extensions.ps1
+
+  search-tools:
+    name: Windows search tools
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: C:\vcpkg-cache
+    steps:
+      - uses: actions/checkout@v7
+      - id: pins
+        run: |
+          grep -E '^PYTHON_MIN=' manifests/versions.env >> "$GITHUB_OUTPUT"
+          sed -n 's/.*"builtin-baseline": "\([0-9a-f]*\)".*/BASELINE=\1/p' cartridges/lookup/src/vcpkg.json >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ steps.pins.outputs.PYTHON_MIN }}
+      # the compiled libraries (Xapian, libzim and theirs), which take most of the hour a first build needs
+      - uses: actions/cache@v6
+        with:
+          path: C:\vcpkg-cache
+          key: vcpkg-${{ hashFiles('cartridges/lookup/src/vcpkg.json') }}
+      # vcpkg at the commit vcpkg.json names, which fixes every library's version and source hash
+      - name: vcpkg
+        run: |
+          mkdir -p /c/vcpkg-cache
+          git init -q /c/cos-vcpkg
+          git -C /c/cos-vcpkg fetch -q --depth 1 https://github.com/microsoft/vcpkg.git "${{ steps.pins.outputs.BASELINE }}"
+          git -C /c/cos-vcpkg checkout -q FETCH_HEAD
+          cmd //c 'C:\cos-vcpkg\bootstrap-vcpkg.bat -disableMetrics'
+      - name: Build
+        run: |
+          cmake -B C:/cos-lookup -S cartridges/lookup/src -A x64 -DCMAKE_TOOLCHAIN_FILE=C:/cos-vcpkg/scripts/buildsystems/vcpkg.cmake \
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static-release -DVCPKG_HOST_TRIPLET=x64-windows-static-release
+          cmake --build C:/cos-lookup --config Release --parallel
+          cmake --install C:/cos-lookup --prefix C:/lookup-tools
+      - name: Index and search a small archive and a book
+        env:
+          LOOKUP_TOOLS: C:\lookup-tools
+        run: |
+          python -m pip install -q libzim==4.1.0
+          python tests/ci_report.py unittest cartridges/lookup
+      # the line to put in manifests/lookup-tools-windows.tsv once the file is published
+      - name: Pack
+        run: |
+          mkdir dist
+          (cd /c/lookup-tools && 7z a -tzip "$GITHUB_WORKSPACE/dist/lookup-tools-win-x64.zip" ./*.exe)
+          (cd dist && sha256sum lookup-tools-win-x64.zip)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: search-tools
+          path: dist/*.zip
+          retention-days: 7
 
   msi:
     name: Windows installer package
@@ -158,7 +212,7 @@ jobs:
   release:
     name: release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [distros, extensions, windows, msi]
+    needs: [distros, extensions, windows, search-tools, msi]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -180,8 +234,12 @@ jobs:
         with:
           name: msi
           path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: search-tools
+          path: dist
       - name: Checksums
-        run: (cd dist && sha256sum *.tar.gz *.msi > SHA256SUMS && cat SHA256SUMS)
+        run: (cd dist && sha256sum *.tar.gz *.msi *.zip > SHA256SUMS && cat SHA256SUMS)
       - name: Check the unpacked tarball installs without git
         run: |
           mkdir check

@@ -46,7 +46,7 @@ The mode's and packs' PROMPT.md are sent as hidden notes (CART_DOCTRINE=0 cos tu
 | ecalc ... | electronics calculator (Ohm, LED, dividers, RC/LC, E-series, dB, ADC) |
 | pyrun FILE.py / mcheck A B | sandboxed SymPy/NumPy/SciPy/NetworkX/Z3 scripts; maths answer equality |
 | vote "problem" | optional: re-solve a maths problem 4x with the model and report the majority (only on request) |
-Model-written code always runs inside a bubblewrap sandbox: no network, home folder hidden, time/memory limits.
+Model-written code always runs inside a sandbox (bubblewrap, or an AppContainer on Windows): no network, home folder hidden, time/memory limits.
 
 ## Your books
 Books live under the data folder chosen in the installer (LOOKUP_BOOKS in ~/.config/cos/env), in any subfolder and

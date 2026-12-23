@@ -166,6 +166,22 @@ class CosplatTest(unittest.TestCase):
         finally:
             listener.close()
 
+    @unittest.skipUnless(cosplat.WINDOWS, "a Unix socket queues its clients")
+    def test_a_client_waits_while_the_pipe_is_busy(self):
+        """A pipe with one end, which a client has taken: the next client waits until there is a second end."""
+        pipe = cosplat._PipeListener.__new__(cosplat._PipeListener)                 # without its thread, which adds ends at once
+        pipe.address = cosplat.ipc_address("busy-" + str(os.getpid()))
+        ends, clients = [pipe._instance(first=True)], []
+        clients.append(cosplat.ipc_connect(pipe.address, WAIT_SECONDS))
+        with self.assertRaises(OSError) as busy: cosplat.ipc_connect(pipe.address, 0.1)
+        self.assertEqual(busy.exception.winerror, cosplat._ERROR_PIPE_BUSY)
+        waiting = threading.Thread(target=lambda: clients.append(cosplat.ipc_connect(pipe.address, WAIT_SECONDS)))
+        waiting.start(); time.sleep(0.2); self.assertEqual(len(clients), 1)
+        ends.append(pipe._instance())
+        waiting.join(WAIT_SECONDS); self.assertEqual(len(clients), 2)
+        for client in clients: client.close()
+        for end in ends: cosplat._pipe_api().CloseHandle(end)
+
     @unittest.skipUnless(cosplat.WINDOWS, "consoles are a Windows matter")
     def test_programs_a_detached_program_starts_share_its_hidden_console(self):
         """A console program started from a background job gets the job's own console, so no window opens."""

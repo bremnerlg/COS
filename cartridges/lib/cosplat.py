@@ -266,16 +266,18 @@ def ipc_connect(address, timeout):
         f = s.makefile("rwb")
         s.close()                         # the file keeps the connection open
         return f
-    import io
+    import _winapi, io, msvcrt
     end = time.time() + timeout if timeout is not None else float("inf")
     while True:
-        try:
-            raw = open(address, "r+b", buffering=0)
-            return io.BufferedRWPair(raw, raw)
+        try:                               # not open(), which reports a busy pipe as "invalid argument"
+            handle = _winapi.CreateFile(address, _winapi.GENERIC_READ | _winapi.GENERIC_WRITE, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
         except OSError as e:
-            if getattr(e, "winerror", None) != _ERROR_PIPE_BUSY or time.time() > end:
+            if e.winerror != _ERROR_PIPE_BUSY or time.time() > end:
                 raise
             time.sleep(LOCK_POLL_SECONDS)
+            continue
+        raw = open(msvcrt.open_osfhandle(handle, os.O_RDWR | os.O_BINARY), "r+b", buffering=0)
+        return io.BufferedRWPair(raw, raw)
 
 
 class _SocketListener:

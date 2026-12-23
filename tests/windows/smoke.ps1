@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
     After install.ps1: the installed commands run as .exe programs, Node starts them by their extensionless paths the
-    way COS's Pi extensions do, qwen-server starts the model, cos gets an answer from it, and Pi has a bash.
+    way COS's Pi extensions do, qwen-server starts the model, cos gets an answer from it, the voice (when installed)
+    is understood, and Pi has a bash.
     Run by the windows job of .github/workflows/ci.yml (through tests/ci_report.py, which reports a failure).
 #>
 $ErrorActionPreference = "Stop"
@@ -32,6 +33,9 @@ if ($LASTEXITCODE -ne 0) { throw "Node could not start ~/.local/bin/qwen-server 
 $settings = Get-Content (Join-Path $HOME ".local\share\cos\agent\settings.json") -Raw | ConvertFrom-Json
 $gitBash = Join-Path $env:ProgramFiles "Git\bin\bash.exe"
 if (-not ((Test-Path $gitBash) -or ($settings.PSObject.Properties.Name -contains "shellPath"))) { throw "Pi has no bash" }
+
+# speech made by espeak-ng is recognized by whisper.cpp, and every voice renders (no microphone or speakers needed)
+if (Test-Path (Join-Path $bin "cos-voice.exe")) { Invoke-Checked "cos-voice" @("selftest") | Out-Null }
 
 Invoke-Checked "qwen-server" @("start") | Out-Null
 try {

@@ -40,6 +40,14 @@ class HelperArgv(unittest.TestCase):
 
 
 class GpuRoom(unittest.TestCase):
+    def test_built_in_graphics_use_free_ram_but_leave_some_to_the_system(self):
+        """A reranker on built-in graphics scored 24 passages in 0.25 s, against 6.2 s on the CPU (Core Ultra 7 258V)."""
+        with mock.patch.object(conf, "setting", return_value="igpu"):
+            for ram, free in ((12000, 12000 - svc.SHARED_SPARE_MIB), (3000, 0)):
+                with mock.patch.object(cosplat, "free_ram_mib", return_value=ram): self.assertEqual(svc.free_vram(), free)
+        with mock.patch.object(conf, "setting", return_value="cpu"), mock.patch.object(svc.subprocess, "run", side_effect=OSError):
+            self.assertEqual(svc.free_vram(), 0)
+
     def test_need_grows_with_the_model_and_keeps_headroom(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(conf, "MODELS", d):
             with open(os.path.join(d, "r.gguf"), "wb") as f: f.truncate(160 * 2**20)

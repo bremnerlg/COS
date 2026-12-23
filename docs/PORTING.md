@@ -6,10 +6,10 @@
 | Shell | bash ≥ 4.2; `install.sh` re-executes itself under bash | Uses no jq. Needs awk, sed, grep, tar, df, curl or wget, and Python 3.12+ (the installer's JSON/config merges and the trainer's own venv) |
 | GPU | NVIDIA: prebuilt CUDA 13 or 12 (driver only, no toolkit); CUDA from source with nvcc for older drivers; else Vulkan. Built-in graphics, Intel Arc, AMD: Vulkan. None: CPU | Devices come from sysfs; `llama-server --list-devices` confirms the chosen one after install, with fallback CUDA, then Vulkan, then CPU. Prebuilt builds are pinned by sha256 in `manifests/llama-assets.tsv` (x86_64; arm64 CPU, Vulkan and CUDA 13) |
 | Arch | x86_64 and aarch64 for Node; llama.cpp from source elsewhere | lookup's Makefile uses `-march=native`, so it is built on the target |
-| Sandbox | bubblewrap (Linux only) | Without bwrap, the Pi tools that run code fail closed |
+| Sandbox | bubblewrap on Linux; an AppContainer in a job object on Windows ([WINDOWS.md](WINDOWS.md#the-code-sandbox)) | Without a working sandbox, the Pi tools that run code fail closed |
 | Models | Every row in `manifests/models.tsv` is pinned by sha256 | The installer checks each downloaded model file against its manifest hash |
 | Kiwix | Newest dump picked from download.kiwix.org listings | Old dumps disappear, so installs are "same sources", not byte-identical |
-| Windows | Native, with `install.ps1` (see [WINDOWS.md](WINDOWS.md)) | Chat, the model server and the training command; the library, voice, sandbox and desktop tools are Linux only |
+| Windows | Native, with `install.ps1` (see [WINDOWS.md](WINDOWS.md)) | Everything but the desktop tools and the Developer tools; training adapters is not tested there |
 | Personal data | Never in the repo | auth.json, sessions, casebooks, eval runs, books and books-text are git-ignored |
 
 ## Not installed by the wizard

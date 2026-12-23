@@ -1,5 +1,8 @@
 # Voice: dictation and a robot voice in Pi
 
+This page describes voice on Linux. Windows has the same commands, keys, voices and settings, with
+[its own program](WINDOWS.md#voice).
+
 Voice is optional and off by default. The wizard asks two things:
 - **Voice on or off.** On gives both dictation and spoken replies. Off leaves Pi with no voice extension and no voice
   keys.

@@ -50,8 +50,13 @@ def start_lookupd():
     raise RuntimeError(f"lookupd did not start; see {LOG}/lookupd.log")
 
 
+SHARED_SPARE_MIB = 4096       # RAM left to the system when graphics built into the CPU take a helper
+
+
 def free_vram():
-    """Free memory on the first NVIDIA GPU in MiB, or 0 without nvidia-smi."""
+    """Free memory for the GPU in MiB: the RAM beyond SHARED_SPARE_MIB for graphics built into the CPU, which share it, else
+    what nvidia-smi reports; 0 when neither is known."""
+    if conf.setting("COS_TIER") == "igpu": return max(0, cosplat.free_ram_mib() - SHARED_SPARE_MIB)
     try:
         return int(subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5).stdout.split()[0])
     except Exception:
