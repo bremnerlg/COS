@@ -2,11 +2,16 @@
 setup_voice_cfg() { ENCY_CONFIG="$TMP/answers.env"; export ENCY_HOME="$HOME" ENCY_STATE="$TMP/state" ENCY_ENV="$TMP/env"
   for kv in "DATA_DIR=$TMP/data" VRAM_MIB=4096 BACKEND=cpu SLOT_core=qwen35-4b SLOT_fast=skip SLOT_abl=skip SLOT_uabl=skip KIWIX= \
     LOOKUP_BUILD=no VOICE=yes VOICE_MODEL=base VOICE_STT=auto; do kv_set "$ENCY_CONFIG" "${kv%%=*}" "${kv#*=}"; done; }
+# the basic system tools the engine finds on PATH under ev
+EV_TOOLS="bash env cat cp tr sed awk rm mkdir stat nproc grep timeout pgrep flock readlink dirname sleep head tail wc touch seq date printf"
+# ev_env: sets EV_ENV to the environment ev runs the engine in, making the tools folder on first use
+ev_env() { local t; if [ ! -d "$TMP/sys" ]; then mkdir -p "$TMP/sys"; for t in $EV_TOOLS; do ln -s "$(command -v "$t")" "$TMP/sys/$t"; done; fi
+  EV_ENV=(PATH="$TMP/bin:$TMP/sys" XDG_STATE_HOME="$TMP/state" VOICE_EARCONS=0 VOICE_DATA="$TMP/nodata"); }
 # ev ARGS...: run the engine with only $TMP/bin stubs and basic system tools on PATH (so real espeak-ng,
 # whisper-cli or superwhisper on this machine stay invisible), a private state folder and no earcons
-EV_TOOLS="bash env cat cp tr sed awk rm mkdir stat nproc grep timeout pgrep flock readlink dirname sleep head tail wc touch seq date printf"
-ev() { local t; if [ ! -d "$TMP/sys" ]; then mkdir -p "$TMP/sys"; for t in $EV_TOOLS; do ln -s "$(command -v "$t")" "$TMP/sys/$t"; done; fi
-  PATH="$TMP/bin:$TMP/sys" XDG_STATE_HOME="$TMP/state" VOICE_EARCONS=0 VOICE_DATA="$TMP/nodata" "$ENCY_REPO/bin/cos-voice" "$@"; }
+ev() { ev_env; env "${EV_ENV[@]}" "$ENCY_REPO/bin/cos-voice" "$@"; }
+# ev_detached ARGS...: ev in a session and process group of its own, as Pi starts the engine
+ev_detached() { ev_env; setsid env "${EV_ENV[@]}" "$ENCY_REPO/bin/cos-voice" "$@"; }
 unstub() { rm -f "$TMP/bin/$1"; }
 # fake_whisper TEXT: a whisper-cli and model that "hear" TEXT
 fake_whisper() { mkdir -p "$TMP/w"; printf '#!/usr/bin/env bash\nprintf "%%s\\n" "%s"\n' "$1" >"$TMP/w/whisper-cli"; chmod +x "$TMP/w/whisper-cli"
@@ -28,6 +33,19 @@ fake_rec() { stub rec 'for a; do case $a in *.wav) f=$a;; esac; done; b=${f%.wav
 # echo_whisper: a whisper-cli that hears the text a fake_rec segment starts with (a segment of pure noise hears nothing)
 echo_whisper() { mkdir -p "$TMP/w"; printf '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do [ "$1" = -f ] && head -n1 "$2" | tr -d "\\000"; shift; done\n' >"$TMP/w/whisper-cli"
   chmod +x "$TMP/w/whisper-cli"; : >"$TMP/w/model.bin"; export VOICE_WHISPER_DIR="$TMP/w" VOICE_MODEL="$TMP/w/model.bin"; }
+# capped_rec: a recorder whose first run hears "hello there" and then sound with no pause (a room louder than the
+# level), so its part grows until VOICE_MAX_SEG closes it; a restarted recorder hears silence until SIGINT
+capped_rec() { stub rec 'for a; do case $a in *.wav) f=$a;; esac; done; s=$(printf "%s001.wav" "${f%.wav}")
+  trap '"'"'exit 0'"'"' INT TERM
+  case "$f" in
+    *r001*) { printf "hello there\n"; head -c 3200 /dev/zero; } >"$s"
+            n=0; while [ $n -lt 600 ]; do head -c 3200 /dev/zero >>"$s"; sleep 0.1; n=$((n + 1)); done ;;
+    *) head -c 44 /dev/zero >"$s"; n=0; while [ $n -lt 600 ]; do sleep 0.1; n=$((n + 1)); done ;;
+  esac'; }
+# slow_whisper SECS: echo_whisper taking SECS to answer, with $TMP/w/busy there while it works
+slow_whisper() { echo_whisper
+  printf '#!/usr/bin/env bash\n: >"%s/w/busy"; sleep %s\nwhile [ $# -gt 0 ]; do [ "$1" = -f ] && head -n1 "$2" | tr -d "\\000"; shift; done\nrm -f "%s/w/busy"\n' \
+    "$TMP" "$1" "$TMP" >"$TMP/w/whisper-cli"; }
 # timed VAR CMD...: run CMD, store its output in VAR and the seconds it took in SECS
 timed() { local _s; _s=$(date +%s.%N); printf -v "$1" '%s' "$("${@:2}")"; SECS=$(awk -v a="$_s" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }'); }
 WAV() { [ -f "$TMP/a.wav" ] || head -c 20000 /dev/zero >"$TMP/a.wav"; echo "$TMP/a.wav"; }
@@ -193,6 +211,48 @@ t_ency_voice_listen_capped_segments_still_end() { echo_whisper; fake_rec; local 
   eq "$out" "check the capacitor. stop listening."
   awk -v s="$SECS" 'BEGIN { exit !(s < 3) }' || { echo "stop phrase took ${SECS}s"; return 1; }
   unset VOICE_SEGMENT VOICE_PAUSE VOICE_MAX_SEG; }
+
+t_ency_voice_listen_cancelled_through_its_process_group_stops_the_recorder() { echo_whisper; fake_rec; local leader
+  # Pi cancels a recording by signalling the process group cos-voice leads; the recorder must stop with it, not
+  # record on until --max where neither stop nor finish can reach it
+  ev_detached listen --stop key --max 60 >/dev/null 2>&1 &
+  for _ in $(seq 50); do [ -f "$TMP/state/cos-voice/rec.pid" ] && break; sleep 0.1; done
+  leader=$(cat "$TMP/state/cos-voice/listen.pid"); kill -TERM -- "-$leader"
+  for _ in $(seq 30); do pgrep -f "$TMP/bin/rec" >/dev/null || break; sleep 0.1; done
+  if pgrep -f "$TMP/bin/rec" >/dev/null; then pkill -f "$TMP/bin/rec"; echo "the recorder outlived its cancelled listen"; return 1; fi
+  unset VOICE_WHISPER_DIR VOICE_MODEL; }
+
+t_ency_voice_finish_between_two_recorders_ends_the_dictation() { capped_rec; slow_whisper 1; local p
+  # the first part is capped and transcribed before the recorder restarts: finish in that gap, with no recorder to
+  # stop, still ends the dictation there
+  VOICE_MAX_SEG=0.5 ev listen --stop key --max 30 >"$TMP/out" & p=$!
+  for _ in $(seq 50); do [ -f "$TMP/w/busy" ] && break; sleep 0.1; done
+  [ -f "$TMP/w/busy" ] || { echo "the capped part was never transcribed"; return 1; }
+  [ ! -f "$TMP/state/cos-voice/rec.pid" ] || { echo "a recorder runs while the capped part is transcribed"; return 1; }
+  ev finish
+  for _ in $(seq 40); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+  if kill -0 "$p" 2>/dev/null; then ev finish; wait "$p" || true; echo "finish between two recorders was lost"; return 1; fi
+  wait "$p"; eq "$(cat "$TMP/out")" "hello there"
+  [ ! -d "$TMP/state/cos-voice/seg/r002" ] || { echo "a recorder was started after finish"; return 1; }
+  unset VOICE_WHISPER_DIR VOICE_MODEL; }
+
+t_ency_voice_listen_keeps_to_max_after_a_capped_segment() { capped_rec; slow_whisper 1.5; local out
+  # capped at 0.4 s and transcribed for 1.5 s: the restarted recorder gets what is left of --max 3, not 3 s more
+  VOICE_MAX_SEG=0.5 timed out ev listen --stop key --max 3; eq "$out" "hello there"
+  awk -v s="$SECS" 'BEGIN { exit !(s < 4.2) }' || { echo "listen --max 3 took ${SECS}s"; return 1; }
+  unset VOICE_WHISPER_DIR VOICE_MODEL; }
+
+t_ency_voice_clear_and_delete_that_end_a_recording_only_on_their_own() { echo_whisper; fake_rec; local out
+  export VOICE_SEGMENT=0.2
+  # in phrase mode only a stop phrase ends it: after other words "delete that" belongs to the request ...
+  SEGS="the temp file in tmp, delete that.|stop listening." GAP=0.3 timed out ev listen --stop phrase
+  eq "$out" "the temp file in tmp, delete that. stop listening."
+  # ... while on its own it takes the last dictation back, and "scratch that" drops this one wherever it ends a part
+  SEGS="Delete that.|never heard" GAP=0.3 timed out ev listen --stop phrase; eq "$out" "Delete that."
+  SEGS="Clear that|never heard" GAP=0.3 timed out ev listen --stop phrase; eq "$out" "Clear that"
+  SEGS="turn on the LED, scratch that.|never heard" GAP=0.3 timed out ev listen --stop phrase
+  eq "$out" "turn on the LED, scratch that."
+  unset VOICE_SEGMENT VOICE_WHISPER_DIR VOICE_MODEL; }
 
 t_ency_voice_listen_skips_an_unreadable_segment() { fake_rec; mkdir -p "$TMP/w"; local out rc
   # a whisper-cli that cannot read a segment starting with BAD (a recording cut off by a restart of the recorder)

@@ -301,7 +301,8 @@ export function describeCode(lang: string, lines: number): string {
   return name ? `Code block, ${n} of ${name}.` : `Code block, ${n}.`;
 }
 
-const SCRATCH_PHRASES = ["scratch that", "clear that", "delete that"];
+const SCRATCH_PHRASES = ["scratch that", "clear that", "delete that"];   // alone: take the last dictation back
+const UNDO_PHRASE = "scratch that";        // after other words: drop this dictation ("delete that" is a request then)
 const STOP_PHRASES = ["stop listening", "stop conversation", "goodbye"];
 const SEND_PHRASES = ["send it", "send that"];
 const anyOf = (phrases: string[]) => `(${phrases.join("|")})`;
@@ -310,15 +311,16 @@ const endingWith = (phrases: string[]) => new RegExp(`^(.*?)[,.\\s]*\\b${anyOf(p
 
 const TRAILING_PUNCTUATION = /[.!?,\s]+$/;
 const SCRATCH_ALONE = new RegExp(`^${anyOf(SCRATCH_PHRASES)}$`);
-const ENDS_WITH_SCRATCH = new RegExp(`\\b${anyOf(SCRATCH_PHRASES)}$`);
+const ENDS_WITH_SCRATCH = new RegExp(`\\b${UNDO_PHRASE}$`);
 const ENDS_WITH_STOP = endingWith(STOP_PHRASES);
 const ENDS_WITH_SEND = endingWith(SEND_PHRASES);
 
 export type SpokenCommand = { text: string; action: "send" | "clear" | "drop" | "stop" | null };
 
 /** Voice commands said at the end of (or instead of) a dictated prompt: the phrases that end a recording in cos-voice
- * (ends_with_stop). "scratch that" alone takes the last dictation back ("clear"); after other words it drops only
- * this dictation ("drop"). */
+ * (ends_with_stop). "scratch that", "clear that" or "delete that" alone takes the last dictation back ("clear").
+ * After other words only "scratch that" is a command, dropping this dictation ("drop"): "the file in /tmp, delete
+ * that" is a request. */
 export function spokenCommand(transcript: string): SpokenCommand {
   const t = transcript.trim();
   const bare = t.replace(TRAILING_PUNCTUATION, "").toLowerCase();

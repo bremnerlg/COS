@@ -57,7 +57,8 @@ SELFTEST_TEXT="the quick brown fox jumps over the lazy dog"
 
 have() { command -v "$1" >/dev/null 2>&1; }
 err()  { printf 'cos-voice: %s\n' "$*" >&2; }
-alive() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
+# alive FILE: the pid file names a running process (it may go between the test and the read: a listen ending)
+alive() { [ -f "$1" ] && kill -0 "$(cat "$1" 2>/dev/null)" 2>/dev/null; }
 # drop_pid FILE PID: remove a pid file only while it still names PID (a newer recording may have written its own)
 drop_pid() { [ "$(cat "$1" 2>/dev/null)" != "$2" ] || rm -f "$1"; }
 
@@ -212,11 +213,16 @@ beep() {
   esac
 }
 
+# the recorder's time limit. --foreground keeps timeout and the recorder in cos-voice's process group: Pi cancels a
+# recording by signalling that group, and without it timeout moves itself and the recorder into a group of their own,
+# where they record on until the limit, out of reach of finish and stop (whose pid file is gone by then)
+REC_TIMEOUT=(timeout --foreground -s INT)
+
 # record WAV MAX: one recording without sox, until finish or MAX seconds
 record() {
   local wav=$1 max=$2 rpid rc=0 log="$STATE/rec.err"
-  if have pw-record; then timeout -s INT "$max" pw-record --rate 16000 --channels 1 --format s16 "$wav" 2>"$log" &
-  elif have arecord; then timeout -s INT "$max" arecord -q -f S16_LE -r 16000 -c 1 "$wav" 2>"$log" &
+  if have pw-record; then "${REC_TIMEOUT[@]}" "$max" pw-record --rate 16000 --channels 1 --format s16 "$wav" 2>"$log" &
+  elif have arecord; then "${REC_TIMEOUT[@]}" "$max" arecord -q -f S16_LE -r 16000 -c 1 "$wav" 2>"$log" &
   else err "no recorder: install sox (rec), pipewire (pw-record) or alsa-utils (arecord)"; return 3; fi
   rpid=$!; echo "$rpid" >"$STATE/rec.pid"
   wait "$rpid" || rc=$?
@@ -233,12 +239,17 @@ rec_failed() {
   err "recording failed (exit $1): $(tail -n 2 "$2" | tr '\n' ' ')check the microphone"
 }
 
-# the phrases that end a recording; Pi's voice extension (speech-text.ts, spokenCommand) acts on the same ones
-STOP_PHRASES='stop listening|stop conversation|goodbye|send it|send that|scratch that|clear that|delete that'
-# ends_with_stop TEXT: the text ends with a stop phrase, as a whole word
+# the phrases that end a recording; Pi's voice extension (speech-text.ts, spokenCommand) acts on the same ones.
+# STOP_PHRASES end it wherever they end a part. ALONE_PHRASES take the last dictation back, so they end it only when
+# they are all that was said: after other words they are part of the request ("the file in /tmp, delete that")
+STOP_PHRASES='stop listening|stop conversation|goodbye|send it|send that|scratch that'
+ALONE_PHRASES='clear that|delete that'
+# bare_words TEXT: the text in lower case, without the spaces and punctuation around it
+bare_words() { printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/^[[:space:][:punct:]]+//; s/[[:space:][:punct:]]+$//'; }
+# ends_with_stop PART ALL: the part just transcribed ends with a stop phrase, as a whole word, or ALL (everything said
+# so far) is one of ALONE_PHRASES
 ends_with_stop() {
-  printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[[:space:][:punct:]]+$//' \
-    | grep -qE "(^|[^a-z])($STOP_PHRASES)\$"
+  bare_words "$1" | grep -qE "(^|[^a-z])($STOP_PHRASES)\$" || bare_words "$2" | grep -qxE "$ALONE_PHRASES"
 }
 
 # size_of FILE: bytes, 0 when missing
@@ -251,18 +262,23 @@ MIN_SPEECH=9644
 # recording ends only the last, short segment is left. MODE says what ends it (see VOICE_STOP); finish, MAX seconds
 # in total, and WAIT seconds with nothing said always do. Prints the transcript. A segment that runs past
 # VOICE_MAX_SEG seconds without sox hearing a pause (the room is louder than the level) is closed and the recorder
-# restarted, so the stop phrase keeps being looked for.
+# restarted, so the stop phrase keeps being looked for; the restarted recorder gets only what is left of MAX, and a
+# finish or stop that comes while the closed segment is transcribed (no recorder runs then) ends the recording.
 listen_segments() {
-  local max=$1 wait=$2 mode=$3 dir="$STATE/seg" run=0 k=1 cur next rpid rrc=0 text="" t heard=0 start gap="" sz capped=0 bad=0
-  local log="$STATE/rec.err" wait_us hold_us cap_bytes first
-  wait_us=$(usecs "$wait"); hold_us=$(usecs "$VOICE_PAUSE" "$VOICE_SEGMENT")
+  local max=$1 wait=$2 mode=$3 dir="$STATE/seg" run=0 k=1 cur next rpid rrc=0 text="" t heard=0 start="" gap="" sz capped=0 bad=0
+  local log="$STATE/rec.err" max_us wait_us hold_us cap_bytes first
+  max_us=$(usecs "$max"); wait_us=$(usecs "$wait"); hold_us=$(usecs "$VOICE_PAUSE" "$VOICE_SEGMENT")
   cap_bytes=$(awk -v s="$VOICE_MAX_SEG" 'BEGIN { printf "%d", s * 32000 }')
   rm -rf "$dir"; mkdir -p "$dir"; : >"$log"
   first="$dir/r001/s001.wav"
   start_rec() {
-    local rdir; run=$((run + 1)); k=1; rec_ended=""; capped=0; gap=""
+    local rdir secs=$max left; run=$((run + 1)); k=1; rec_ended=""; capped=0; gap=""
     rdir="$dir/r$(printf '%03d' "$run")"; mkdir -p "$rdir"
-    timeout -s INT "$max" rec -q -c 1 -r 16000 -b 16 "$rdir/s.wav" \
+    if [ -n "$start" ]; then                                           # a restart: what is left of MAX, at least 1 ms
+      left=$(( max_us - (${EPOCHREALTIME//[!0-9]/} - start) )); [ "$left" -ge 1000 ] || left=1000
+      printf -v secs '%d.%06d' $((left / 1000000)) $((left % 1000000))
+    fi
+    "${REC_TIMEOUT[@]}" "$secs" rec -q -c 1 -r 16000 -b 16 "$rdir/s.wav" \
       silence 1 "$VOICE_ONSET" "$VOICE_LEVEL" 1 "$VOICE_SEGMENT" "$VOICE_LEVEL" : newfile : restart 2>>"$log" &
     rpid=$!; echo "$rpid" >"$STATE/rec.pid"
   }
@@ -278,15 +294,17 @@ listen_segments() {
         # recorder) is skipped; three in a row mean recognition itself is broken
         if t=$(transcribe "$cur"); then bad=0; else t=""; bad=$((bad + 1)); [ "$bad" -lt 3 ] || { stop_rec; return 1; }; fi
         [ -z "$t" ] || { text="${text:+$text }$t"; heard=1; }
-        if [ "$mode" != key ] && [ -n "$t" ] && ends_with_stop "$t"; then break; fi
+        if [ "$mode" != key ] && [ -n "$t" ] && ends_with_stop "$t" "$text"; then break; fi
       fi
       if ! kill -0 "$rpid" 2>/dev/null; then                            # finish, --max, or a capped segment
         if [ -e "$next" ]; then k=$((k + 1)); continue; fi               # segments recorded while transcribing
-        if [ "$capped" != 1 ] || elapsed "$start" "$(usecs "$max")"; then break; fi
+        if [ "$capped" != 1 ] || asked_to_end || elapsed "$start" "$max_us"; then break; fi
         start_rec; continue
       fi
       k=$((k + 1)); continue
     fi
+    # asked to end while the last recorder was being replaced: this one has not been told
+    if asked_to_end; then stop_rec; continue; fi
     sz=$(size_of "$cur")
     if [ "$sz" -le 44 ]; then                                            # nothing in the current segment yet
       if [ "$heard" = 0 ] && elapsed "$start" "$wait_us"; then break; fi
@@ -303,6 +321,8 @@ listen_segments() {
 # helpers of listen_segments (they share its variables)
 rec_done() { [ -z "${rec_ended:-}" ] || return 0; rec_ended=1; wait "$rpid" 2>/dev/null || rrc=$?; drop_pid "$STATE/rec.pid" "$rpid"; [ -f "$STATE/cancel" ] || [ "${capped:-}" = 1 ] || beep stop >&2; }
 stop_rec() { kill -0 "$rpid" 2>/dev/null && kill -INT "$rpid" 2>/dev/null; rec_done; }
+# asked_to_end: stop was asked for (the cancel flag), or finish found no recorder to stop (the finish flag)
+asked_to_end() { [ -f "$STATE/finish" ] || [ -f "$STATE/cancel" ]; }
 # usecs A [B]: A - B seconds, in whole microseconds
 usecs() { awk -v a="$1" -v b="${2:-0}" 'BEGIN { printf "%d\n", (a - b) * 1000000 }'; }
 # elapsed SINCE USECS: at least USECS microseconds have passed since SINCE, a ${EPOCHREALTIME//[!0-9]/} stamp
@@ -322,8 +342,8 @@ listen() {
   case "$mode" in pause|phrase|key) ;; *) err "listen: --stop must be pause, phrase or key"; return 2 ;; esac
   [ "$(stt_backend)" != none ] || { err "$(no_stt)"; return 2; }
   if alive "$STATE/listen.pid"; then err "already listening (cos-voice finish to stop)"; return 4; fi
-  echo $$ >"$STATE/listen.pid"; rm -f "$STATE/cancel"
-  trap '[ "$(cat "$STATE/listen.pid" 2>/dev/null)" != $$ ] || rm -f "$STATE/listen.pid" "$STATE/rec.pid"' EXIT
+  echo $$ >"$STATE/listen.pid"; rm -f "$STATE/cancel" "$STATE/finish"
+  trap '[ "$(cat "$STATE/listen.pid" 2>/dev/null)" != $$ ] || rm -f "$STATE/listen.pid" "$STATE/rec.pid" "$STATE/finish"' EXIT
   beep start
   if have rec; then
     [ "$wait" != 0 ] || wait=$max
@@ -343,7 +363,13 @@ listen() {
   printf '%s\n' "$text"
 }
 
-finish() { alive "$STATE/rec.pid" && kill -INT "$(cat "$STATE/rec.pid")" 2>/dev/null; return 0; }
+# finish: end the recording, which is then transcribed. A listen between two recorders (a capped segment being
+# transcribed) has none to stop: the finish flag ends it before it starts the next one
+finish() {
+  if alive "$STATE/rec.pid"; then kill -INT "$(cat "$STATE/rec.pid" 2>/dev/null)" 2>/dev/null || true
+  elif alive "$STATE/listen.pid"; then touch "$STATE/finish"; fi
+  return 0
+}
 
 # kill_tree PID: a process and all its descendants
 kill_tree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done; kill "$1" 2>/dev/null || true; }

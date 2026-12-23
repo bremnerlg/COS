@@ -64,7 +64,12 @@ before(async () => {
   writeFileSync(bin, `#!/usr/bin/env bash
 echo "$*" >>"${log}"
 case "$1" in
-  listen) if [ -e "${home}/childlisten" ]; then sleep 30 & echo $! > "${home}/listen-child.pid"; wait; exit 0; fi
+  listen) if [ -e "${home}/lockedlisten" ]; then     # cos-voice's lock: one listen at a time, let go as it exits
+            [ ! -e "${home}/listen.lock" ] || { echo "already listening (cos-voice finish to stop)" >&2; exit 4; }
+            case "$*" in *"--wait 600"*) : >"${home}/listen.lock"
+              trap 'sleep 0.3; rm -f "${home}/listen.lock"; exit 143' TERM; sleep 30 & wait; exit 0 ;; esac
+          fi
+          if [ -e "${home}/childlisten" ]; then sleep 30 & echo $! > "${home}/listen-child.pid"; wait; exit 0; fi
           [ -n "\${VOICE_CONTEXT:-}" ] && cp "\$VOICE_CONTEXT" "${home}/context.seen"
           [ ! -e "${home}/slowlisten" ] || sleep 1
           if [ -s "${heard}.queue" ]; then l=$(head -1 "${heard}.queue"); sed -i 1d "${heard}.queue"
@@ -121,6 +126,19 @@ test("'send it' sends the prompt box plus the dictation", async () => {
   await until(() => sent.length > 0);
   assert.deepEqual(sent[0], { text: "about resistors: what is Ohm's law", opts: undefined });
   assert.equal(editor, "");
+});
+
+test("a dictation ending in 'scratch that' is dropped with a notice; after words, 'delete that' is part of it", async () => {
+  editor = "";
+  writeFileSync(heard, "turn on the LED, scratch that.\n");
+  await shortcuts.get("alt+v")!(ctx);
+  await until(() => notes.at(-1) === 'dictation dropped ("scratch that")');
+  assert.equal(editor, "");
+  writeFileSync(heard, "the temp file you made in /tmp, delete that.\n");
+  await shortcuts.get("alt+v")!(ctx);
+  await until(() => editor !== "");
+  assert.equal(editor, "the temp file you made in /tmp, delete that.");
+  editor = "";
 });
 
 test("a typed prompt, alt+s and Esc stop the voice; with nothing playing nothing is stopped", async () => {
@@ -215,6 +233,24 @@ test("typing a prompt mid-reply silences the rest of that run; the next run spea
   await until(() => said().includes("You are welcome."));
   assert.ok(!said().some((x) => x.includes("ification")));
   assert.ok(!said().includes("The rest of the old reply."));
+});
+
+test("a prompt typed mid-reply that Pi steers into the same run is answered aloud", async () => {
+  await commands.get("voice")!.handler("on", ctx);
+  idleNow = false;
+  try {
+    await emit("agent_start");
+    await emit("message_start", { message: { role: "assistant" } });
+    await emit("message_update", { assistantMessageEvent: text("Capacitors store charge, and the") });
+    await emit("input", { source: "interactive", text: "what about inductors?", streamingBehavior: "steer" });
+    await emit("message_update", { assistantMessageEvent: text("ir energy is half C V squared. ") });
+    await emit("message_end", { message: { role: "assistant" } });
+    await emit("message_start", { message: { role: "user" } });     // the run's next turn starts with the prompt,
+    await emit("message_end", { message: { role: "user" } });       // without another agent_start
+    await reply(text("Inductors store energy in their magnetic field.\n"));
+    await until(() => said().includes("Inductors store energy in their magnetic field."));
+    assert.ok(!said().some((x) => x.includes("half C V squared")));
+  } finally { idleNow = true; }
 });
 
 test("interrupting a spoken reply by dictating silences the rest of the run", async () => {
@@ -312,7 +348,7 @@ test("with the wake word on, only phrases that call the assistant by name are se
   await v.handler("wake on", ctx);
   await until(() => sent.length > before);
   assert.deepEqual(sent.slice(before).map((x) => x.text), ["what time is it?"]);
-  assert.ok(calls().some((c) => c.startsWith("listen --stop pause --wait 600")));
+  assert.ok(calls().includes("listen --stop pause --wait 600 --max 600"));    // one recording lasts the whole wait
   assert.match(readFileSync(join(home, "context.seen"), "utf8"), /^Skynet, Sky Net\. /);   // whisper is primed with the name
   // the name alone: a beep, then the request is dictated and sent
   writeFileSync(heard + ".queue", "Hey Skynet.\nRead the log\n");
@@ -381,6 +417,26 @@ test("cancelling wake kills the recorder's child processes too", async () => {
   await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 2500);
   rmSync(join(home, "childlisten"));
   rmSync(join(home, "listen-child.pid"), { force: true });
+});
+
+test("alt+v while the wake word listens waits for that recording to end, so the dictation is not refused", async () => {
+  const v = commands.get("voice")!;
+  const lock = join(home, "listen.lock");
+  writeFileSync(heard, "dim the lights\n"); writeFileSync(heard + ".queue", "");
+  writeFileSync(join(home, "lockedlisten"), "");
+  editor = "";
+  try {
+    await v.handler("wake on", ctx);
+    await until(() => existsSync(lock));                              // the wake recording holds the lock
+    await shortcuts.get("alt+v")!(ctx);
+    await until(() => editor !== "" || notes.some((n) => n.startsWith("already listening")));
+    assert.equal(editor, "dim the lights");
+  } finally {
+    await v.handler("wake off", ctx);
+    await until(() => !existsSync(lock));
+    rmSync(join(home, "lockedlisten"));
+    writeFileSync(heard, ""); editor = "";
+  }
 });
 
 test("a failed wake recording is tried again; a missing recognizer turns the wake word off", async () => {
