@@ -27,9 +27,14 @@ the volume) counts as the run's answer.
 """
 import json, os, re, shutil, subprocess, sys, time
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir, "lib"))
+import cosplat  # noqa: E402
+
 HOME = os.path.expanduser("~")
 C = os.path.join(HOME, ".local/share/cartridges")
 BIN = os.path.join(C, "bin")
+COS = os.path.join(HOME, ".local/bin", cosplat.exe("cos"))
+QWEN_SERVER = os.path.join(HOME, ".local/bin", cosplat.exe("qwen-server"))
 MODES = ["quick", "research", "design", "math", "coding"]
 PACKS = ["c99", "asm-x86", "asm-riscv", "asm-xtensa", "electronics"]
 MODULES = PACKS + MODES                                  # eval sets: a pack's in packs/<id>/, a mode's in <id>/
@@ -43,7 +48,7 @@ def load_items(mods, quick, ids, evset="core"):
     for m in mods:
         f = os.path.join(module_dir(C, m), "evals", f"{evset}.jsonl")
         if not os.path.exists(f): continue
-        for line in open(f):
+        for line in open(f, encoding="utf8"):
             if not line.strip(): continue
             it = json.loads(line); it["module"] = m
             if quick and not it.get("quick"): continue
@@ -57,7 +62,7 @@ def parse_events(path):
     """(final reply, tool calls, searches, output tokens, context tokens) of one run's Pi events; the desktop's
     instant reply is the final reply when the model wrote none"""
     final, tools, searches, out_tok, last_total, instant = "", 0, 0, 0, 0, ""
-    for line in open(path, errors="replace"):
+    for line in open(path, encoding="utf8", errors="replace"):
         try: e = json.loads(line)
         except Exception: continue
         if e.get("type") == "tool_execution_start":
@@ -95,7 +100,7 @@ def parse_number(s):
     return v
 
 def sh(cmd, cwd=None, timeout=300):
-    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout)
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, encoding="utf8", errors="replace", timeout=timeout)
     return p.returncode, p.stdout + p.stderr
 
 def check(it, wd, final):
@@ -120,12 +125,12 @@ def check(it, wd, final):
             if v is None: return False, f"no number in {ans[:60]!r}", ans
             ok = abs(v - ck["value"]) <= ck.get("rtol", 0.01) * abs(ck["value"])
             return ok, f"got {v:g} want {ck['value']:g}", ans
-        _, out = sh([os.path.join(BIN, "mcheck"), ans, ck["expected"]], timeout=60)
+        _, out = sh([os.path.join(BIN, cosplat.exe("mcheck")), ans, ck["expected"]], timeout=60)
         return out.strip().startswith("EQUAL"), f"answer={ans[:60]!r} mcheck: {out.strip()[:40]}", ans
     f = os.path.join(wd, ck["file"])
     if not os.path.exists(f): return False, f"{ck['file']} was not written", ""
     if t == "c_func":
-        _, out = sh([os.path.join(BIN, "crun"), f, os.path.join(edir, ck["test"])])
+        _, out = sh([os.path.join(BIN, cosplat.exe("crun")), f, os.path.join(edir, ck["test"])])
         return "RAN: exit code 0" in out, out.strip().splitlines()[-1][:120] if out.strip() else "no output", ""
     if t == "asm_func":
         _, out = sh([os.path.join(BIN, "asm-run"), ck["arch"], f, os.path.join(edir, ck["test"])])
@@ -205,17 +210,17 @@ def main(a):
         secs = None
         if not recheck:
             # never start an item while the server is still busy (a killed run's request must not delay the next item)
-            subprocess.run([os.path.join(HOME, ".local/bin/qwen-server"), "idle", "120"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run([QWEN_SERVER, "idle", "120"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             t0 = time.time()
             try:
                 with open(ev, "w") as fo, open(os.devnull) as fi:
-                    subprocess.run([os.path.join(HOME, ".local/bin/cos"), *extra, "--mode", "json", it["prompt"]],
+                    subprocess.run([COS, *extra, "--mode", "json", it["prompt"]],
                                    cwd=wd, stdin=fi, stdout=fo, stderr=subprocess.DEVNULL, timeout=tmo,
                                    env={**os.environ, "CART_NO_CASEBOOK": "1"})
             except subprocess.TimeoutExpired:
                 # the run was killed; make sure its generation is gone before the next item
-                if subprocess.run([os.path.join(HOME, ".local/bin/qwen-server"), "idle", "15"]).returncode != 0:
-                    subprocess.run([os.path.join(HOME, ".local/bin/qwen-server"), "restart"], stdout=subprocess.DEVNULL)
+                if subprocess.run([QWEN_SERVER, "idle", "15"]).returncode != 0:
+                    subprocess.run([QWEN_SERVER, "restart"], stdout=subprocess.DEVNULL)
             secs = round(time.time() - t0, 1)
         if recheck: secs = prev.get(it["id"], secs)
         final, tools, searches, out_tok, ctx = parse_events(ev) if os.path.exists(ev) else ("", 0, 0, 0, 0)
