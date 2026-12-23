@@ -390,6 +390,8 @@ class Installer(unittest.TestCase):
         self.assertEqual(got, {**saved, "backend": "cpu", "slots": {"core": "skip", "uabl": "qwen35-2b-heretic-uabl"},
                                "archives": ["ee", "so", "ham"], "books": "", "index": False, "voice": True})
         self.assertEqual(given, {"slots", "archives", "books", "index", "voice"})
+        got, _ = choose(saved, model=["core = qwen35-4b, uabl=qwen35-2b-heretic-uabl,"], archives=["ee, so ,"])  # as typed
+        self.assertEqual((got["slots"], got["archives"]), ({"core": "qwen35-4b", "uabl": "qwen35-2b-heretic-uabl"}, ["ee", "so"]))
         for wrong in ({"model": ["nope=x"]}, {"books": os.path.join(self.tmp, "no such folder")}):
             with self.assertRaises(SystemExit): choose({}, **wrong)
 

@@ -606,13 +606,13 @@ def choices(saved, args, home):
     for name in ("data", "books"):
         if name in given: out[name] = os.path.abspath(os.path.expanduser(getattr(args, name))) if getattr(args, name) else ""
     if out["books"] and not os.path.isdir(out["books"]): sys.exit(f"--books: there is no folder {out['books']}")
-    if "archives" in given: out["archives"] = [k for item in args.archives for k in item.split(",") if k]
+    if "archives" in given: out["archives"] = [k.strip() for item in args.archives for k in item.split(",") if k.strip()]
     for name in ("index", "voice"):
         if name in given: out[name] = getattr(args, name)
     for pair in args.model:
         given.add("slots")
-        for item in pair.split(","):
-            slot, _, model_id = item.partition("=")
+        for item in (i.strip() for i in pair.split(",") if i.strip()):
+            slot, _, model_id = (part.strip() for part in item.partition("="))
             if slot not in SLOTS or not model_id: sys.exit(f"--model: SLOT=ID with SLOT one of {', '.join(SLOTS)}")
             out["slots"][slot] = model_id
     return out, given

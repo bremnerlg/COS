@@ -132,7 +132,7 @@ $ramMib = [int64]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1
 
 $arguments = @("-X", "utf8", $Setup, "install", "--repo", $Repo, "--cores", $cores, "--ram-mib", $ramMib, "--backend", $Backend)
 foreach ($m in $Model) { $arguments += @("--model", $m) }
-foreach ($s in ($Skip -split ",")) { $arguments += @("--skip", $s) }
+foreach ($s in ($Skip -split ",")) { if ($s.Trim()) { $arguments += @("--skip", $s.Trim()) } }   # "files, voice" as typed
 # --name=value: Windows PowerShell drops an argument that is an empty string of its own
 if ($PSBoundParameters.ContainsKey("Data")) { $arguments += "--data=$Data" }
 if ($PSBoundParameters.ContainsKey("Books")) { $arguments += "--books=$Books" }
