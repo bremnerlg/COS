@@ -1,6 +1,6 @@
 """cos-voice on Windows (winvoice): when a recording ends and what is transcribed, with made-up sound and a recognizer
 that knows its answers; and the whole chain with the real programs where they are installed."""
-import array, math, os, shutil, subprocess, sys, tempfile, unittest, wave
+import array, math, os, shutil, subprocess, sys, tempfile, threading, unittest, wave
 from unittest import mock
 
 LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -135,6 +135,21 @@ class Words(unittest.TestCase):
         with open(winvoice.state("say.pid"), "w") as f: f.write(str(os.getpid()))        # left by a speaker long gone
         self.assertEqual(winvoice.stop(), 0)
         self.assertFalse(os.path.exists(winvoice.state("cancel")))
+
+
+class Transcribing(unittest.TestCase):
+    def test_a_recognizer_that_cannot_start_is_reported_and_never_blocks(self):
+        """Any failure of a part, not only a VoiceError, is counted; enough of them in a row is the error take() gives."""
+        d = tempfile.mkdtemp(prefix="voice é "); self.addCleanup(shutil.rmtree, d)
+        with mock.patch.object(winvoice, "STATE", d), \
+             mock.patch.object(winvoice, "transcribe", side_effect=FileNotFoundError("whisper-cli.exe")):
+            transcriber = winvoice.Transcriber(); self.addCleanup(transcriber.close)
+            for _ in range(winvoice.BAD_IN_A_ROW): transcriber.put([b"\0\0" * 160])
+            done = threading.Thread(target=transcriber.wait, daemon=True); done.start(); done.join(10)
+            self.assertFalse(done.is_alive())
+            with self.assertRaises(winvoice.VoiceError) as e: transcriber.take()
+            self.assertIn("whisper-cli.exe", str(e.exception))
+            self.assertEqual(os.listdir(transcriber.folder), [])
 
 
 class Started(unittest.TestCase):

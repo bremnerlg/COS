@@ -242,10 +242,12 @@ class Transcriber:
             path = self.parts.get()
             text = ""
             try: text, self.bad = transcribe(path), 0
-            except VoiceError as e:                          # one unreadable part is skipped
-                self.bad += 1
-                if self.bad >= BAD_IN_A_ROW: self.error = e
-            os.remove(path)
+            except Exception as e:                           # one unreadable part is skipped; a worker that ended
+                self.bad += 1                                # here would leave wait() blocked for good
+                if self.bad >= BAD_IN_A_ROW:
+                    self.error = e if isinstance(e, VoiceError) else VoiceError(f"speech recognition failed: {e}")
+            try: os.remove(path)
+            except OSError: pass
             self.ready.put(text)
             self.parts.task_done()
 
