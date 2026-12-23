@@ -9,7 +9,7 @@
   lookup status | start | stop                         helper services
 Sources: wp Wikipedia, so Stack Overflow, ee Electronics SE, de German SE, es Spanish SE, bk Books.
 """
-import json, signal, subprocess, sys
+import json, re, signal, subprocess, sys
 
 
 def opt(a, name, default=None, flag=False):
@@ -90,7 +90,15 @@ def main(a):
         path, _, at = rest.rpartition("#") if "#" in rest and rest.rsplit("#", 1)[1].isdigit() else (rest, "", "0")
         svc.start_lookupd()
         start = int(a[1]) if len(a) > 1 else max(0, int(at or 0) - 2)
-        r = net.d.call("open", src, path, start, int(a[2]) if len(a) > 2 else 14)
+        count = int(a[2]) if len(a) > 2 else 14
+        try:
+            r = net.d.call("open", src, path, start, count)
+        except RuntimeError:                         # "wp:Title 24": a reference written with a space for its "#"
+            spaced = None if "#" in rest else re.fullmatch(r"(.*\S)\s+(\d+)", path)
+            if not spaced: raise
+            path, at = spaced.groups()
+            start = int(a[1]) if len(a) > 1 else max(0, int(at) - 2)
+            r = net.d.call("open", src, path, start, count)
         print(f"{r['title']}  ({conf.SOURCES[src]['label']}, passages {start}-{start + len(r['pass']) - 1} of {r['total']})")
         size = 0
         for n, p in enumerate(r["pass"]):
