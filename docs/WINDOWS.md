@@ -56,8 +56,9 @@ run shows the saved choices and asks only when they should change. These are the
 | `-Skip STEP,...`, `-DryRun` | leave steps out; show the steps without installing |
 
 The choices are saved in `~/.config/cos/windows-install.json` and reused when the installer runs again, which is also how
-COS is updated. During downloads and index builds a computer on mains power does not go to sleep by itself; its screen
-still turns off.
+COS is updated. During downloads and index builds a computer that is not on battery power does not go to sleep by
+itself; its screen still turns off. An installer run that is interrupted while it unpacks llama.cpp or Node unpacks it
+again in full next time.
 
 Files go where the Linux installer puts them, under the user's home folder (`%USERPROFILE%`): `~/.local/share`,
 `~/.local/opt`, `~/.local/bin`, `~/.config/cos` and `~/.local/state`. The notes COS saves go to `COS notebook` in the data
