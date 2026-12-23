@@ -756,14 +756,15 @@ def terminate(pid, force=False):
 def stay_awake():
     """Keep Windows from going to sleep by itself while this thread runs, for downloads and index builds that take hours.
     The screen still turns off, and closing the lid or choosing Sleep still works. Returns whether it is on: not on
-    battery power, and not on Linux, where the desktop's own settings decide."""
+    battery power (a power state Windows reports as unknown, as some desktops do, counts as mains), and not on Linux,
+    where the desktop's own settings decide."""
     if not WINDOWS: return False
     import ctypes
-    continuous, system_required, mains = 0x80000000, 0x1, 1
+    continuous, system_required, battery = 0x80000000, 0x1, 0
     power = (ctypes.c_ubyte * 12)()                              # SYSTEM_POWER_STATUS: its first byte is ACLineStatus
     k = ctypes.WinDLL("kernel32")
     k.SetThreadExecutionState.argtypes, k.SetThreadExecutionState.restype = [ctypes.c_uint32], ctypes.c_uint32
-    if not k.GetSystemPowerStatus(power) or power[0] != mains: return False
+    if not k.GetSystemPowerStatus(power) or power[0] == battery: return False
     return k.SetThreadExecutionState(continuous | system_required) != 0
 
 

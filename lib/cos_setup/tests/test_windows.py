@@ -155,6 +155,35 @@ class Installer(unittest.TestCase):
             quiet(windows.install_llama, self.repo, self.paths, VERSIONS, "x64", "vulkan", runs=lambda folder: False)
         self.assertIn("no llama.cpp build runs on this machine (vulkan, cpu tried)", str(e.exception))
 
+    def test_an_interrupted_llama_cpp_unpack_is_redone_whole(self):
+        tag = VERSIONS["LLAMA_TAG"]
+        build, runtime = zip_bytes({"llama-server.exe": "cuda"}), b"not a zip: the unpack fails here"
+        names = (f"llama-{tag}-bin-win-cuda-12.4-x64.zip", "cudart-llama-bin-win-cuda-12.4-x64.zip")
+        for name, data in zip(names, (build, runtime)):
+            with open(os.path.join(self.paths["cache"], name), "wb") as f: f.write(data)
+        with open(os.path.join(self.repo, "manifests", "llama-assets-windows.tsv"), "w") as f:
+            f.write("\t".join(["cuda12", "x64", names[0], sha(build), names[1], sha(runtime)]) + "\n")
+        folder = os.path.join(self.paths["llama"], "cuda12")
+        with self.assertRaises(zipfile.BadZipFile):
+            quiet(windows.install_llama, self.repo, self.paths, VERSIONS, "x64", "cuda12", runs=lambda folder: True)
+        self.assertFalse(os.path.exists(folder))                  # not a build without its runtime
+        runtime = zip_bytes({"cudart64_12.dll": "rt"})
+        with open(os.path.join(self.paths["cache"], names[1]), "wb") as f: f.write(runtime)
+        with open(os.path.join(self.repo, "manifests", "llama-assets-windows.tsv"), "w") as f:
+            f.write("\t".join(["cuda12", "x64", names[0], sha(build), names[1], sha(runtime)]) + "\n")
+        quiet(windows.install_llama, self.repo, self.paths, VERSIONS, "x64", "cuda12", runs=lambda folder: True)
+        self.assertEqual(sorted(os.listdir(folder)), ["cudart64_12.dll", "llama-server.exe"])
+        self.assertFalse(os.path.exists(folder + ".part"))
+
+    def test_path_has_ignores_case_a_trailing_backslash_and_variables(self):
+        if os.name != "nt": self.skipTest("Windows paths")
+        os.environ["COS_TEST_HOME"] = r"C:\Users\A B"
+        self.addCleanup(os.environ.pop, "COS_TEST_HOME")
+        folder = r"C:\Users\A B\.local\bin"
+        for value in ("C:\\Windows;c:\\users\\a b\\.local\\bin\\", r"%COS_TEST_HOME%\.local\bin;C:\Windows"):
+            self.assertTrue(windows.path_has(value, folder), value)
+        self.assertFalse(windows.path_has(r"C:\Windows;;C:\Users\A B\.local", folder))
+
     def test_models_get_profiles_and_pi_lists_only_the_slots_that_have_one(self):
         url, s = self.serve("small.gguf", b"small model")
         row = ["small", "uabl", "Small test model", "1227", "2000", "25", "ultra-abl/small.gguf", url, s, "generic"]

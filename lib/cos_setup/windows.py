@@ -98,6 +98,20 @@ def layout(home, versions, arch):
     }
 
 
+def unzip_whole(archives, folder, inside=""):
+    """The zip ARCHIVES unpacked together into FOLDER, which appears only once every one is unpacked: an interrupted
+    run leaves FOLDER.part, which the next run starts again, never a FOLDER with files missing that would be taken for
+    a finished one. INSIDE names the archives' one top folder when FOLDER is to hold what is in it."""
+    part = folder + ".part"
+    shutil.rmtree(part, ignore_errors=True)
+    for archive in archives:
+        with zipfile.ZipFile(archive) as z:                       # zipfile drops absolute and ".." parts of names
+            z.extractall(part)
+    shutil.rmtree(folder, ignore_errors=True)                     # an unfinished one an earlier installer left
+    os.replace(os.path.join(part, inside) if inside else part, folder)
+    shutil.rmtree(part, ignore_errors=True)
+
+
 def machine_arch():
     """x64 or arm64: the Windows builds this machine runs (PROCESSOR_ARCHITECTURE is AMD64 or ARM64)."""
     return "arm64" if os.environ.get("PROCESSOR_ARCHITECTURE", "").upper() == "ARM64" else "x64"
@@ -189,13 +203,9 @@ def install_llama(repo, paths, versions, arch, backend, dry_run=False, runs=llam
         if not row: continue
         folder = os.path.join(paths["llama"], flavor)
         if not os.path.isfile(os.path.join(folder, "llama-server.exe")):
-            for file, sha in ((row[2], row[3]), (row[4], row[5])):
-                if file == "-": continue
-                archive = os.path.join(paths["cache"], file)
-                fetch(base + file, archive, sha, dry_run)
-                if dry_run: continue
-                with zipfile.ZipFile(archive) as z:               # zipfile drops absolute and ".." parts of names
-                    z.extractall(folder)
+            archives = [os.path.join(paths["cache"], file) for file in (row[2], row[4]) if file != "-"]
+            for archive, sha in zip(archives, (row[3], row[5])): fetch(base + os.path.basename(archive), archive, sha, dry_run)
+            if not dry_run: unzip_whole(archives, folder)          # the build and, for CUDA, its runtime DLLs
         if dry_run:
             log(f"[dry-run] llama.cpp {flavor} in {folder}"); return flavor, folder
         if runs(folder):
@@ -321,8 +331,7 @@ def install_node_pi(repo, paths, versions, arch):
         archive = os.path.join(paths["cache"], name)
         fetch(f"https://nodejs.org/dist/v{versions['NODE_VERSION']}/{name}", archive,
               versions[f"NODE_SHA256_WIN_{arch.upper()}"])
-        with zipfile.ZipFile(archive) as z:                       # the archive's one folder is node-vVERSION-win-ARCH
-            z.extractall(os.path.dirname(paths["node"]))
+        unzip_whole([archive], paths["node"], inside=os.path.basename(paths["node"]))    # its one folder: node-vVERSION-win-ARCH
     os.makedirs(paths["pi"], exist_ok=True)
     for name in ("package.json", "package-lock.json"):
         shutil.copy(os.path.join(repo, "manifests", "pi", name), os.path.join(paths["pi"], name))
@@ -561,6 +570,12 @@ def install_git_bash(paths, yes):
         json.dump(settings, f, indent=2); f.write("\n")
 
 
+def path_has(value, folder):
+    """Whether the PATH VALUE (";"-separated, %VARIABLES% allowed) lists FOLDER, ignoring case and a trailing "\\"."""
+    same = lambda p: os.path.normcase(os.path.normpath(os.path.expandvars(p)))
+    return any(same(p) == same(folder) for p in value.split(";") if p.strip())
+
+
 def add_to_user_path(folder):
     """FOLDER added to the user's PATH in the registry (HKCU\\Environment) when missing, and running programs told
     (WM_SETTINGCHANGE), so a new terminal finds COS's commands. Returns True when it was added."""
@@ -570,9 +585,8 @@ def add_to_user_path(folder):
             value, kind = winreg.QueryValueEx(key, "Path")
         except FileNotFoundError:
             value, kind = "", winreg.REG_EXPAND_SZ
-        parts = [p for p in value.split(";") if p]
-        if any(os.path.normcase(os.path.expandvars(p)) == os.path.normcase(folder) for p in parts): return False
-        winreg.SetValueEx(key, "Path", 0, kind, ";".join(parts + [folder]))
+        if path_has(value, folder): return False
+        winreg.SetValueEx(key, "Path", 0, kind, ";".join([p for p in value.split(";") if p] + [folder]))
     HWND_BROADCAST, WM_SETTINGCHANGE, SMTO_ABORTIFHUNG, TIMEOUT_MS = 0xFFFF, 0x1A, 0x2, 5000
     ctypes.windll.user32.SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, "Environment", SMTO_ABORTIFHUNG,
                                              TIMEOUT_MS, None)
