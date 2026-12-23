@@ -69,6 +69,9 @@ def fake_run(cmd, *a, **k):
         calls.append([str(x) for x in cmd]); return types.SimpleNamespace(returncode=0)
     return orig_run(cmd, *a, **k)
 m.subprocess.run = fake_run
+def fake_bounded(cmd, timeout, **k):                         # how cart-eval starts each COS run
+    calls.append([str(x) for x in cmd]); return 0
+m.cosplat.run_bounded = fake_bounded
 m.main(["--snapshot", src, "--quick", "--ids", "q1", "--label", "snap"])
 cos = next(c for c in calls if c[0].endswith("/cos"))
 snap = os.path.join(m.C, "evalruns", "snap", "_config")

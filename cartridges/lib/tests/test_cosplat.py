@@ -97,6 +97,20 @@ class CosplatTest(unittest.TestCase):
         self.assertTrue(wait_until(lambda: not cosplat.pid_alive(p.pid)))
         self.assertFalse(cosplat.pid_alive(0))
 
+    def test_a_program_out_of_time_is_ended_with_the_programs_it_started(self):
+        marker = os.path.join(self.tmp, "child.pid")
+        child = f"import os, time; open({marker!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+        parent = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child!r}]); time.sleep(60)"
+        t0 = time.monotonic()
+        self.assertIsNone(cosplat.run_bounded([sys.executable, "-c", parent], 3))
+        self.assertLess(time.monotonic() - t0, 30)
+        child_pid = int(open(marker).read())
+        for _ in range(50):
+            if not cosplat.pid_alive(child_pid): break
+            time.sleep(0.1)
+        self.assertFalse(cosplat.pid_alive(child_pid))
+        self.assertEqual(cosplat.run_bounded([sys.executable, "-c", "raise SystemExit(3)"], 30), 3)
+
     def test_pids_by_program_finds_a_program_by_its_folder(self):
         """A program started from a folder is found by that folder's path, and not by another one."""
         if cosplat.WINDOWS:

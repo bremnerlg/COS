@@ -541,6 +541,38 @@ def spawn_detached(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, st
         return subprocess.Popen(argv, stdin=stdin, stdout=stdout, stderr=stderr, creationflags=flags, **kw)
 
 
+def run_bounded(argv, timeout, **kw):
+    """Run a program for at most TIMEOUT seconds; past that, end it together with every program it started.
+
+    subprocess.run's timeout ends only the program itself: on Windows a launcher's child (the Python of a command's
+    .exe, or Node) keeps running and keeps using the model server.
+
+    Args:
+        argv: the program and its arguments.
+        timeout: seconds it may run.
+        **kw: other subprocess.Popen arguments (stdin, stdout, stderr, cwd, env, ...).
+
+    Returns:
+        The program's exit code, or None when it ran out of time and was ended.
+    """
+    if WINDOWS:
+        p = subprocess.Popen(argv, creationflags=_CREATE_NEW_PROCESS_GROUP, **kw)
+    else:
+        p = subprocess.Popen(argv, start_new_session=True, **kw)
+    try:
+        return p.wait(timeout)
+    except subprocess.TimeoutExpired:
+        if WINDOWS:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        else:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        p.wait()
+        return None
+
+
 def script_argv(path):
     """How to run one of COS's commands by its path: the path itself on Linux (its #! line picks the interpreter); on
     Windows its .exe launcher when there is one, else the Python script through this Python (Windows has no #!)."""
@@ -667,25 +699,30 @@ def pids_by_program(prefix):
     Returns:
         A list of process ids (never this process).
     """
-    found = []
     if WINDOWS:
         want = os.path.normcase(os.path.normpath(prefix))
-        for pid in _windows_pids():
-            image = _windows_image(pid) if pid != os.getpid() else None
-            if image and os.path.normcase(os.path.normpath(image)).startswith(want):
-                found.append(pid)
-        return found
-    for name in os.listdir("/proc"):
-        if not name.isdigit() or int(name) == os.getpid():
-            continue
-        try:
-            with open(f"/proc/{name}/cmdline", "rb") as fh:
-                argv0 = fh.read().split(b"\0", 1)[0].decode(errors="replace")
-        except OSError:
-            continue
-        if argv0.startswith(prefix):
-            found.append(int(name))
-    return found
+        images = ((pid, program_path(pid)) for pid in _windows_pids() if pid != os.getpid())
+        return [pid for pid, image in images if image and os.path.normcase(os.path.normpath(image)).startswith(want)]
+    pids = (int(name) for name in os.listdir("/proc") if name.isdigit() and int(name) != os.getpid())
+    return [pid for pid in pids if (program_path(pid) or "").startswith(prefix)]
+
+
+def program_path(pid):
+    """The program a process runs: on Linux the first word of its command line, on Windows its program's full path.
+
+    Args:
+        pid: the process id.
+
+    Returns:
+        The path, or None when the process is gone or belongs to another user.
+    """
+    if WINDOWS:
+        return _windows_image(pid)
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            return fh.read().split(b"\0", 1)[0].decode(errors="replace") or None
+    except OSError:
+        return None
 
 
 def terminate(pid, force=False):
