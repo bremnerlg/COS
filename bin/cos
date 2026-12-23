@@ -25,6 +25,7 @@ import cosplat  # noqa: E402
 PI_DIR = cosplat.home(".local", "share", "cos", "pi")
 NO_SERVER_ARGS = {"--version", "-v", "--help", "-h"}     # these only print Pi's banner: no model server is needed
 PI_PACKAGE = os.path.join("node_modules", "@earendil-works", "pi-coding-agent")
+NOTICE_SECONDS = 3                                       # a server start that takes longer is a model loading: say so
 
 
 def pi_command():
@@ -46,16 +47,21 @@ def pi_command():
 
 
 def start_server():
-    """Start the model server (qwen-server start); on failure print why and exit 1."""
+    """Start the model server (qwen-server start), saying on stderr that a model is loading when that takes more than
+    NOTICE_SECONDS (a large one takes minutes, and the terminal would show nothing); on failure print why and exit 1."""
     if cosplat.WINDOWS: argv = [sys.executable, cosplat.home(".local", "bin", "qwen-server"), "start"]
     else: argv = ["qwen-server", "start"]
     try:
-        p = subprocess.run(argv, capture_output=True, text=True)
+        p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     except OSError as e:
         sys.exit(f"cos: qwen-server failed to start ({e})")
+    try:
+        out, _ = p.communicate(timeout=NOTICE_SECONDS)
+    except subprocess.TimeoutExpired:
+        print("cos: loading the model (a large one takes a few minutes)...", file=sys.stderr, flush=True)
+        out, _ = p.communicate()
     if p.returncode != 0:
-        out = (p.stdout + p.stderr).strip()
-        sys.exit(out or f"cos: qwen-server failed to start (exit {p.returncode})")
+        sys.exit(out.strip() or f"cos: qwen-server failed to start (exit {p.returncode})")
 
 
 def main(args):
