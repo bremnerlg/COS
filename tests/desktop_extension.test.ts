@@ -1,7 +1,7 @@
 // Integration tests for pi-agent/extensions/desktop: the real extension, a fake Pi, and a fake cos-desktop that logs
 // its arguments. The desktop cartridge's real cartridge.json supplies the trigger patterns. The extension imports
 // typebox and pi-ai at run time, which only Pi's own install provides: the test loads a copy of it next to a link to
-// those packages, and skips without COS's Pi.
+// those packages, and skips without COS's Pi and on Windows, where there is no Hyprland desktop to control.
 // Run: node --test tests/desktop_extension.test.ts
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
@@ -31,7 +31,8 @@ esac
 `);
 chmodSync(bin, 0o755);
 const piModules = join(homedir(), ".local/share/cos/pi/node_modules/@earendil-works/pi-coding-agent/node_modules");
-const skip = existsSync(join(piModules, "typebox")) ? false : "COS's Pi is not installed (needs its typebox and pi-ai)";
+const skip = process.platform === "win32" ? "the desktop tools are for Hyprland on Linux"
+  : existsSync(join(piModules, "typebox")) ? false : "COS's Pi is not installed (needs its typebox and pi-ai)";
 const ext = join(dir, "ext");
 mkdirSync(ext);
 copyFileSync(join(repo, "pi-agent", "extensions", "desktop", "index.ts"), join(ext, "index.ts"));

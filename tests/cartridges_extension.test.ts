@@ -44,7 +44,7 @@ const request = (messages = userTurn, extra: Record<string, unknown> = {}) =>
   emit("before_provider_request", { payload: { model: "qwen3.5-4b", max_tokens: 25, tools, messages, chat_template_kwargs: kwargs, ...extra } });
 
 before(async () => {
-  process.env.HOME = home;
+  process.env.HOME = process.env.USERPROFILE = home;      // Windows' home folder is USERPROFILE
   process.env.XDG_STATE_HOME = join(home, ".local/state");
   process.env.CART_ROOT = join(import.meta.dirname, "..", "cartridges");
   process.env.CART_NO_CASEBOOK = "1";
@@ -374,11 +374,11 @@ test("an answer that cites a link after a lookup becomes a notebook note; others
     await turn("What does a BME280 measure?", "lookup", "Temperature, humidity and pressure [1].\n\nSources:\n[1] BME280 - https://example.org/bme280");
     const [note] = notes();
     const day = new Date().toLocaleDateString("en-CA");
-    assert.equal(note, `${day.slice(0, 7)}/Notebook ${day} what-does-a-bme280-measure.md`);
+    assert.equal(note, join(day.slice(0, 7), `Notebook ${day} what-does-a-bme280-measure.md`));
     const body = readFileSync(join(books, "COS notebook", note), "utf8");
     assert.match(body, /^# What does a BME280 measure\?\n\n_Found by COS on \d{4}-\d{2}-\d{2} \(\w+ mode\)/);
     assert.match(body, /https:\/\/example\.org\/bme280/);
-    assert.ok(execCalls.some((c) => c[0].endsWith("/.local/bin/books-index")), "the note is indexed");
+    assert.ok(execCalls.some((c) => c[0].endsWith(join(".local", "bin", "books-index"))), "the note is indexed");
     await turn("What is 17 times 3?", "math_check", "51 (https://example.org/x)");               // no lookup or web
     await turn("What does a TMP36 measure?", "lookup", "Temperature.");                           // nothing cited
     await turn("What does an LM35 measure?", "lookup", "Temperature, https://example.org/lm35", true);   // lookup failed

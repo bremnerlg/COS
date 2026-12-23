@@ -23,7 +23,8 @@ from a clock. Standard library only.
 """
 import array, collections, ctypes, math, os, queue, re, shutil, subprocess, sys, tempfile, threading, time, wave
 
-import cosplat
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cosplat                                                    # noqa: E402
 
 RATE, SAMPLE_BYTES, BLOCK_MS = 16000, 2, 20
 BLOCK_BYTES = RATE * SAMPLE_BYTES * BLOCK_MS // 1000

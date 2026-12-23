@@ -58,7 +58,7 @@ const call = async (toolName: string, input: Record<string, unknown>, id: string
 };
 
 before(async () => {
-  process.env.HOME = home;
+  process.env.HOME = process.env.USERPROFILE = home;      // Windows' home folder is USERPROFILE
   process.env.PI_CODING_AGENT_DIR = home;
   process.env.CART_ROOT = join(import.meta.dirname, "..", "cartridges");
   process.env.CART_NO_CASEBOOK = "1";

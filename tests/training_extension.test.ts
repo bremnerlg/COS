@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const home = mkdtempSync(join(tmpdir(), "training-ext-"));
-process.env.HOME = home;
+process.env.HOME = process.env.USERPROFILE = home;      // Windows' home folder is USERPROFILE
 process.env.COS_TRAIN_HOME = join(home, "training");
 delete process.env.COS_TRAIN_TRY;
 mkdirSync(join(home, ".local/bin"), { recursive: true });

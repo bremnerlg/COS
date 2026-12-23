@@ -333,7 +333,7 @@ export const STEPS: Record<string, Step> = {
   run: { spec: "job_run", long: true, usage: "run job-N", what: "train it on this GPU (the model server stops meanwhile)", parse: oneId(JOB_ID) },
   jobs: { spec: "job_status", usage: "jobs [job-N]", what: "the jobs, or one in detail", parse: (w) => (w.length ? oneId(JOB_ID)(w) : {}) },
   import: { spec: "job_import", long: true, usage: "import job-N ZIP", what: "a Colab job's result",
-    parse: (w) => (w.length === 2 && JOB_ID.test(w[0]) ? { id: w[0], zip: w[1].replace(/^~(?=\/)/, homedir()) } : null) },
+    parse: (w) => (w.length === 2 && JOB_ID.test(w[0]) ? { id: w[0], zip: w[1].startsWith("~/") ? join(homedir(), w[1].slice(2)) : w[1] } : null) },
   eval: { spec: "job_eval", long: true, usage: "eval job-N", what: "the evaluation a job must pass to be deployed (about half an hour)", parse: oneId(JOB_ID) },
   deploy: { spec: "deploy", long: true, forced: "deploy_force", options: ["force"], usage: "deploy job-N NAME [--force]", what: "make it your assistant",
     parse: (w) => (w.length === 2 && JOB_ID.test(w[0]) ? { id: w[0], name: w[1] } : null) },

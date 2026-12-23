@@ -32,7 +32,7 @@ import { dirname, join } from "node:path";
 import { loadIdentity, saveName, validName } from "../persona/identity.ts";
 import { ConversationContext, SentenceChunker, addressed, messageText, spokenCommand } from "./speech-text.ts";
 
-const INSTALLED = join(homedir(), ".local/bin/cos-voice");
+const INSTALLED = join(homedir(), ".local/bin", process.platform === "win32" ? "cos-voice.exe" : "cos-voice");
 const BIN = process.env.ENCY_VOICE_BIN || (existsSync(INSTALLED) ? INSTALLED : "cos-voice");
 const SETTINGS = join(homedir(), ".config/cos/voice.json");
 /** cos-chat's COS (COS_VOICE_OFF=1): the panel speaks its answers, and nobody is there to call it by name */

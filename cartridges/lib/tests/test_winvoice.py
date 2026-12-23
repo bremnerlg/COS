@@ -1,6 +1,6 @@
 """cos-voice on Windows (winvoice): when a recording ends and what is transcribed, with made-up sound and a recognizer
 that knows its answers; and the whole chain with the real programs where they are installed."""
-import array, math, os, shutil, sys, tempfile, unittest, wave
+import array, math, os, shutil, subprocess, sys, tempfile, unittest, wave
 from unittest import mock
 
 LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -135,6 +135,16 @@ class Words(unittest.TestCase):
         with open(winvoice.state("say.pid"), "w") as f: f.write(str(os.getpid()))        # left by a speaker long gone
         self.assertEqual(winvoice.stop(), 0)
         self.assertFalse(os.path.exists(winvoice.state("cancel")))
+
+
+class Started(unittest.TestCase):
+    def test_it_starts_the_way_its_launcher_starts_it(self):
+        """The installed .exe runs the script with runpy, which leaves the script's folder off the module path."""
+        script = os.path.join(LIB, "winvoice.py")
+        with tempfile.TemporaryDirectory() as d:
+            r = subprocess.run([sys.executable, "-c", "import runpy, sys; sys.argv = [sys.argv[1], 'presets']; runpy.run_path(sys.argv[0], run_name='__main__')", script],
+                               cwd=d, env={**os.environ, "XDG_STATE_HOME": d}, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertIn("robot\t", r.stdout)
 
 
 @unittest.skipUnless(cosplat.WINDOWS and winvoice.recognizer() == "whisper" and winvoice.program("espeak-ng", "ESPEAK_DIR"),

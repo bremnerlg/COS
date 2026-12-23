@@ -2,7 +2,7 @@
 // commands, editor) and a stub cos-voice that logs what it is asked to do. Run: node --test tests/voice_extension.test.ts
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -59,24 +59,40 @@ const reply = async (...deltas: { type: string; delta: string }[]) => {
 const text = (delta: string) => ({ type: "text_delta", delta });
 
 before(async () => {
-  mkdirSync(join(home, ".local/bin"), { recursive: true });
-  const bin = join(home, ".local/bin/cos-voice");
-  writeFileSync(bin, `#!/usr/bin/env bash
-echo "$*" >>"${log}"
-case "$1" in
-  listen) if [ -e "${home}/childlisten" ]; then sleep 30 & echo $! > "${home}/listen-child.pid"; wait; exit 0; fi
-          [ -n "\${VOICE_CONTEXT:-}" ] && cp "\$VOICE_CONTEXT" "${home}/context.seen"
-          [ ! -e "${home}/slowlisten" ] || sleep 1
-          if [ -s "${heard}.queue" ]; then l=$(head -1 "${heard}.queue"); sed -i 1d "${heard}.queue"
-            case $l in "EXIT "*) echo "cannot read the recording" >&2; exit "\${l#EXIT }";; esac; printf '%s\\n' "$l"
-          else cat "${heard}"; fi ;;
-  presets) printf 'robot\\tclassic\\ndalek\\tharsh\\n' ;;
-  say) [ ! -e "${home}/slow" ] || sleep 5 ;;
-  status) printf 'stt=whisper\nmodel=/m/ggml-base.en-q8_0.bin\nespeak=yes\n' ;;
-esac
+  // the stub is a script this same Node loads first: Windows starts only real programs, and Node is one everywhere
+  const stub = join(home, "cos-voice-stub.cjs").replaceAll("\\", "/");
+  writeFileSync(stub, `
+const { appendFileSync, copyFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
+const { spawn } = require("node:child_process");
+const { basename } = require("node:path");
+const home = ${JSON.stringify(home)}, heard = ${JSON.stringify(heard)}, on = (flag) => existsSync(home + "/" + flag);
+const [command, args] = [basename(process.argv[1] ?? ""), process.argv.slice(2)];
+const wait = (s) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, s * 1000);
+const end = (out = "", code = 0) => { writeFileSync(1, out); process.exit(code); };
+if (process.env.STUB_CHILD) { wait(30); process.exit(0); }
+appendFileSync(${JSON.stringify(log)}, [command, ...args].join(" ") + "\\n");
+if (command === "listen") {
+  if (on("childlisten")) {
+    const child = spawn(process.execPath, ["child"], { env: { ...process.env, STUB_CHILD: "1" }, stdio: "ignore" });
+    writeFileSync(home + "/listen-child.pid", String(child.pid)); wait(30); end();
+  }
+  if (process.env.VOICE_CONTEXT) copyFileSync(process.env.VOICE_CONTEXT, home + "/context.seen");
+  if (on("slowlisten")) wait(1);
+  const queue = existsSync(heard + ".queue") ? readFileSync(heard + ".queue", "utf8") : "";
+  if (!queue) end(readFileSync(heard, "utf8"));
+  const [line, ...rest] = queue.split("\\n");
+  writeFileSync(heard + ".queue", rest.join("\\n"));
+  if (line.startsWith("EXIT ")) { writeFileSync(2, "cannot read the recording\\n"); process.exit(Number(line.slice(5))); }
+  end(line + "\\n");
+}
+if (command === "presets") end("robot\\tclassic\\ndalek\\tharsh\\n");
+if (command === "say" && on("slow")) wait(5);
+if (command === "status") end("stt=whisper\\nmodel=/m/ggml-base.en-q8_0.bin\\nespeak=yes\\n");
+process.exit(0);
 `);
-  chmodSync(bin, 0o755);
-  process.env.HOME = home;
+  process.env.ENCY_VOICE_BIN = process.execPath;
+  process.env.NODE_OPTIONS = `--require "${stub}"`;
+  process.env.HOME = process.env.USERPROFILE = home;      // Windows' home folder is USERPROFILE
   delete process.env.XDG_STATE_HOME;                 // the context file goes under the test home
   const mod = await import("../pi-agent/extensions/voice/index.ts");
   assert.deepEqual([mod.DEFAULTS.speak, mod.DEFAULTS.wake], [true, true]);   // with no saved settings, both are on
