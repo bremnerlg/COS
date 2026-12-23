@@ -105,11 +105,15 @@ class CosplatTest(unittest.TestCase):
         self.assertIsNone(cosplat.run_bounded([sys.executable, "-c", parent], 3))
         self.assertLess(time.monotonic() - t0, 30)
         child_pid = int(open(marker).read())
-        for _ in range(50):
-            if not cosplat.pid_alive(child_pid): break
-            time.sleep(0.1)
-        self.assertFalse(cosplat.pid_alive(child_pid))
+        self.assertTrue(wait_until(lambda: not cosplat.pid_alive(child_pid)))
         self.assertEqual(cosplat.run_bounded([sys.executable, "-c", "raise SystemExit(3)"], 30), 3)
+
+    def test_a_process_that_ended_is_not_alive_before_it_is_reaped(self):
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(p.wait)
+        self.assertTrue(cosplat.pid_alive(p.pid))
+        p.kill()                                     # not waited for: on Linux a zombie until p.wait() reaps it
+        self.assertTrue(wait_until(lambda: not cosplat.pid_alive(p.pid)))
 
     def test_command_line_shows_a_programs_flags(self):
         p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "--api-key-file", ODD_NAME])

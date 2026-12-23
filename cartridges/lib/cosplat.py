@@ -611,7 +611,8 @@ def _kernel32():
 def pid_alive(pid):
     """Whether a process with this id is running.
 
-    (On Windows os.kill(pid, 0) would end the process, so the process is opened and waited on for zero time.)
+    (On Windows os.kill(pid, 0) would end the process, so the process is opened and waited on for zero time. On Linux
+    a process that has ended but is not yet reaped, a zombie, still answers os.kill(pid, 0); it does not run.)
 
     Args:
         pid: the process id, an int.
@@ -628,7 +629,11 @@ def pid_alive(pid):
             return False
         except PermissionError:
             return True
-        return True
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as fh:
+                return fh.read().rsplit(b")", 1)[1].split()[0] != b"Z"     # the state follows the program's name
+        except (OSError, IndexError):
+            return True
     k = _kernel32()
     h = k.OpenProcess(_SYNCHRONIZE, False, pid)
     if not h:
