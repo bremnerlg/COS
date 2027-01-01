@@ -36,13 +36,22 @@ after the final confirmation, so cancelling or failing leaves the original file 
    generation 12 to 18%), but it takes about 150 MiB more VRAM, which on a 4 GB card leaves room for less context
    (`cartridges/bench/SUMMARY.md`).
 2. **Assistants:** tick the entries for Pi's `/model` picker: Normal (C3P0), Normal fast (WALL-E), Abliterated (COS)
-   and Ultra-abliterated (Skynet). `manifests/models.tsv` offers three models for each, from the weakest hardware to
-   the strongest (4B, 9B, 27B), and five for Skynet (2B to 35B-A3B). Each gets its tuned 4B model when that fits the
-   GPU (the setup measured on a 4 GB card), else the largest that fits, else the smallest; the checklist shows it
-   with its size and fit ("fits GPU", "partial offload, slower", "CPU only, slow"). All four are
-   ticked by default. Answering yes to "Choose the exact model for each assistant?" opens a menu of every model that
-   can run, for each ticked entry; the larger models are chosen there. The picker lists only the ticked assistants, each with the
-   context size of its profile.
+   and Ultra-abliterated (Skynet, the default assistant). `manifests/models.tsv` offers models for each from the
+   weakest hardware to the strongest: 0.8B and 2B (C3P0 and WALL-E), 4B, 9B and 27B, and for Skynet 2B to 35B-A3B.
+   All four are ticked by default, then the wizard asks **"Prefer speed: at least how many tokens a second?"** (20).
+   Each ticked assistant gets, on this machine, the strongest model that reaches that speed, never heavier than its
+   tuned 4B model (an MTP build, which drafts tokens ahead, before one the same size without); when none reaches it,
+   the fastest. The speeds come from this machine alone: after llama.cpp is installed, the **speed probe** runs its
+   `llama-bench` with the 0.8B model (about 490 MB, downloaded once) on the graphics card and on the processor, in
+   under a minute, and estimates every model from the two rates (see [DEVELOPMENT.md](DEVELOPMENT.md#model-server-and-gpu-profiles)).
+   It runs again when the hardware changes. Offline, with `--no-probe`, or when the card's memory is in use, each
+   assistant gets its tuned model when it fits the card, else the largest that fits, else the smallest. The wizard
+   saves `auto` for these assistants, so the choice is made when the models are installed; on a later run the
+   checklist and the menu show each model's estimate ("~60 tok/s here"). A tuned profile's context grows with graphics
+   memory beyond 4 GB (to 64K tokens). Answering yes to "Choose the exact model for each assistant?" opens a menu of
+   every model that can run, for each ticked entry; the larger models are chosen there. The picker lists only the
+   ticked assistants, each with the context size of its profile. After installing, Options › Models & server ›
+   Model server shows each assistant's measured speed and changes its context, drafting and idle unloading.
 3. **Library:**
    1. **Existing Kiwix folder (optional):** a folder that already has ZIM archives (searched two levels deep). Any
       Wikipedia or Stack Exchange archive found there is reused instead of downloaded, and later downloads go into
@@ -136,6 +145,7 @@ The prebuilt builds are pinned by sha256 in `manifests/llama-assets.tsv` for `LL
   SLOT_fast=auto
   SLOT_abl=skip
   SLOT_uabl=skip
+  SPEED_TARGET=20
   ```
 
   The other answers (folders, Kiwix, voice) carry over as they are.
@@ -231,7 +241,7 @@ Everything installs into your home folder:
 - `~/.local/share/llm-models`: models and server profiles
 - `~/.local/opt/llama.cpp-<tag>`, `~/.local/opt/node-v<version>-linux-<arch>`
 - `~/.local/share/cos/training`: your feedback, rules, datasets, training jobs, adapters and evaluations. No step makes
-  it: the first `/good` or `/pref` does, and the trainer's environment (`venv`, several GB) is made there when the
+  it: the first `/train good` or `/pref add` does, and the trainer's environment (`venv`, several GB) is made there when the
   first local training job asks for it (see [TRAINING.md](TRAINING.md)).
 
 Machine-specific paths are in `~/.config/cos/env`, which `cos`, `qwen-server` and the lookup read.

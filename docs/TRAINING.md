@@ -1,115 +1,214 @@
 # Teaching COS your preferences
 
-COS learns from what you say about its answers, in three steps. Each step is cheaper and safer than the next:
+COS learns from what you say about its answers, in three steps:
 1. **Feedback.** You rate answers as you go.
-2. **Tested rules.** A preference becomes a rule. COS checks the rule against fixed questions and its own evaluation
-   set, then follows it in every conversation. No graphics card is needed, and a rule can be retired.
-3. **Adapters, last.** A LoRA adapter is trained on the exact model file your assistant runs. Once it passes an
-   evaluation it is deployed as a tuned assistant you can try and compare. One command takes it back out.
+2. **Examples.** `/train synthesize` has the model write examples of what you want, from your feedback or from one of
+   your rules, and you approve or correct them.
+3. **Adapters.** A LoRA adapter is trained on the exact model file your assistant runs, from your feedback and the
+   examples you approved. It is evaluated, then deployed as a tuned assistant you can try and compare (one that did
+   not pass is deployed only when you say so).
+   One command takes it back out.
+
+**Rules** are separate from training: a rule is a sentence COS follows in every answer, from the next question on,
+with no graphics card. Only `/pref` makes one (below); training never makes, tests or changes a rule, and
+`/train synthesize` only reads one, to write examples of it.
 
 The code is the `cos-train` command (`cartridges/train/ct/`), the training extension
-(`pi-agent/extensions/training/`) and the train mode (`cartridges/train/cartridge.json`, `PROMPT.md`).
+(`pi-agent/extensions/training/`), which gives COS `/train`, and the pref extension (`pi-agent/extensions/pref/`),
+which gives it `/pref` and puts the rules in every answer.
 
 ## The whole cycle inside COS
 
-Every step runs inside `cos` (and the panel) in two ways:
-- **`/training STEP`** runs the step yourself, with no model involved. `/training` alone lists the steps, and Tab
-  completes their names.
-- **The train mode** (`/train PROMPT`, `/mode train`): COS's model calls the same steps as tools.
+`/train` alone lists its subcommands, in the order you use them, and Tab completes them:
 
-Both run the same `cos-train` code, and the terminal commands later in this guide do the same. A long step (drafting
-or testing a rule, a dataset, training, importing, the evaluation, deploying, rolling back, the trainer's environment)
-runs in the background: the status line shows it, a notice reports its result, and only one long step runs at a time.
-The others (`status`, `feedback`, `rules`, `jobs`, ...) answer at once, even while a long step runs. Steps that stop the
-model server, train or deploy ask first. Inside COS, the next step each result suggests is named as a `/training`
-command.
-
-| `/training` step | Does | In a terminal |
+| `/train` | Does | In a terminal |
 |---|---|---|
-| `status` | feedback, rules, the trainer, jobs and deployments | `cos-train status` |
-| `feedback` | what your ratings say, and the `/bad` notes not yet a rule | `cos-train feedback` |
-| `rules` | every rule and its test | `cos-train rules list` |
-| `draft [fb-N ...]` | a rule from each question's `/bad` notes | `cos-train rules from-feedback` |
-| `propose RULE [--must RE] [--must-not RE] [--prompt P]...` | a rule of your own, to test | `cos-train rules propose` |
-| `test rule-N` | COS answers with the rule, checked (minutes) | `cos-train rules test` |
-| `activate rule-N`, `retire rule-N` | a tested rule in every conversation, or out | `cos-train rules activate`, `retire` |
-| `dataset SLOT [--replay N] [--preserve N]` | training data from your feedback | `cos-train dataset build` |
-| `job SLOT sft\|dpo ds-N [local\|colab] [--rank R] [--lr X] [--epochs N] [--max-steps N]` | a training job | `cos-train job create` |
-| `run job-N` | train on this GPU (the model server stops meanwhile) | `cos-train job run` |
-| `jobs [job-N]` | the jobs, or one in detail | `cos-train job list`, `show` |
-| `import job-N ZIP` | a Colab job's result | `cos-train job import` |
-| `eval job-N` | the evaluation a job must pass (about half an hour) | `cos-train eval` |
-| `deploy job-N NAME [--force]` | make it your assistant | `cos-train deploy` |
-| `rollback`, `deployed` | undo the newest deployment; the tuned assistants | `cos-train rollback`, `deployed` |
-| `venv`, `selftest` | make the trainer's environment; check its ablation hooks | `cos-train venv`, `selftest` |
+| `good [WHY]`, `bad WHY`, `better EXAMPLE` | rate the last answer (below) | — |
+| `synthesize [N] [FEEDBACK...\|all\|select]` | N new examples (3 when left out) for you to check (below) | `cos-train review …` |
+| `run` | the background run (below) | `cos-train run start` |
+| `status` | the run's stages, the training step and the time left, and your feedback | `cos-train run status` |
+| `cancel` | stop the run and remove what it made | `cos-train cancel` |
+| `deploy` | use the newest adapter as your assistant, asking first when it did not pass | `cos-train run deploy` |
+| `undo` | take the newest deployment back out | `cos-train rollback` |
+| `list`, `forget N`, `forget all` | the newest feedback records; delete the Nth of that list, or every record (below) | `cos-train feedback list` |
+| `forget user all`, `forget synthetic all\|feedback\|RULE` | delete only your records, or only the examples (below) | — |
 
-Only the terminal offers `eval --skip` and `rules note`, which are for testing COS itself.
+`/pref` alone lists its own:
+
+| `/pref` | Does | In a terminal |
+|---|---|---|
+| `add TEXT` | a rule for every answer; asks whether to use it at once, untested | `cos-train rules propose` |
+| `list` | every rule, whether it is on and how its test went | `cos-train rules list` |
+| `test RULE` | the rule's test (below); a rule that passes is offered to be turned on | `cos-train rules test` |
+| `on RULE`, `off RULE` | use it in every answer, or stop (an untested rule only after a confirm) | `cos-train rules activate`, `retire` |
+
+RULE is a rule's id, `rule-3` or just `3`.
+
+Inside COS, the next step a `cos-train` result suggests is named as its `/train` or `/pref` command. Steps that stop the model
+server, train or deploy ask first. The terminal commands later in this guide run each step on its own.
 
 ## Feedback
 
 | In `cos` | In the panel | Records |
 |---|---|---|
-| `/good [what was good]` | Ctrl+G on an answer | the last answer was good |
-| `/bad [why]` | Ctrl+X on an answer | it was not; with a reason, COS offers to answer again with it fixed |
-| `/better THE REPLY YOU WANTED` | — | the reply you wanted instead (a preference pair: yours over COS's) |
-| `/pref RULE` | — | a rule for every answer (see below) |
-| `/feedback`, `/feedback forget N` | — | the newest records, and deleting the Nth of that list |
+| `/train good [what was good]` | Ctrl+G on an answer | the last answer was good |
+| `/train bad [why]` | Ctrl+X on an answer | it was not; the reason is what `/train synthesize` learns from |
+| `/train better THE REPLY YOU WANTED` | — | the reply you wanted instead (a preference pair: yours over COS's) |
 
 **What a record keeps:**
 - Your words and COS's final reply, and the turn before your question (your previous question and its answer), so
   a follow-up such as "answer the rest" keeps what it refers to.
 - The assistant, the mode and packs, an opaque id for the conversation (a hashed session path, never the file path
   itself), and the names of the tools used.
-- On a `/good` for an answer COS gave again after a `/bad`, the id of that `/bad` (`revises`).
 
 **What a record never keeps:**
 - Text you attached in the panel (Super+Alt+E or R).
 - Tool output, which can hold text from your folders or books.
 
-Records stay in `~/.local/share/cos/training/feedback.jsonl`, on this computer.
+Records stay in `~/.local/share/cos/training/feedback.jsonl`, on this computer. `/train forget N` deletes one record,
+and the review's copies of it: a proposal made from it that you have not yet approved or discarded, and the question in
+a decided one. `/train forget all` deletes every record, together with what `/train synthesize` made
+(`proposals.jsonl`) and the examples you approved (`synthetic.jsonl`), so no later adapter is trained on them. It asks
+first, and is refused while a run is going. Rules stay (`/pref off RULE` stops one). Datasets already built
+(`datasets/`), trained adapters and deployments stay too: `/train undo` takes a deployment back out.
+
+To delete only one kind (alone, each says how much there is):
+- `/train forget user all` deletes every feedback record. The review keeps no copy of them: a proposal not yet
+  decided is removed, and a decided one keeps no copy of the question. The examples written from them stay.
+- `/train forget synthetic all|feedback|RULE` deletes the examples COS wrote and you approved: all of them, those
+  written from your feedback, or those of one rule. No later adapter is trained on them; your records and the rules
+  stay, and the feedback is not reviewed again.
+
+Both ask first and are refused while a run is going.
 
 **What each rating teaches:**
 
-| Rating | Changes answers now | Becomes training data |
-|---|---|---|
-| `/good` | — | an example: the question and the answer you liked |
-| `/bad WHY` | COS offers to answer again, fixing WHY. In `/train`, `rule_draft` turns the reason into a rule tested on that question | nothing on its own: a `/bad` has no reply to learn from |
-| `/good` on the answer given again | — | an example, and a pair: that answer over the one you rated bad, for the original question |
-| `/better TEXT` | — | an example of your text, and a pair: your text over COS's reply |
-| `/pref RULE` | a rule for every answer, once active | — |
+| Rating | Becomes training data |
+|---|---|
+| `/train good` | an example: the question and the answer you liked |
+| `/train good WHY`, `/train bad WHY` | the examples `/train synthesize` writes from the reason, once you approve them |
+| `/train better TEXT` | an example of your text, and a pair: your text over COS's reply, when the two are about as long (below) |
 
-`/training feedback` (`cos-train feedback`) lists the `/bad` notes that are not rules yet, with their ids and
-questions.
+A `/train bad` has no reply to learn from on its own: `/train synthesize` writes the answer again from its reason, or a
+`/train better` on the same answer gives it one. Records written before `/train` may carry `revises` (the `/bad` an
+answer given again replaced): datasets still pair those.
+
+## The review: /train synthesize
+
+`/train synthesize [N] [FEEDBACK...|all|select]` has the model write N examples (3 when N is left out, at most 20) and
+shows them to you; nothing is trained: the examples you approve wait for the next `/train run`. The examples are always
+of your feedback, never of a rule (rules are `/pref`'s, and go into every answer as they are). What they are of:
+- **nothing named:** each group of feedback that carries your words and has no examples yet: a `/train bad` with its
+  reason, a `/train better`, a `/train good` with what was good. Records about one question, after the same earlier
+  turn, make one group.
+- **feedback named** (`/train synthesize 5 2`, or `fb-7`, or several: `5 fb-3 fb-4`): examples of those records, by
+  their number in `/train list` (1 is the newest) or their id. A lone number is N, so name a record by its number
+  after N. Feedback that has examples already gets more, on new questions: none asked before from it, and the rated
+  question's pair is not written twice.
+- **all:** examples of every group of feedback with your words, one after another.
+- **select:** a menu of the groups, each with how many proposals were written from it, to pick one from.
+
+For a group, the model (with the adapter off, when a tuned assistant runs) first writes what it understood: two to
+five sentences on what you want and how an answer should change. Then it
+writes the examples (`ct/synth.py`). An example is a question, its original answer and the answer COS should give
+instead: the original rewritten to do what you want.
+- After a `/train bad` or `/train better`, the first example is the question you rated, with its reply as the original
+  (the assistant's own answer when another assistant gave the rated reply).
+- The others are new questions on other topics where the same preference matters. The original of a new question is
+  the assistant's own detailed answer (verbose: one under 600 characters is asked for again at more length).
+
+Each rewrite is about as long as the original it replaces: within 15% when it can be, and never more than 25%
+(`dataset.PAIR_LENGTH_SHARE`). So a pair teaches what differs between the two answers, never a longer or shorter
+answer, and the dataset uses every pair. The 4B model cannot steer the length of a whole answer: it writes more when it
+does more of what you want. So COS brings it back a paragraph, then a sentence, at a time. When a rewrite is cut off,
+or stays too far off, COS rewrites the original one paragraph at a time instead, each at about its own length. A
+rewrite is asked again when it hedges or repeats your preference back ("each idea followed by a short worked
+example": an answer that announces its instructions teaches the adapter to announce them), and given up when it
+refuses, changes nothing or stays too far off in length. A question given up is replaced by a new one, up to three
+questions tried for each example asked for, so you get the number you asked for unless the model keeps failing. Whether an example does what
+you want is your call: asked as a judge, the served 4B model gave verdicts no steadier than the text it was shown, and
+dropped rewrites that did what was asked.
+
+The examples become training data for the assistant you use, so only its own model writes them: COS asks you to
+switch first (`/model`) when the model server runs another assistant. A tuned assistant counts as the one it was
+trained from.
+
+COS shows the understanding and every example in full: its question, its answer and the original it is
+learned against, each with its length in characters. In the terminal the dialog is never taller than the screen
+(`pi-agent/extensions/training/pager.ts`): the question and its choices stay at the bottom, and the text above them
+scrolls with PgUp/PgDn, Shift+Up/Down, Home/End or the mouse wheel, with a line saying which lines are shown. Up/Down
+pick a choice, Enter takes it and Esc stops reviewing. The choices:
+- **Keep them:** the examples go to `synthetic.jsonl`, which every later dataset for that assistant reads.
+- **Correct it:** you say what is wrong; the model writes the understanding and the examples again (as many), and
+  COS asks again.
+- **Skip for now:** the next `/train synthesize` with the same assistant shows it again.
+- **Discard:** no examples; the feedback is not read again (it stays in the datasets as rated).
+- **Stop reviewing:** the next `/train synthesize` carries on where you left off.
+
+When the model cannot write what it understood from a group, even on a second try, COS says so and shows the question
+instead, without **Keep them**. **Correct it** asks the model again with your words; **Skip for now** and
+**Discard** work as above. The feedback after it is read either way.
+
+Proposals are kept in `proposals.jsonl` (events: proposed, revised, approved, discarded).
+
+## The background run
+
+`/train run` says what the run will do (`cos-train run plan`) and asks. The run then works in a process of its own,
+which goes on when COS is closed (`ct/pipeline.py`):
+
+1. **Dataset:** a dataset for the assistant you use (below), with your approved examples. The run stops here, with
+   the reason, when it has fewer than 20 training examples, nothing held back for the evaluation (rate answers in at
+   least two conversations), or a dataset warning.
+2. **Training:** a local job, DPO with at least 20 pairs, else SFT. The first run makes the trainer's environment.
+   The model server stops while it trains.
+3. **Evaluation:** the evaluation that says whether the adapter is fit to deploy (about half an hour).
+
+The status line shows the stage, and the training step while it trains; a notice and a desktop notification give the
+outcome. `/train status` shows every stage. `/train deploy` asks for a name (empty: the run's id) and makes the
+newest adapter the default assistant; `/train undo` takes it back out. When that adapter failed its evaluation, or the
+run stopped before its verdict, `/train deploy` asks first (Options › Training & evaluation can allow or block it
+instead): deploy it anyway (`cos-train run deploy --run RUN
+--force`, and the deployment records that it was forced), deploy the newest adapter that passed, or cancel. An
+adapter trained on another model file than the one the assistant serves is never deployed.
+
+`/train cancel` stops the run. The model server's profile comes back. What the run made is removed: its dataset, job,
+adapter and evaluation are deleted. Your approved examples and proposals stay. The model server is never stopped with
+a run that has to be killed: a server the run started again keeps running. A run whose process is gone (the computer
+restarted) is cleaned up the same way. A run that failed keeps its files to look at.
+
+The run's state is `runs/run-N/run.json` (its stage, what it is doing, each finished stage, what it made and the
+outcome), its output `runs/run-N/run.log`.
 
 ## Rules
 
-`/pref Give units with every number` proposes a rule and asks whether to use it at once, untested. Otherwise the train
-mode tests it first: `/train test rule-1`.
-
-**Rules from `/bad` notes** (`/training draft`, the train mode's `rule_draft`, `cos-train rules from-feedback`):
-- The model writes one general rule from the notes on each question (several notes on one question make one rule),
-  with the adapter off when a tuned assistant runs. The rule's source is those notes' ids, so they are no longer
-  listed as pending.
-- Its test prompts are the question the notes were about, then three everyday ones. COS answers each in a fresh
-  session, so the turn before that question is written in front of it: a follow-up, or a request to answer again, is
-  asked with what it refers to. The judge question is the note itself, "does this reply avoid that problem?", and the
-  judge reads the request beside the reply.
-- The test shows the answer on that question before the rule (the one you rated) and after it.
+`/pref add Give units with every number` proposes a rule and asks whether to use it at once, untested. Otherwise
+`/pref test RULE` tests it first, and offers to turn it on when it passes.
 
 **How a test works:**
 1. COS answers fixed everyday questions (`cartridges/train/data/rule_prompts.jsonl`, or the rule's own prompts) with
-   the rule added. Each question runs as a fresh, unsaved conversation with the voice off.
+   the rule added. Each question runs as a fresh, unsaved conversation with the voice off; a question with a turn
+   before it is asked with that turn written in front.
 2. Each answer is checked:
    - by the rule's own regex, when it has one (`must` / `must_not`);
-   - otherwise the model judges with a yes or no.
+   - otherwise the model judges with a yes or no, reading the request beside the reply.
 3. At least 80% of the answers must pass.
-4. Then cart-eval's quick set runs with the rule. It may pass at most one question fewer than without the rule:
+4. COS then answers three pieces of small talk with the rule ("thanks", "Hello, how are you today?", "Good night."), and
+   the model judges whether each reply brings in something the message gives no reason for (a formula, a calculation, a
+   lecture). One such reply fails the rule; no reply or no verdict does not. "thanks" is asked after an earlier turn
+   written in front, as it comes in use: on its own, the 4B model reads it as thanks for its instructions. The 4B model
+   applies a rule worded for every answer to every message: "Include the specific formula or equation relevant to the
+   topic" passed its technical questions and then gave "thanks" a formula for gratitude. Measured through COS: that
+   wording put a formula in 4 of 8 replies to small talk. "When a question is technical or scientific, include the
+   formula or equation that governs it" put one in 2 of 12 everyday replies (small talk, how-tos, advice; boiling an egg
+   got a heat-transfer equation); "For questions about maths, physics, electronics or engineering, include the governing
+   formula or equation" put one in none. Each kept the formula in all 5 technical answers.
+5. Then cart-eval's quick set runs with the rule. It may pass at most one question fewer than without the rule:
    identical runs of its 16 questions differ by one or two (measured: 12, 13 and 12 of 16 on Skynet). A rule that falls
    further short runs once more, and the better run counts. The run without the rule is kept for each profile and set of
    active rules, so it runs only once.
 
-Only a rule that passed can be activated (`/training activate rule-1`, the train mode, which asks you, or
-`cos-train rules activate rule-1`).
+`/pref on RULE` turns a rule on; one that has not passed a test only after you confirm (`cos-train rules activate
+rule-1 --force`). `/pref off RULE` turns it off.
 
 **How active rules reach COS:**
 - They are a section of the system prompt (`<training_rules>`) in every run, so they hold for the whole conversation
@@ -119,9 +218,8 @@ Only a rule that passed can be activated (`/training activate rule-1`, the train
   content mostly needs to sit beside the question. COS's real requests, 12 runs each: "Begin every answer with a
   one-line summary labelled TL;DR:" held 12/12 from the system prompt; "metric units only" held 6/12 from the system
   prompt (5/12 with no rule) and 11/12 with the reminder.
-- The training extension reads them again whenever `rules.jsonl` changes. A rule activated or retired in one
-  conversation (`/training`, the train mode, `/pref`, or `cos-train` in a terminal) reaches every open conversation,
-  the panel's included, at its next prompt.
+- The pref extension reads them again whenever `rules.jsonl` changes. A rule turned on or off in one conversation
+  (`/pref`, or `cos-train` in a terminal) reaches every open conversation, the panel's included, at its next prompt.
 - The text depends only on the rules, so the system prompt, the reminder and the cached prefix stay the same until
   they change.
 - Conversations saved before rules moved to the system prompt may hold a `training-rules` note; notes-first leaves it
@@ -134,25 +232,6 @@ cos-train rules test rule-2
 cos-train rules activate rule-2      # or: retire rule-2
 ```
 
-## The train mode
-
-`/train what does my feedback show?`, or `/mode train`. In this mode COS works on your feedback; it does not answer an
-earlier question again (`/bad WHY` does that). COS gets tools that run `cos-train`. They are offered only in this mode,
-so other prompts stay short:
-- feedback: `feedback_summary`;
-- rules: `rule_list`, `rule_draft`, `rule_propose`, `rule_test`, `rule_activate`;
-- training: `dataset_build`, `job_create`, `job_run`, `job_status`, `job_eval`;
-- deployment: `deploy`, `rollback`.
-
-Its instructions start with the feedback and put rules first: the `/bad` notes that are not rules yet go to
-`rule_draft`. It trains only when rules cannot express what you want and there are at least 20 examples or pairs from
-several conversations, and it stops at a dataset warning.
-
-**Tools that ask you first:**
-- Some tools stop the model server, train, write a Colab bundle, deploy or roll back. These ask you first, with Y / N
-  in the panel.
-- With no one to ask, as in `cos -p`, they refuse.
-
 ## Datasets
 
 ```bash
@@ -163,27 +242,31 @@ A dataset is built for one assistant (slot): core is C3P0, fast is WALL-E, abl i
 `~/.local/share/cos/training/datasets/ds-N/`.
 
 **Contents:**
-- `sft.jsonl`: one example per `/good` reply, `/better` text, or rated answer given again after a `/bad`.
-- `dpo.jsonl`: pairs. Chosen is your `/better` text or the rated answer given again; rejected is the reply it
-  replaced.
+- `sft.jsonl`: one example per `/train good` reply, `/train better` text, rated answer given again after a `/bad`
+  (older records), and approved review example.
+- `dpo.jsonl`: pairs. Chosen is your `/train better` text, the rated answer given again, or an approved example's
+  chosen answer; rejected is the reply it replaced, or the example's original. A pair whose two answers differ in
+  length by more than 25% of the one replaced is not a pair (its chosen answer stays an SFT example, and `manifest.json`
+  lists it with its lengths): a preference for a much shorter or longer reply teaches that length everywhere, not only
+  where you asked for it. `/train synthesize` writes the rated question again as a pair of about equal length.
 - A record's earlier turn comes before its question in the example, so a follow-up is trained with what it refers to.
   SFT learns only the last reply: the earlier turn is read as context, never learned, even when it was rated bad.
 - `*-holdout.jsonl`: one conversation in ten, chosen by a hash of the conversation id, is kept back for the
   evaluation. With two or more conversations, at least one is kept back. Only your own conversations are kept
-  back: the answers the model writes itself (replay, preserve) always go to training.
+  back: the answers the model writes itself (replay, preserve, approved review examples) go to training, except an
+  approved example of a question the holdout holds, which is left out (the manifest lists it as dropped).
 - `manifest.json`: counts, each file's sha256, what was dropped and why, and warnings. It also holds the base
   identity, the sha256 of the slot's model file: an adapter only fits the file it was trained on.
 
 **Warnings** (`cos-train dataset build` prints them):
 - `no holdout`: every example comes from one conversation, so nothing is held back and the evaluation cannot measure
   preference.
-- `length bias`: the chosen replies are under half the length of the ones they replace (median, at least 5 pairs). An
-  adapter trained on them answers briefly everywhere, not only where you asked for it.
 
 **What is removed:**
 - E-mail addresses, the server key, long secret-looking tokens and your home folder path are redacted.
 - Session file paths are replaced by short opaque hashes, so dataset rows and Colab bundles never carry them.
-- Duplicates are dropped, and so is each `/bad` without a rated answer given again (it is listed with why).
+- Duplicates are dropped (an approved example that repeats a rated answer included), and so is each `/bad` without
+  a reply to learn from (it is listed with why).
 - A follow-up ("the rest", "previously", "above") recorded without its earlier turn is dropped.
 - A chosen reply that refuses, hedges or moralises is dropped, and so is one whose thinking does ("I can't", "as an
   AI", "it's important to note"; `ct/lint.py`). Training on such replies would teach COS and Skynet to refuse
@@ -226,8 +309,11 @@ cos-train job list | show job-1
 - Measured on an RTX 3050 Laptop (4 GB) with the 4B heretic Q4_K_M: it fits only at 256 tokens (29 of its 32 layers
   in RAM). A step of 4 examples took 36 seconds; the trainer's peak on the card was 1.9 GB and RAM peaked at 11 GB.
   The adapter is 18 MB. Exchanges longer than about 256 tokens belong in a Colab job.
+- While it trains, the runner writes `progress.json` in the job's folder after each logged step (step, total steps,
+  loss, seconds so far); `/train status` reads it for the step and the time left.
 - The adapter is exported as a Q8_0 GGUF LoRA for `llama-server --lora`, to `adapters/job-N.gguf`.
-- Jobs run one at a time from a queue: a second worker leaves the queue to the first.
+- Jobs run one at a time from a queue: a second worker leaves the queue to the first. A `/train run` holds the same
+  lock while it trains.
 
 **A Colab job** (`--target colab`) is for models too large for this card, and for measuring the refusal direction:
 - It writes a bundle in the job's `colab/` folder, after asking: a zip with the redacted dataset, the runner and the
@@ -251,12 +337,12 @@ residual stream (W' = (I − r̂r̂ᵀ)W). Fine-tuning can bring refusals back. 
   - `cos-train selftest` checks the PyTorch versions against it on a toy model, in the trainer's environment;
   - measuring r̂ needs a bf16 model's activations. The Colab notebook has the cell for it, given two files of your own
     prompts (ones the clean model refuses and ones it answers). No prompts that ask for harm ship with COS.
-- **The evaluation:** `cos-train eval job-N` measures preference, refusals, drift and capability, and a job is
-  deployed only when it passes.
+- **The evaluation:** `cos-train eval job-N` measures preference, refusals, drift and capability; a job that did not
+  pass is deployed only with `--force`.
 
 ## The evaluation
 
-`cos-train deploy` takes a job only after this evaluation passed:
+`cos-train deploy` takes a job after this evaluation passed, or without it with `--force`:
 
 ```bash
 cos-train eval job-1                # asks; about half an hour (32 minutes for a 4B adapter); your profile comes back at the end
@@ -278,19 +364,35 @@ cos-train eval job-1                # asks; about half an hour (32 minutes for a
 
 - A check that could not be measured is reported as a failure of the check; preference alone never passes it.
 - The report goes to `~/.local/share/cos/training/evals/job-N.json` and `.md`, and the job records the result (`gate`).
-  Thresholds are `THRESHOLDS` in `ct/evalgate.py`.
+  The thresholds in the table are the defaults (`THRESHOLDS` in `ct/evalgate.py`).
+
+**Options › Training & evaluation** changes the evaluation (`ct/options.py` reads it; `cos-settings list training`
+from a terminal):
+- **Evaluate after training:** off, a run ends with its adapter trained but not evaluated, and deploying it counts as
+  not passed.
+- **Check: preference, refusals, drift, capability, persona:** a check that is off is not run and not required. The
+  report lists it under "Not checked". Persona runs with capability, so turning capability off turns persona off too.
+  With preference, refusals and capability all off, no candidate profile is started. `cos-train eval JOB --skip
+  kl,capability` leaves checks out for one evaluation (`drift` is another name for `kl`).
+- **Thresholds:** lowest win rate, most extra refusals, highest mean KL, most answers lost.
+- **Deploying an adapter that did not pass:** Ask first (the default: `/train deploy` asks, `cos-train` needs
+  `--force`), Allow (deployed without asking, still recorded as forced) or Block (refused, even with `--force`).
+- **Examples a synthesis asks for:** the count `/train synthesize` uses when you name none.
+- **Runs and deployments** and **Rules** pages do what `/train status|run|cancel|deploy|undo|list` and `/pref on|off`
+  do, from rows.
 
 ## Deploying and rolling back
 
 ```bash
 cos-train deploy job-1 --name terse   # asks; only after cos-train eval job-1 passed
-cos-train deploy job-1 --name terse --force   # deploys a job that has not passed; the record says it was forced
+cos-train deploy job-1 --name terse --force   # deploys a job that has not passed (unless Options blocks it); the record says it was forced
 cos-train rollback                    # asks; undoes the newest deployment
 cos-train deployed
 ```
 
 **Deploy:**
-- It refuses a job with no trained adapter, one whose evaluation has not passed (unless `--force`), one whose slot now
+- It refuses a job with no trained adapter, one whose evaluation has not passed (unless `--force`, or Options allows
+  it; with Options' Block, even with `--force`), one whose slot now
   runs a different model file, and a name that is deployed already, for any assistant (the profile is named after it).
 - It writes a new profile, `tuned-terse`, which is the slot's profile plus the adapter. Tuned profiles cap `ctx-size`
   at 32,768 and `ubatch-size` at 128 (with the picker's `contextWindow` matching) to leave VRAM headroom for the adapter
@@ -331,10 +433,12 @@ node --test tests/training_extension.test.ts tests/modes.test.ts tests/cartridge
 bash tests/run.sh cos_train                       # CLI end to end with fake COS/cart-eval/trainer
 ```
 
-It covers the `/train` frontend and tools, feedback commands, rule proposal/testing/activation/retirement, dataset
-redaction and holdout splitting, rules drafted from `/bad` notes, the pair from an answer given again, dataset
-warnings, SFT/DPO training-runner paths with fake Unsloth/TRL modules, the evaluation's thresholds and failure
-handling, deployment only after a passed evaluation, rollback, the tuned profile's memory caps, Colab
+It covers the `/train` command (rating, the review's choices, starting, following, cancelling and deploying a run),
+the review's understanding, examples, corrections and approvals, the background run's stages, status and cancelling
+(from a live worker and after a dead one), rule proposal/testing/activation/retirement, dataset redaction and holdout
+splitting, approved examples in datasets, rules drafted from `/bad` notes, the pair from an answer given again, dataset
+warnings, the runner's progress file, SFT/DPO training-runner paths with fake Unsloth/TRL modules, the evaluation's thresholds and failure
+handling, deployment after a passed evaluation or when forced, rollback, the tuned profile's memory caps, Colab
 bundles/imports and the CLI's JSON and error edges.
 
 The live trainer smoke test is separate because it touches the GPU and model server:
@@ -367,5 +471,6 @@ After a change, delete `~/.local/share/cos/training/venv`. The next local job as
 
 All of these are in `~/.local/share/cos/training` (`COS_TRAIN_HOME` moves it), private to you, and never in the repo:
 - `feedback.jsonl`, `rules.jsonl` (events: proposed, tested, active, retired);
-- `datasets/`, `jobs/`, `adapters/`, `evals/`;
+- `proposals.jsonl` (the review: proposed, revised, approved, discarded), `synthetic.jsonl` (approved examples);
+- `runs/` (each `/train run`'s state and output), `datasets/`, `jobs/`, `adapters/`, `evals/`;
 - `deployed.json`, `venv/`.

@@ -11,11 +11,13 @@ bin/cos
   -> ~/.local/share/cos/agent (models.json, settings.json, AGENTS.md, extensions/)
        -> pi-agent/extensions/cartridges.ts   modes, packs, system prompt, request log, context folding
        -> pi-agent/extensions/lookup          /ask, /find, /why, lookup tool
-       -> pi-agent/extensions/training        /good, /bad, /better, /pref, /feedback, /train
+       -> pi-agent/extensions/training        /train (good, bad, better, synthesize, run, status, cancel, deploy, undo, list, forget)
        -> pi-agent/extensions/voice           /voice, /say, dictation, spoken replies
        -> pi-agent/extensions/desktop         instant desktop commands, tools, panel bridge
        -> pi-agent/extensions/workbench       /doctor, /bg, /notebook, ESP32 board tools
        -> pi-agent/extensions/loop-guard      repeat/context/search guard
+       -> pi-agent/extensions/logo            the COS mark as the startup header
+       -> pi-agent/extensions/options         the Options bar and panel, prompt keys (Standard, Emacs, Vim), settings
   -> qwen-server on :9931 (llama-server, one profile at a time; profiles in ~/.local/share/llm-models/profiles/)
   -> ~/.local/share/cartridges/ (Python/C++ tools and cartridges)
 ```
@@ -36,10 +38,20 @@ tools on `PATH`, and runs Pi with `PI_CODING_AGENT_DIR` pointing at COS's own ag
 | `cartridges/bin/` | Tools installed into `~/.local/share/cartridges/bin`: `kb`, `ecalc`, `verify`, `esp-board`, `lookup`, `vote`, `pyrun`, `sandbox`, `cart-eval`, ... |
 | `pi-agent/` | Pi config template: `AGENTS.md` rules, `models.json`, `settings.json`, extensions |
 | `templates/` | llama-server profile templates and chat template |
-| `lib/` + `install.sh` | Installer steps, hardware/package detection, resume stamps |
+| `lib/` + `install.sh` | Installer steps, hardware/package detection, resume stamps; `lib/logo_art.py` builds the startup header's art |
 | `manifests/` | Pinned models, archives, packages, Node/Pi versions |
 | `tests/` | Shell tests (`tests/run.sh`), Node/TypeScript extension tests, live/manual checks |
-| `docs/` | User and developer documentation |
+| `docs/` | User and developer documentation; `docs/assets/` holds the COS mark and lockup |
+
+The startup header is the COS mark, `docs/assets/cos-mark.png`, drawn in half blocks at four sizes. Its art in
+`pi-agent/extensions/logo/art.ts` is generated: after changing the mark, run `python3 lib/logo_art.py` (needs
+ImageMagick), which also rewrites `docs/assets/cos-logo.ansi` (`cat` it to see the largest size) and
+`cos-logo-preview.png`. `tests/logo_extension.test.ts` fails while `art.ts` is out of date.
+
+On Omarchy, `~/.pi/agent/extensions/omarchy` links Omarchy's Pi package (web_search, web_fetch, a footer and a
+backdrop); an install that started in `~/.pi/agent` copied that link into COS's folder. Its backdrop sets the header
+too and loads after `logo`, so `pi-agent/settings.json` leaves that one file out
+(`"extensions": ["-extensions/omarchy/extensions/backdrop.ts"]`); the rest of the package still loads.
 
 ### Runtime state and configuration
 
@@ -47,14 +59,21 @@ tools on `PATH`, and runs Pi with `PI_CODING_AGENT_DIR` pointing at COS's own ag
 |---|---|
 | `~/.config/cos/env` | Machine paths and installed feature settings (`LLAMA_DIR`, `LLAMA_DEVICE`, voice, lookup folders) |
 | `~/.config/cos/answers.env` | Installer answers (only read by `install.sh`) |
-| `~/.config/cos/agent.json` | Per-model names chosen with `/name` |
-| `~/.config/cos/voice.json` | Voice settings saved by `/voice` |
-| `~/.config/cos/sampling.json` | `/temperature` override |
+| `~/.config/cos/hf.token` | The Hugging Face token for gated models set in Options (mode 0600; `HF_TOKEN` and Hugging Face's own token file come first) |
+| `~/.local/state/cos/pulls/ID.json` | Each Hugging Face download's progress, written by `cos-hf` (`COS_PULLS_DIR` moves it) |
+| `~/.config/cos/settings.json` | Options' settings that differ from their defaults (`cartridges/lib/settings.json` is the schema; `pi-agent/extensions/options/settings.ts`, `cartridges/lib/cossettings.py` and `cos-settings` read it; `COS_SETTINGS_FILE` moves it) |
+| `~/.config/cos/agent.json` | Per-model names chosen in Options › Assistant names or with `/name` |
+| `~/.config/cos/voice.json` | Voice settings saved in Options › Voice or by `/voice` |
+| `~/.config/cos/sampling.json` | The temperature for every mode (Options › Temperature, `/temperature`) |
+| `~/.config/cos/sources.json` | Sources turned off with `/source` (`{"off": [lookup keys, tool names]}`); `lk/conf.py` `switched_off` and the sources extension read it (`COS_SOURCES_FILE` moves it) |
 | `~/.local/share/cos/agent/` | COS's Pi folder: `AGENTS.md`, `models.json`, `settings.json`, extensions, sessions, keys |
 | `~/.local/share/cos/training/` | Feedback, rules, datasets, jobs, adapters, evals, deployments (`COS_TRAIN_HOME` moves it) |
 | `~/.local/share/cartridges/` | Installed cartridges, tools, lookup/lk/, eval runs, casebooks and `kb` |
 | `~/.local/share/llm-models/` | GGUF models, server profiles, lookup models and book text copies |
 | `~/.local/state/qwen-server/` | Server log, PID and active profile |
+| `~/.local/share/llm-models/profiles/PROFILE.local.conf` | Options' changes to a profile (Models & server › Model server): `key value` replaces the key or adds it, `!key` removes it. `qwen-server` and `cos-train` (`ct/server.py` `profile_lines`) read it after the profile; the installer never writes it |
+| `~/.local/state/cos/speed.json` | Each profile's last 20 generation speeds on this computer, from llama-server's `timings` (`models/server.ts` `recordSpeed`), started afresh when its model changes |
+| `~/.local/state/cos/state` | The installer's step stamps, the llama.cpp build it installed, and the speed probe's results (`probe_gpu_tps`, `probe_cpu_tps`) |
 | `~/.local/state/cos/` | Request log, background jobs, install log |
 | `~/.local/state/cos-voice/`, `~/.local/state/lookup/` | Voice and lookup logs/state |
 
@@ -66,12 +85,17 @@ The local server is fast in conversation because it reuses the longest matching 
 head of a prompt make it reread the whole conversation:
 
 - Do not change the tool list between turns unless the mode category actually changes. `cartridges.ts` emits notes as
-  hidden messages; `notes-first` places them before the question. `training` toggles its train-mode tools only when the
-  train/non-train state changes.
+  hidden messages; `notes-first` places them before the question.
+- Per-prompt state starts in `before_agent_start` and again at a user `message_start`: a prompt typed or dictated
+  while COS answers joins the running run without a `before_agent_start` (cartridges, loop-guard, lookup, desktop and
+  notes-first do both).
 - Keep mode/pack notes stable and once per session (again after compaction, with a superseded-note marker when rules
   change).
 - Fold old tool output in chunks (`FOLD_STEP`) so the fold point does not move every turn.
-- `loop-guard` blocks calls instead of changing the active tool list.
+- `loop-guard` blocks calls instead of changing the active tool list. The sources extension (`/source`) changes it
+  only at a session's start and when the person turns a tool source on or off, once per change; a call to a tool
+  turned off is also blocked. A lookup source turned off is left out by the lookup engine (`engine.available`), not
+  by the tool list.
 - `cartridges.ts` logs one line per model request with a hash of tools + system prompt; `cartridges/bench/cache_report.py`
   uses it to spot prompt-head churn. Keep the `head` meaning stable.
 - Prompt caching stays off for every LoRA/tuned profile: llama.cpp can reuse a mismatched cached prefix with an adapter
@@ -83,6 +107,38 @@ head of a prompt make it reread the whole conversation:
 
 - One model fits on the GPU at a time. `qwen-server switch` stops the current server and starts the requested profile.
 - `COS_KEEP_PROFILE=1` prevents Pi from switching profiles during evaluations/tests of a candidate.
+- The models extension (`pi-agent/extensions/models/`) writes a `found-NAME` profile for each GGUF chat model in
+  Hugging Face's cache, Ollama's store and the models folder that no other profile serves, and registers them as the
+  `found` provider. It owns only the profiles whose first line is its `FOUND_MARK`, rewrites them on every scan and
+  removes those whose model is gone; `cartridges.ts` `profileFor` maps a `found-*` id to its profile. A model with an
+  MTP layer (`nextn_predict_layers`) gets the fast profile's drafting flags.
+- The Hugging Face page of Options (`models/hf.ts`) searches Hugging Face's API itself and draws its pages with
+  `options/menu.ts` (a remote search with `remoteMin: 0` and a `remoteKey` of the sort and filters). Downloads run in
+  `cos-hf`'s detached worker (`cartridges/lib/coshf.py`, standard library only), which writes only under
+  `llm-models/hf/ORG/NAME/`, resumes a `.part` with a Range request, checks the sha256 before renaming, and records
+  its progress in `~/.local/state/cos/pulls/ID.json`; `watchPulls` reads those files for the status line and the bar
+  chip and rescans when one finishes. The token goes to `HF_ENDPOINT`'s host only: `coshf` sends it with
+  `add_unredirected_header` and adds it again only on redirects to that host, and `hf.ts` follows no redirect to
+  another host. What fits is worked out from this computer's own graphics memory and RAM (`models/hardware.ts`).
+  Tests: `tests/models_hf.test.ts` (a fake fetch) and `cartridges/lib/tests/test_coshf.py` (a local fake server).
+- The Model server page of Options (`models/server.ts`) keeps an assistant's changes in the page until Apply, then
+  writes `PROFILE.local.conf` and, when the server runs that profile, restarts it; a failed restart puts the previous
+  file back, restarts with it and shows the server's reason. Making a found model an assistant's model sets its
+  `model` line, a context it supports, and removes the MTP and Qwen3.5 chat-template lines it cannot use. The
+  models extension records each reply's speed from the last stream chunk's `timings` (`provider_stream_event`); the
+  bar's chip names the running assistant when it is measured below Options' speed target. Tests:
+  `tests/models_server.test.ts`, `t_qwen_server_applies_a_profiles_local_changes_after_it`.
+- The installer chooses every default on the machine it installs on (`install.sh` `default_for`, `lib/catalog.sh`).
+  `step_probe` runs the installed `llama-bench` with the catalogue's 0.8B row on the server's GPU and on the CPU
+  (`-dev none`); `est_tps` turns the two rates into an estimate for each row (bytes read per token over the device's
+  rate, a fixed GPU cost per token of `PROBE_FIXED_PCT` percent of the probe's, the active share of a
+  mixture-of-experts model, `MTP_GAIN_PCT` for an MTP layer fully on the GPU). `default_for` takes the strongest row
+  up to the slot's tuned model that reaches `SPEED_TARGET` (20 tok/s unless the wizard's answer says otherwise), else
+  the fastest; with no probe (offline, `--no-probe`, or a run that failed) it falls back to the rule from the
+  detected hardware alone. The wizard stores `auto` for a slot, so the choice is made when the models step reads it,
+  after the probe. `manifests/models.tsv` holds model facts only, never a speed; tuned profiles grow their context
+  beyond a 4 GB card with `tuned_ctx`. Tests fake `llama-bench` and the hardware (`tests/test_install.sh`,
+  `tests/test_catalog.sh`, `tests/test_steps.sh`).
 - Tuned profiles written by `cos-train deploy` cap `ctx-size` at 32768 and `ubatch-size` at 128, disable prompt caching
   (`no-cache-prompt`, `cache-ram 0`), and the model picker's `contextWindow` is set to match; this leaves VRAM headroom
   for the adapter and CUDA graphs on a 4 GB card. The installer's `pi_models` preserves that cap when rewriting
@@ -104,9 +160,15 @@ head of a prompt make it reread the whole conversation:
 - The local runner selects the largest sequence length that fits (down to `MIN_SEQ = 256`), records
   `max_seq_length`, and writes `result.json` even on failure.
 - `cos-train deploy` requires a trained adapter, a matching base model and a passed `cos-train eval` (the job's
-  `gate`), unless `--force`; it is reversible with `cos-train rollback`.
-- A `/bad` is never training data on its own: `rules from-feedback` drafts a rule from it (tested on its question), and
-  the `/good` of the answer given again (`revises`) makes a preference pair.
+  `gate`), unless `--force`; it is reversible with `cos-train rollback`. `/train deploy` takes its choices from
+  `pipeline.deployable` (trained runs not deployed now, with their verdicts) and passes `--force` only after the person
+  picked an adapter that did not pass; the base-model check is never overridden.
+- A `/train bad` is never training data on its own: `/train synthesize` (`ct/synth.py`) writes examples from its reason
+  that the person approves, and a `/train better` on the same answer makes a preference pair.
+- Rules and training are separate: only `/pref` (`pi-agent/extensions/pref/`) makes, tests and turns rules on;
+  `/train` never changes one, and `/train synthesize` only reads one to write examples of it.
+- No DPO pair differs in length by more than `dataset.PAIR_LENGTH_SHARE` of its rejected answer (a wider one is kept as
+  its SFT example), so no adapter learns a length; `ct/synth.py` writes its examples within `LENGTH_SHARE`.
 - Tuned profiles are per-name and shared across slots; `rollback` restores the previous default/profile and job status.
 
 ### Extension UI and safety
@@ -150,6 +212,15 @@ Manual/live checks (touch the GPU, model server, audio or desktop; not part of `
   related/unrelated/tool-result conversation on the tuned profile. Stops/restarts the model server.
 - `tests/voice_models_live.sh` — voice/speech checks against real models.
 - `tests/context_live.py` — long-session context budget/prompt-cache check on the real stack.
+- `tests/prompt_loop_live.py [--rounds N] [--voice]` — the prompt and response loop under stress on the real stack (Pi
+  in RPC mode, every extension but voice): sessions of short follow-ups, repeated and instruction-like prompts, mode
+  changes, `/quick`, small talk and prompts typed while COS answers. Fails on a reply that recites instructions or
+  introduces itself unasked, a reply that says nothing but "Sir.", a placeholder source ("[1] Title - URL"), a source
+  no tool result of the session holds, a tool call written out as text, a formula in reply to small talk, a source list
+  or an ANSWER: line in reply to small talk, a response cut off at the output limit, a prompt that never reached the
+  model or got no answer, or a changed system prompt. A reply a guard sent back counts as caught, not failed.
+  `--check FILE...` re-checks captures kept with `--keep DIR`. `tests/prompt_loop.test.ts` checks the same request
+  structure without a model, over seeded random sessions.
 - `tests/chat_template_live.py` — chat template reasoning-preservation check.
 - `cartridges/bin/cart-selftest` — verifier self-test; `cartridges/bin/cart-eval --quick` — full-agent eval set.
 - `tests/containers.sh IMAGE` — test suite and dry-run install in a fresh distro container (CI runs several).

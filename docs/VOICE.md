@@ -27,7 +27,9 @@ the model, so it works the same with every model in the `/model` picker (`tests/
   before sending.
   - End with "send it" to send straight away.
   - End with "stop listening" to stop at once; the words before it stay in the prompt box.
-  - Say "scratch that" to take the last dictation back out of the prompt box.
+  - Say "scratch that" (or "clear that", "delete that") on its own to take the last dictation back out of the
+    prompt box. A dictation that ends with "scratch that" is dropped, with a notice. After other words, "clear
+    that" and "delete that" are part of the request: "the file in /tmp, delete that" goes into the prompt box.
 - **alt+s** (or `/voice stop`) stops the voice, cancels a recording and ends conversation mode. The rest of that
   run stays silent even if the model is still writing.
 - The status bar shows the keys that apply: `● REC 3.2s  alt+v finish · alt+s cancel` while recording, and
@@ -45,9 +47,9 @@ the model, so it works the same with every model in the `/model` picker (`tests/
     and "0x3FF4" becomes "hex 3 F F 4".
 
 ### Settings
-`/voice` on its own opens a menu of every setting. Pick one to change it; each change is saved as the default in
-`~/.config/cos/voice.json` and lasts across sessions. Esc closes the menu. The menu also says when speech
-recognition or espeak-ng is missing.
+Options › Voice › Voice settings (or `/voice` on its own) lists every setting. Enter changes one; each change is saved
+as the default in `~/.config/cos/voice.json` and lasts across sessions. Esc goes back. Opened with `/voice`, the page
+also says when speech recognition or espeak-ng is missing.
 
 Spoken replies and the wake word start on. Turning either off (`/voice off`, `/voice wake`) is saved and kept for
 later sessions; the installer leaves the wake word off when dictation was not installed.
@@ -124,7 +126,7 @@ about a second later, however long you spoke. `/voice until` decides what ends t
 | `/voice until` | Ends when |
 |---|---|
 | `pause` (default) | you have said something and then pause for 2 s (`VOICE_PAUSE`), or a part ends with a stop phrase |
-| `phrase` | a part ends with a stop phrase: "send it", "send that", "stop listening", "stop conversation", "goodbye", "scratch that". Pauses for thought do not end it |
+| `phrase` | a part ends with a stop phrase: "send it", "send that", "stop listening", "stop conversation", "goodbye", "scratch that" ("clear that" and "delete that" only when said on their own). Pauses for thought do not end it |
 | `key` | only alt+v |
 
 alt+v, alt+s and Esc work with every setting. For other programs that use `cos-voice`, set it with `VOICE_STOP`

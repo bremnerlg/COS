@@ -134,7 +134,8 @@ lookupd (C++17: libzim, Xapian, zstd, mmap) keyword search, exact titles/aliases
 ```
 
 - **lookupd** opens everything read-only and memory-mapped, answers over a Unix socket (tab-separated request, JSON reply), never
-  calls a model, and is started on demand like `qwen-server`. C++ only because libzim and Xapian are C++ libraries.
+  calls a model, and is started on demand like `qwen-server`; a request that finds it gone (it stopped after the lookup checked that it
+  runs) starts it again and is sent once more. C++ only because libzim and Xapian are C++ libraries.
 - **Sidecars are keyed by ZIM UUID.** If an archive is replaced, stale sidecars are refused, not silently used.
 - **Install paths that survive `cart-activate`**: the extension lives in `extensions/lookup/index.ts`. A loose `extensions/lookup.ts` would be
   moved away by `cart-activate --undo`. The v2 `cartridges.ts` narrows the tool list, so `lookup` and `lookup_open` must be added to its base
