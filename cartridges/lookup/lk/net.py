@@ -1,13 +1,21 @@
-"""Clients: lookupd (Unix socket) and the local model servers (HTTP)."""
-import json, os, socket, threading, urllib.error, urllib.request
+"""Clients: lookupd (a Unix socket, or a named pipe on Windows) and the local model servers (HTTP)."""
+import json, os, threading, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from . import conf
 
 
+LOOKUPD_TIMEOUT = 120      # seconds a lookupd request may take
+
+
 class Lookupd:
-    """One connection per thread; requests are tab-separated lines, replies one JSON object per line."""
+    """One connection per thread; requests are tab-separated lines, replies one JSON object per line.
+
+    revive, when set (svc sets it to start_lookupd: this module cannot import svc), starts lookupd again when a request
+    finds it gone; the request is then sent once more. lookupd can stop between a lookup's check that it runs and the
+    lookup's first request, which comes after planning."""
     _local = threading.local()
+    revive = None
 
     def call(self, *args):
         line = "\t".join(str(a).replace("\t", " ").replace("\n", " ").replace("\r", " ") for a in args) + "\n"
@@ -17,10 +25,7 @@ class Lookupd:
                 if f is None:
                     if os.path.dirname(conf.SOCK) == conf.RUN:
                         conf.ensure_runtime_dir()
-                    s = socket.socket(socket.AF_UNIX)
-                    s.settimeout(120)
-                    s.connect(conf.SOCK)
-                    f = self._local.f = s.makefile("rwb")
+                    f = self._local.f = conf.cosplat.ipc_connect(conf.SOCK, LOOKUPD_TIMEOUT)
                 f.write(line.encode("utf8", "replace")); f.flush()
                 raw = f.readline()
                 if not raw: raise ConnectionError("lookupd closed the connection")
@@ -33,6 +38,7 @@ class Lookupd:
                     except OSError: pass
                 self._local.f = None
                 if attempt or isinstance(e, TimeoutError): raise
+                if isinstance(e, (ConnectionRefusedError, FileNotFoundError)) and self.revive: self.revive()
 
 
 d = Lookupd()

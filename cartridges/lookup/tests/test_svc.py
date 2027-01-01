@@ -84,6 +84,23 @@ class ConversationParked(unittest.TestCase):
     def test_an_empty_slot_or_a_server_without_a_save_folder_is_not_restored(self):
         self.assertEqual(self.run_parked(0)[0], ["save"])
 
+    def test_a_failed_save_leaves_no_file_and_files_of_lookups_no_longer_running_are_swept(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(d))
+        dead, alive = 2**22 + 7, os.getppid()
+        for pid in (dead, alive): open(os.path.join(d, f"lookup-{pid}.bin"), "wb").write(b"x" * 10)
+        open(os.path.join(d, "other.bin"), "wb").close()
+        own = os.path.join(d, f"lookup-{os.getpid()}.bin")
+
+        def post(port, path, body, timeout=300):
+            open(own, "wb").close()                          # the server wrote part of the file, then ran out of room
+            raise RuntimeError("Unable to save slot")
+        with mock.patch.object(conf, "SLOT_DIR", d), mock.patch.object(svc.net, "healthy", return_value=True), \
+             mock.patch.object(svc.cosplat, "pid_alive", lambda p: p == alive), mock.patch.object(svc.net, "post", post), self.lock():
+            with svc.conversation_parked(): self.assertFalse(svc.PARKED["now"])
+        self.assertEqual(sorted(os.listdir(d)), sorted([f"lookup-{alive}.bin", "other.bin"]))
+
     def test_a_failed_or_cancelled_lookup_still_restores(self):
         def boom(): raise SystemExit(143)
         with self.assertRaises(SystemExit):
@@ -166,3 +183,45 @@ class RerankBatches(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LookupdGone(unittest.TestCase):
+    """A lookupd request that finds lookupd gone (it stopped after the lookup checked that it runs) starts it again."""
+
+    class Conn:
+        """a connection whose reply is one JSON line"""
+        def __init__(self, reply): self.reply, self.sent = reply, b""
+        def write(self, b): self.sent += b
+        def flush(self): pass
+        def readline(self): return self.reply
+        def close(self): pass
+
+    def call_with(self, outcomes):
+        """net.d.call("search") when connecting gives OUTCOMES in turn (an exception or a connection); (result or the
+        exception raised, the number of restarts)"""
+        revived, it = [], iter(outcomes)
+        def connect(*a):
+            o = next(it)
+            if isinstance(o, BaseException): raise o
+            return o
+        net.d._local.f = None
+        with mock.patch.object(conf.cosplat, "ipc_connect", connect), mock.patch.object(net.d, "revive", lambda: revived.append(1)):
+            try: return net.d.call("search"), len(revived)
+            except Exception as e: return e, len(revived)
+            finally: net.d._local.f = None
+
+    def test_svc_gives_the_client_its_restart(self):
+        self.assertIs(net.d.revive, svc.start_lookupd)
+
+    def test_a_refused_or_missing_socket_restarts_lookupd_and_sends_the_request_again(self):
+        for gone in (ConnectionRefusedError(111, "Connection refused"), FileNotFoundError(2, "No such file")):
+            r, revived = self.call_with([gone, self.Conn(b'{"ok": 1}\n')])
+            self.assertEqual((r, revived), ({"ok": 1}, 1))
+
+    def test_a_timeout_or_a_second_failure_is_raised(self):
+        r, revived = self.call_with([TimeoutError("slow")])
+        self.assertIsInstance(r, TimeoutError); self.assertEqual(revived, 0)
+        r, revived = self.call_with([ConnectionRefusedError(111, "refused"), ConnectionRefusedError(111, "refused")])
+        self.assertIsInstance(r, ConnectionRefusedError); self.assertEqual(revived, 1)
+        r, revived = self.call_with([self.Conn(b""), self.Conn(b'{"ok": 2}\n')])     # a closed connection: reconnect only
+        self.assertEqual((r, revived), ({"ok": 2}, 0))

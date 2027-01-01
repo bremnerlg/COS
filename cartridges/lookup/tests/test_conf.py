@@ -36,7 +36,8 @@ class RuntimeFolder(unittest.TestCase):
         import stat
         with tempfile.TemporaryDirectory() as d:
             run = os.path.join(d, "cos-123")
-            with mock.patch.object(conf, "_XDG", None), mock.patch.object(conf, "RUN", run):
+            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": ""}), \
+                    mock.patch.object(conf.cosplat, "runtime_base", lambda: run):
                 self.assertEqual(conf.ensure_runtime_dir(), run)
                 self.assertEqual(stat.S_IMODE(os.stat(run).st_mode), 0o700)
                 os.chmod(run, 0o755)

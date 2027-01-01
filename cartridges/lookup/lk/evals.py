@@ -59,11 +59,14 @@ def report(rs, name):
           f"MRR {sum(1 / x['rank'] for x in rs if x['rank']) / n:.3f}  pool {sum(x['pool'] for x in rs) / n:.0f}  nominate {sum(x['nom_s'] for x in rs) / n:.2f}s judge {sum(x['judge_s'] for x in rs) / n:.2f}s")
 
 
-def answers(name, n=0, tag=""):
-    """Answer-level sets: wiki30 (graded by regex), traps (should be NOT FOUND), planted (a false fact in the best source)."""
+def answers(name, n=0, tag="", split=""):
+    """Answer-level sets: wiki30 (graded by regex), traps (should be NOT FOUND), planted (a false fact in the best source).
+    split "tune" or "test" keeps that half of the questions (split_of); "" keeps them all. LOOKUP_STRICTNESS sets the
+    level the engine answers at (conf.LEVELS)."""
     svc.ensure()
     os.makedirs(OUT, exist_ok=True)
     rows = [l.rstrip("\n").split("\t") for l in open(f"{conf.ROOT}/eval/{name}.tsv", encoding="utf8") if l.strip()]
+    rows = [r for r in rows if not split or split_of(r[0]) == split]
     rows = rows[:n] if n else rows
     out, res = f"{OUT}/{name}{tag}.jsonl", []
     done = {}
@@ -110,7 +113,7 @@ def main(a):
     if a[0] in ("so-dup", "ee-dup"):
         run_so_dup(get("--split", "tune"), int(get("--n", 200)), a[0][:2], "--no-dense" not in a, "--plan" in a, get("--tag", ""))
     elif a[0] in ("wiki30", "traps", "planted"):
-        answers(a[0], int(get("--n", 0)), get("--tag", ""))
+        answers(a[0], int(get("--n", 0)), get("--tag", ""), get("--split", ""))
     else:
         print("unknown set")
 

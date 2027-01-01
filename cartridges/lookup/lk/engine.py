@@ -14,13 +14,24 @@ def snapshot(src):
 
 
 def available(scope=None):
-    have = {s["key"] for s in net.d.call("status")["sources"]}
+    """The sources lookupd serves that the person has not turned off (conf.switched_off), within scope when given.
+    Every search asks it, so a source turned off is never searched, whichever command asks."""
+    have = {s["key"] for s in net.d.call("status")["sources"]} - conf.switched_off()
     return [s for s in (scope or have) if s in have]
 
 
+OFF_WHY = "every source it could search is turned off (/source enable SOURCE turns one back on)"
+
+
 def gather(q, pl, trace, dense=True):
+    """The judged candidate pages for q from the plan's sources that are available, else Wikipedia; none, with
+    trace["off"] set, when every source is turned off (nominate must never get an empty list: it would fall back to
+    the plan's sources, turned off or not)."""
     have = set(available())
     srcs = [s for s in pl["sources"] if s in have] or [s for s in ("wp",) if s in have]
+    if not srcs:
+        trace["off"] = True
+        return []
     P, _ = retrieve.nominate(q, pl, srcs, dense)
     trace["pool"] = len(P.c)
     cands = judge.pages(q, pl, P)
@@ -68,7 +79,7 @@ def evidence_for(q, pl, cands, trace):
 def fact(q, pl, ps, trace):
     """Short factual answers: the jury decides."""
     sel = judge.select(ps, 12, 3)
-    votes, groups = answer.jury(q, pl, sel, 5, trace)
+    votes, groups = answer.jury(q, pl, sel, T["jurors"], trace)
     if not groups: return None, votes
     g = groups[0]
     total = sum(x["weight"] for x in groups)
@@ -150,7 +161,7 @@ def ask(q, scope=None, progress=None, depth=0, reset=True):
     say("searching " + ", ".join(pl["sources"]))
     with timing.stage("search"): cands = gather(q, pl, trace)
     if not cands:
-        return finish({"tier": "NOT FOUND", "why": "no page matched", "answer": ""}, q, pl, trace, t0)
+        return finish({"tier": "NOT FOUND", "why": OFF_WHY if trace.get("off") else "no page matched", "answer": ""}, q, pl, trace, t0)
     say(f"reading {min(T['pages'], len(cands))} pages")
     with timing.stage("passages"): ps = evidence_for(q, pl, cands, trace)
     r = None
