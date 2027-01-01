@@ -91,6 +91,15 @@ test("spoken commands at the end of a transcript", () => {
   assert.deepEqual(spokenCommand("AM"), { text: "AM", action: null });
 });
 
+test("'clear that' and 'delete that' take the last dictation back only on their own; after words they are the request", () => {
+  assert.deepEqual(spokenCommand("Delete that."), { text: "", action: "clear" });
+  assert.deepEqual(spokenCommand("clear that"), { text: "", action: "clear" });
+  assert.deepEqual(spokenCommand("Turn on the LED, scratch that."), { text: "", action: "drop" });
+  assert.deepEqual(spokenCommand("The temp file you made in /tmp, delete that."),
+    { text: "The temp file you made in /tmp, delete that.", action: null });
+  assert.deepEqual(spokenCommand("That old log, clear that"), { text: "That old log, clear that", action: null });
+});
+
 test("a name is heard however whisper spells it, and only where it calls the assistant", () => {
   const c3p0 = ["C3P0", "Seethreepeeoh", "Protocol", "C-3PO", "Threepio"], skynet = ["Skynet", "Sky Net"];
   const wallE = ["WALL-E", "Wall-E", "Wally", "Walle"], cos = ["COS", "C.O.S.", "Central Operating System"];

@@ -35,6 +35,24 @@ Compact AGENTS.md (quick set, 6 questions and 1 conversation, uabl): the persona
 the generic one from 1,740 to 772. Last line "Sir.": 5/10 with the long file, 4/10 compact (a one-reply difference, within
 noise), 8/10 compact with the Reminder: line restored (it had been dropped from the rules).
 
+# Small talk, sources and the sign-off (prompt_loop_live.py, eval_persona.py --quick)
+Two setups on uabl. Wide: a training rule for every answer ("Include the specific formula or equation relevant to the
+topic"), an ANSWER: line whenever one value is asked for, quick mode ending every reply with sources, and no check on
+bare or sourceless replies. Scoped: the rule for maths, physics, electronics and engineering questions only, an ANSWER:
+line only for a question that asks for one value, sources only after a search, small talk answered in a sentence, and
+the reply checks (docs/MODES.md): a bare "Sir.", a run that stopped on a tool call and a source list no search returned
+are sent back once; an idle ANSWER: line is left out of the stored reply.
+- tests/prompt_loop_live.py, 5 scenarios, 80 prompts: wide 37 failures (formulas in small talk, sources no search
+  returned, ANSWER: lines on small talk, 3 runs that ended on a tool call with no answer), 0 sent back; scoped 5
+  failures (4 made-up sources on replies a typed prompt followed in the same run, which only the last reply's check
+  sees; a formula in a dinner suggestion), 6 first replies sent back, each answered again without the fault (searched,
+  or without a source list).
+- eval_persona.py --quick, 2 runs of each (20 replies): last line "Sir." wide 10/20, scoped 17/20; a source list as the
+  last line wide 9/20, scoped 1/20; a reply of nothing but "Sir." 0 in both.
+- Fresh quick-mode requests for 8 facts, 3 samples: the first response searched 0 to 9 times in 24 with any wording
+  tried, and most answers from memory listed sources anyway; the source check turns those into searches. The wide rule
+  made the model search for a formula on every question, which hid this.
+
 # Workload: conversation, lookups, next turn (bench_workload.py, uabl 48K q4_0, reranker on the GPU)
 A 30K-token conversation turn, 4 lookups (2 from wiki30, 2 traps), then the next conversation turn. Re-read = share of
 turn 2's prompt processed again; VRAM = least free during the run.

@@ -11,7 +11,7 @@
                                       instructions: selected text or text read off the screen
   cos-desktop reply ID yes|no         answer a confirmation a streamed ask printed
   cos-desktop new | abort             start a new conversation; stop the answer being written
-  cos-desktop feedback good|bad       rate the warm conversation's last answer (/good or /bad in it; the panel's
+  cos-desktop feedback good|bad       rate the warm conversation's last answer (/train good or bad in it; the panel's
                                       Ctrl+G and Ctrl+X)
   cos-desktop grab selection|screen   open the panel with the selected text, or the text read off a screen region the
                                       user drags, attached (the panel's SUPER + ALT + E and SUPER + ALT + R)
@@ -162,13 +162,13 @@ def chat_command(cmd, a):
 
 
 def feedback(a):
-    """Rate the last answer of the warm conversation: /good or /bad sent to cos-chat, where that answer is. The
+    """Rate the last answer of the warm conversation: /train good or bad sent to cos-chat, where that answer is. The
     training extension's notice, the last one, says whether it was noted: a warning (no finished answer to rate, as in
     a conversation renewed after idle time or a restarted server) is the error, and so is no notice at all."""
     if a not in (["good"], ["bad"]): return usage("feedback takes good or bad")
     if not os.access(conf.COS_CHAT, os.X_OK):
         return emit(actions.result("feedback", a[0], error="cos-chat is not installed"))
-    code, out, err = sh.run([conf.COS_CHAT, "ask", "--stream", f"/{a[0]}"], timeout=conf.ASK_TIMEOUT_S)
+    code, out, err = sh.run([conf.COS_CHAT, "ask", "--stream", f"/train {a[0]}"], timeout=conf.ASK_TIMEOUT_S)
     records = []
     for line in out.splitlines():
         try:
