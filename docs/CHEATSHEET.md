@@ -45,7 +45,7 @@ With it off, typing one of them opens its Options page. The other slash commands
 | Mode | At the prompt | In menus (Options, Hugging Face, the review pager) |
 |---|---|---|
 | Standard | Pi's keys: arrows and the readline basics (Ctrl+A/E/B/F/K/U/W/Y, Alt+B/F/D/Y) | ↑↓ move, PgUp/PgDn, Home/End, Enter or Space open, ← or Esc back; typing searches |
-| Emacs | adds Ctrl+P/N (a line, then history; they no longer cycle models), Ctrl+T, Alt+T, Alt+U/L/C, Ctrl+_ (undo), Alt+< Alt+>, Ctrl+G | adds Ctrl+N/P, Ctrl+V/Alt+V, Alt+< Alt+>, Ctrl+F open, Ctrl+B back, Ctrl+S next match, Ctrl+G |
+| Emacs | adds Ctrl+P/N (a line, then history; in this mode they do not cycle models), Ctrl+T, Alt+T, Alt+U/L/C, Ctrl+_ (undo), Alt+< Alt+>, Ctrl+G | adds Ctrl+N/P, Ctrl+V/Alt+V, Alt+< Alt+>, Ctrl+F open, Ctrl+B back, Ctrl+S next match, Ctrl+G |
 | Vim | starts in INSERT; Esc for NORMAL: h j k l, w b e W B E, 0 ^ $, gg G, f F t T ; ,, d c y with moves and text objects, dd cc yy, x X r ~ D C Y s S p P J, u, Ctrl+R, ., counts, i I a A o O; j on the last line reaches the Options bar | adds j/k, l open, h back, gg/G, Ctrl+D/U, / search, n/N next and previous match, q closes |
 
 ## Commands inside COS

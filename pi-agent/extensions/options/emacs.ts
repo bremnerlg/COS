@@ -1,6 +1,6 @@
 /**
  * emacs: the prompt's Emacs keys beyond the readline ones Pi's editor has already (Ctrl+A/E/B/F/K/U/W/Y, Alt+B/F/D/Y):
- *   Ctrl+P / Ctrl+N     a line up / down, then through history (as ↑ ↓; they no longer cycle models in this mode)
+ *   Ctrl+P / Ctrl+N     a line up / down, then through history (as ↑ ↓; in this mode they do not cycle models)
  *   Ctrl+T              swap the two characters at the cursor
  *   Alt+T               swap the word before the cursor with the next one
  *   Alt+U / Alt+L / Alt+C   upper-case, lower-case or capitalize the word from the cursor

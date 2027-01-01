@@ -232,7 +232,7 @@ class GateChecksOff(TrainCase):
     def test_decide_requires_only_the_checks_that_ran(self):
         no_kl = {k: v for k, v in GOOD.items() if k != "kl"}
         self.assertFalse(evalgate.decide(no_kl)[0])                              # not measured, not skipped: fails
-        self.assertEqual(evalgate.decide(no_kl, skip=("kl",)), (True, []))       # --skip kl no longer fails every run
+        self.assertEqual(evalgate.decide(no_kl, skip=("kl",)), (True, []))       # a skipped check is not required
         self.assertEqual(evalgate.decide({**no_kl, "skipped": ["drift"]}), (True, []))   # the report's own list
         self.assertTrue(evalgate.decide({"skipped": ["preference", "refusals", "kl", "capability"]})[0])
         self.assertFalse(evalgate.decide({**GOOD, "kl": {"kl": 0.5}}, {**evalgate.THRESHOLDS, "max_kl": 0.4})[0])
