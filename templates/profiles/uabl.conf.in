@@ -1,15 +1,13 @@
-# uabl: @LABEL@ (tuned 4 GB profile for any ultra-abliterated Qwen3.5-4B 4-bit GGUF)
+# uabl: @LABEL@ (tuned profile for an ultra-abliterated Qwen3.5-4B with its MTP layer, on a card of 4 GB or more)
 # heretic abliteration with several refusal directions: fewer refusals, a little less accurate than abl/core
 model @MODEL@
 alias qwen3.5-4b
 no-mmproj
 n-gpu-layers 999
-ctx-size 49152
-# 48K context, measured on the RTX 3050 4 GB (Vulkan, lookup's reranker loaded): 397 MiB VRAM free,
-# prompt 1206 / generation 36.2 tok/s at 16K filled, 8/8 facts recalled across a full window (cartridges/bench/ctx-*.json).
+# the context for a 4 GB card; install.sh adds more for each 256 MiB of graphics memory beyond 4 GB (lib/catalog.sh tuned_ctx)
+ctx-size 24576
 # Qwen3.5-4B keeps a KV cache in 8 of its 32 layers: q4_0 costs +0.2% perplexity against q8_0 and halves its size;
-# a 256-token batch halves the 248K-vocabulary logits buffer. Together they leave room for 48K.
-# require-free-vram-mib 3231
+# a 256-token batch halves the 248K-vocabulary logits buffer.
 ubatch-size 256
 flash-attn on
 cache-type-k q4_0
@@ -28,8 +26,12 @@ top-p 0.95
 top-k 20
 min-p 0
 presence-penalty 0
-# file edits 46 -> 229 tok/s at no VRAM cost (2026-11-22 benchmark)
-spec-type ngram-mod
+# the MTP layer drafts up to 3 tokens and n-grams of the conversation the rest; the model checks every draft, so the
+# text is the same as without drafting (Options › Models & server › Model server turns it off)
+spec-type draft-mtp,ngram-mod
+spec-draft-n-max 3
+cache-type-k-draft q8_0
+cache-type-v-draft q8_0
 # guard against runaway thinking; cartridges send lower per-request budgets
 reasoning-budget 8192
 cache-ram 3072

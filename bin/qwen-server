@@ -30,7 +30,7 @@ SLOTS_RUNTIME="${XDG_RUNTIME_DIR:-/tmp/cos-$(id -u)}"
 SLOTS="$SLOTS_RUNTIME/qwen-server-slots"
 KEYFILE="${COS_SERVER_KEY:-$HOME/.config/cos/server.key}"
 DEFAULT_PROFILE=core
-[[ -f "$PROFILES/core.conf" ]] || DEFAULT_PROFILE=$(ls "$PROFILES" 2>/dev/null | sed -n 's/\.conf$//p' | head -1 || true)
+[[ -f "$PROFILES/core.conf" ]] || DEFAULT_PROFILE=$(ls "$PROFILES" 2>/dev/null | grep -v '\.local\.conf$' | sed -n 's/\.conf$//p' | head -1 || true)
 mkdir -p "$STATE"
 
 server_pids() { pgrep -f "^$LLAMA_DIR/llama" || true; }
@@ -55,15 +55,31 @@ make_key() {  # the server key, made once: 32 random characters in a file only t
 auth() { printf 'Authorization: Bearer %s' "$(cat "$KEYFILE" 2>/dev/null)"; }
 directive() { { grep -E "^#\s*$2\s+[0-9]+" "$1" 2>/dev/null || true; } | awk '{print $3}' | head -1; }
 
+# PROFILE.local.conf beside a profile holds Options' changes to it (Models & server › Model server), read after the
+# profile: a "key value" line replaces the profile's key (or adds it), a "!key" line removes it. The installer
+# rewrites the profiles and never this file.
 profile_args() {  # print one argument per line
-  local f="$PROFILES/$1.conf" key rest lora=0
+  local f="$PROFILES/$1.conf" lf="$PROFILES/$1.local.conf" key rest lora=0 k
+  local -A over=() drop=()
   [[ -f "$f" ]] || { echo "unknown profile '$1' (see: qwen-server profiles)" >&2; return 1; }
+  if [[ -f "$lf" ]]; then
+    while read -r key rest || [[ -n "$key" ]]; do
+      [[ -z "$key" || "$key" == \#* ]] && continue
+      if [[ "$key" == '!'* ]]; then drop[${key#!}]=1; else over[$key]="$rest"; fi
+    done <"$lf"
+  fi
   if grep -Eq '^[[:space:]]*lora([[:space:]]|$)' "$f" 2>/dev/null; then lora=1; fi
   while read -r key rest || [[ -n "$key" ]]; do
     [[ -z "$key" || "$key" == \#* ]] && continue
+    [[ -n "${drop[$key]+x}" ]] && continue
+    if [[ -n "${over[$key]+x}" ]]; then rest=${over[$key]}; unset "over[$key]"; fi
     if (( lora )) && [[ "$key" == cache-prompt || "$key" == no-cache-prompt || "$key" == cache-ram ]]; then continue; fi
     printf '%s\n' "--$key"; [[ -n "$rest" ]] && printf '%s\n' "$rest"
   done <"$f"
+  while read -r k; do                                   # keys the profile does not have, in name order
+    [[ -z "$k" ]] && continue
+    printf '%s\n' "--$k"; [[ -n "${over[$k]}" ]] && printf '%s\n' "${over[$k]}"
+  done < <(printf '%s\n' "${!over[@]}" | sort)
   if (( lora )); then printf '%s\n' --no-cache-prompt --cache-ram 0; fi
 }
 
@@ -166,7 +182,7 @@ case "${1:-start}" in
   status)
     if running && healthy; then echo "running: $(cat "$PROFFILE" 2>/dev/null) (:$PORT), $(curl -s http://127.0.0.1:$PORT/health)"
     elif running; then echo "running but not healthy (:$PORT)"; else echo "not running"; fi ;;
-  profiles) for f in "$PROFILES"/*.conf; do n=$(basename "$f" .conf); printf "%-14s %s\n" "$n" "$(head -1 "$f" | sed 's/^# *//')"; done ;;
+  profiles) for f in "$PROFILES"/*.conf; do [[ "$f" == *.local.conf ]] && continue; n=$(basename "$f" .conf); printf "%-14s %s\n" "$n" "$(head -1 "$f" | sed 's/^# *//')"; done ;;
   idle) idle "${2:-300}" ;;
   log) tail -f "$LOG" ;;
   *) echo "usage: $0 [start [PROFILE]|switch PROFILE|stop|restart|status|profiles|idle [SECS]|log]"; exit 2 ;;

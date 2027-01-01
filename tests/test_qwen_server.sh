@@ -110,3 +110,18 @@ t_qwen_server_starts_without_nvidia_smi_and_handles_odd_vram() {
   stub nvidia-smi 'echo 100'
   out=$("$QS" start core 2>&1); has "$out" "only 100 MiB VRAM free"; has "$out" "ready: core"
 }
+
+t_qwen_server_applies_a_profiles_local_changes_after_it() {
+  qs_setup; trap qs_stop RETURN
+  local p="$HOME/.local/share/llm-models/profiles"
+  printf '# mtp profile\nctx-size 2048\nspec-type draft-mtp\nspec-draft-n-max 3\nflash-attn on\n' >"$p/local-test.conf"
+  printf '# changed in Options\nctx-size 8192\n!spec-type\n!spec-draft-n-max\nsleep-idle-seconds 600\n' >"$p/local-test.local.conf"
+  "$QS" start local-test >/dev/null
+  local argv; argv=$(cat "$TMP/llama/argv.txt")
+  eq "$(printf '%s\n' "$argv" | grep -A1 '^--ctx-size$' | tail -1)" 8192       # replaced in place
+  eq "$(printf '%s\n' "$argv" | grep -c '^--ctx-size$')" 1
+  ! printf '%s\n' "$argv" | grep -q -- '--spec-type'                           # removed
+  ! printf '%s\n' "$argv" | grep -q -- '--spec-draft-n-max'
+  eq "$(printf '%s\n' "$argv" | grep -A1 '^--sleep-idle-seconds$' | tail -1)" 600   # added
+  eq "$(printf '%s\n' "$argv" | grep -A1 '^--flash-attn$' | tail -1)" on        # kept
+}

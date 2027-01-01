@@ -22,6 +22,8 @@ if [ -z "${1:-}" ]; then   # coverage gate: every function defined in lib/ and i
   done
 fi
 if [ -z "${1:-}" ] && command -v node >/dev/null; then   # the extensions' TypeScript tests (node strips the types)
+  # Options' settings from an empty file, so the person's own settings never change a result
+  COS_SETTINGS_FILE="$(mktemp -d)/settings.json"; export COS_SETTINGS_FILE
   for tf in "$T"/*.test.ts; do
     if out=$(node --test "$tf" 2>&1); then pass=$((pass + 1)); else fail=$((fail + 1)); failed+=("$(basename "$tf")"); printf 'FAIL %s\n%s\n' "$tf" "$out" | sed 's/^/  /'; fi
   done

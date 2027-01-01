@@ -294,9 +294,11 @@ t_unbind_panel_key_keeps_a_linked_file_and_lines_after_a_broken_block() { setup_
 t_retire_old_cartridges_keeps_casebooks() { setup_cfg; local c="$HOME/.local/share/cartridges"
   mkdir -p "$c/c99/casebook" "$c/c99/cards" "$c/asm-x86" "$c/lookup" "$c/packs/c99"; echo '{}' >"$c/c99/cartridge.json"; echo '{}' >"$c/asm-x86/cartridge.json"
   echo solved >"$c/c99/casebook/one.md"; echo '{}' >"$c/lookup/cartridge.json"; echo keep >"$c/lookup/sources.tsv"
+  mkdir -p "$c/train/ct"; echo '{}' >"$c/train/cartridge.json"; echo mode >"$c/train/PROMPT.md"; echo code >"$c/train/ct/cli.py"
   retire_old_cartridges
   [ ! -e "$c/c99" ]; [ ! -e "$c/asm-x86" ]; eq "$(cat "$c/packs/c99/casebook/one.md")" solved
-  [ ! -e "$c/lookup/cartridge.json" ]; [ -f "$c/lookup/sources.tsv" ]; }
+  [ ! -e "$c/lookup/cartridge.json" ]; [ -f "$c/lookup/sources.tsv" ]
+  [ ! -e "$c/train/cartridge.json" ]; [ ! -e "$c/train/PROMPT.md" ]; [ -f "$c/train/ct/cli.py" ]; }   # the mode goes, cos-train stays
 t_step_files_installs_the_short_system_prompt() { setup_cfg; local a="$HOME/.local/share/cos/agent"
   step_files 2>/dev/null; cmp -s "$ENCY_REPO/pi-agent/SYSTEM.md" "$a/SYSTEM.md"
   [ "$(wc -c <"$a/SYSTEM.md")" -le 1500 ]; }   # it replaces Pi's preamble, tool list, rules and docs (~5.2K chars)
@@ -349,3 +351,26 @@ t_step_devtools_installs_esp_idf_with_the_pinned_installer() { setup_cfg; fake_r
   case "$out" in *eim-cli*|*idf_tools.py*) echo "installed again: $out"; return 1 ;; esac
   arch() { echo riscv64; }; rm "$(idf_activate)"; fails eim_install
   fake_root alpine; has "$(step_devtools 2>&1)" "not packaged for this distribution"; }
+
+t_step_probe_measures_this_machine_with_llama_bench() { setup_cfg; local d out
+  fetch() { mkdir -p "$(dirname "$2")"; : >"$2"; }
+  d=$(llama_dir cuda13); mkdir -p "$d"; kv_set "$ENCY_STATE" llama_backend cuda13; kv_set "$ENCY_STATE" llama_device CUDA0
+  # a fake llama-bench: 250 tok/s on the GPU, 31.6 on the CPU (-dev none), one JSON line per run, as the real one prints
+  printf '#!/bin/sh\necho "$*" >>"%s/bench"\ncase "$*" in *"-dev none"*) t=31.6 ;; *) t=250.2 ;; esac\necho "{\\"n_gen\\": 64, \\"avg_ts\\": $t}"\n' "$TMP" >"$d/llama-bench"
+  chmod +x "$d/llama-bench"
+  out=$(step_probe 2>&1); has "$out" "CUDA0 250 tok/s, CPU 31 tok/s"
+  eq "$(probe_result)" "250 31"
+  has "$(sed -n 1p "$TMP/bench")" "-ngl 99 -dev CUDA0"; has "$(sed -n 2p "$TMP/bench")" "-ngl 0 -dev none"
+  has "$(cat "$TMP/bench")" "-m $(models_dir)/qwen3.5-0.8b/Qwen3.5-0.8B-IQ4_XS.gguf"
+  has "$(step_stamp probe)" "done:0:$LLAMA_TAG:cuda13:"
+  # the GPU run fails (its memory in use): nothing recorded, so the defaults come from the detected hardware
+  printf '#!/bin/sh\ncase "$*" in *"-dev none"*) echo "{\\"avg_ts\\": 30}" ;; *) exit 1 ;; esac\n' >"$d/llama-bench"
+  out=$(step_probe 2>&1); has "$out" "could not run on CUDA0"; eq "$(probe_result)" ""
+  # a CPU-only machine: the CPU run alone
+  kv_set "$ENCY_STATE" llama_backend cpu; d=$(llama_dir cpu); mkdir -p "$d"; printf '#!/bin/sh\necho "{\\"avg_ts\\": 18.9}"\n' >"$d/llama-bench"; chmod +x "$d/llama-bench"
+  step_probe >/dev/null 2>&1; eq "$(probe_result)" "0 18"
+  # offline, --no-probe and a dry run: nothing measured
+  fetch() { return 1; }; has "$(step_probe 2>&1)" "could not download"; eq "$(probe_result)" ""
+  ENCY_NO_PROBE=1; has "$(step_probe 2>&1)" "--no-probe"; has "$(step_stamp probe)" "done:1:"; ENCY_NO_PROBE=0
+  ENCY_DRY_RUN=1; has "$(step_probe 2>&1)" "[dry-run] speed probe"
+  rm -f "$d/llama-bench"; ENCY_DRY_RUN=0; fetch() { :; }; eq "$(probe_run "$d" /m none)" ""; }

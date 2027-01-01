@@ -141,12 +141,12 @@ t_ask_hardware_choices() { laptop; ENCY_CONFIG="$TMP/a.env"; : >"$ENCY_CONFIG"; 
 
 t_ask_models_assistant_checklist() { laptop; ENCY_CONFIG="$TMP/a.env"; : >"$ENCY_CONFIG"; kv_set "$ENCY_CONFIG" VRAM_MIB 4096; ENCY_YES=1; ask_models
   eq "$(cfg SLOT_core)" qwen35-4b; eq "$(cfg SLOT_fast)" qwen35-4b-mtp; eq "$(cfg SLOT_abl)" qwen35-4b-heretic
-  eq "$(cfg SLOT_uabl)" qwen35-4b-heretic-zuzett; eq "$(slot_name fast)" "Normal (fast)"; eq "$(slot_name uabl)" Ultra-abliterated
-  ENCY_YES=0; ENCY_PLAIN=1; menu=$(printf 'n\nn\ny\nn\nn\n' | ask_models 2>&1 >/dev/null); eq "$(cfg SLOT_core)" skip; eq "$(cfg SLOT_abl)" qwen35-4b-heretic
+  eq "$(cfg SLOT_uabl)" qwen35-4b-mtp-heretic-uabl; eq "$(kv_get "$ENCY_CONFIG" SLOT_core)" auto; eq "$(cfg SPEED_TARGET)" 20; eq "$(slot_name fast)" "Normal (fast)"; eq "$(slot_name uabl)" Ultra-abliterated
+  ENCY_YES=0; ENCY_PLAIN=1; menu=$(printf 'n\nn\ny\nn\n30\nn\n' | ask_models 2>&1 >/dev/null); eq "$(cfg SLOT_core)" skip; eq "$(cfg SLOT_abl)" qwen35-4b-heretic; eq "$(cfg SPEED_TARGET)" 30
   has "$menu" "Normal: Qwen3.5-4B UD-Q4_K_XL"; has "$menu" "fits GPU"
   # nothing ticked: asked again, then Normal; customised: the menu offers every model that can run
   printf 'n\nn\nn\nn\n%.0s' 1 2 3 | ask_models >/dev/null 2>&1; eq "$(cfg SLOT_core)" qwen35-4b
-  printf 'y\nn\nn\nn\ny\nqwen35-9b\n' | ask_models >/dev/null 2>&1; eq "$(cfg SLOT_core)" qwen35-9b; eq "$(cfg SLOT_fast)" skip; }
+  printf 'y\nn\nn\nn\n\ny\nqwen35-9b\n' | ask_models >/dev/null 2>&1; eq "$(cfg SLOT_core)" qwen35-9b; eq "$(cfg SLOT_fast)" skip; }
 
 t_ask_library_and_options() { laptop; ENCY_CONFIG="$TMP/a.env"; : >"$ENCY_CONFIG"; ENCY_YES=1; ENCY_DATA_DEFAULT="$TMP/data"; ask_library
   eq "$(cfg DATA_DIR)" "$TMP/data"; eq "$(cfg KIWIX)" "wpn ee"; eq "$(cfg KIWIX_DIR)" ""; ask_options; eq "$(cfg LOOKUP_BUILD)" no

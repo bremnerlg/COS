@@ -12,7 +12,7 @@ ENCY_STATE=${ENCY_STATE:-$ENCY_HOME/.local/state/cos/state}
 ENCY_ENV=${ENCY_ENV:-$ENCY_HOME/.config/cos/env}
 # tokens of the fixed prompt Pi sends before any message (tool schemas, rules, AGENTS.md): compaction budgets leave room for it
 PI_PROMPT_TOKENS=8000
-STEPS="packages files llama models node_pi python devtools books kiwix indexes lookup voice verify"
+STEPS="packages files llama probe models node_pi python devtools books kiwix indexes lookup voice verify"
 
 models_dir() { echo "$ENCY_HOME/.local/share/llm-models"; }
 llama_dir()  { echo "$ENCY_HOME/.local/opt/llama.cpp-$LLAMA_TAG/$1/llama-$LLAMA_TAG"; }
@@ -61,6 +61,7 @@ step_stamp() {
     packages) echo "done:$(cfg VOICE):$(cfg GPU_VENDOR):$(cfg BACKEND):$(cfg DEVTOOLS):$(tree_sum "$ENCY_REPO"/manifests/*packages.tsv)" ;;
     devtools) echo "done:$(cfg DEVTOOLS):$IDF_VERSION:$EIM_VERSION" ;;
     llama) echo "done:$LLAMA_TAG:$(cfg BACKEND):$(cfg GPU)" ;;
+    probe) echo "done:${ENCY_NO_PROBE:-0}:$LLAMA_TAG:$(llama_backend):$(cfg GPU):$(cfg VRAM_MIB):$(ram_mib)" ;;   # new hardware: measured again
     models) echo "done:$(cfg VRAM_MIB):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl):$(tree_sum "$ENCY_REPO/templates")" ;;   # a changed profile template re-renders the profiles
     voice) echo "done:$(cfg VOICE):$(cfg VOICE_DICTATION):$(cfg VOICE_SPEAK):$(cfg VOICE_PRESETS):$(cfg VOICE_PRESET):$(cfg VOICE_DOMAINS):$(cfg VOICE_MODEL):$(cfg VOICE_STT):$(tree_sum \
       "$ENCY_REPO"/manifests/voice*.tsv "$ENCY_REPO/manifests/voice-vocab"):$WHISPER_TAG" ;;
@@ -133,9 +134,10 @@ copy_tree() {
   run cp -a --remove-destination "$1/." "$2/" || return 1
 }
 
-# retire_old_cartridges: the language and domain cartridges became packs (cartridges/packs/<id>) and the lookup
-# cartridge became quick mode; the copy never deletes, so the old installed folders go here (their cards would be
-# indexed twice). A casebook of verified solutions moves with its pack.
+# retire_old_cartridges: the language and domain cartridges became packs (cartridges/packs/<id>), the lookup
+# cartridge became quick mode and the train mode became the /train command; the copy never deletes, so the old
+# installed files go here (cards would be indexed twice, and a mode file would load). A casebook of verified solutions
+# moves with its pack.
 retire_old_cartridges() {
   local c="$ENCY_HOME/.local/share/cartridges" id
   for id in c99 asm-x86 asm-riscv asm-xtensa electronics; do
@@ -146,7 +148,7 @@ retire_old_cartridges() {
     fi
     run rm -rf "${c:?}/$id" || return 1
   done
-  run rm -f "$c/lookup/cartridge.json" "$c/lookup/PROMPT.md" || return 1
+  run rm -f "$c/lookup/cartridge.json" "$c/lookup/PROMPT.md" "$c/train/cartridge.json" "$c/train/PROMPT.md" || return 1
 }
 
 step_files() {
@@ -627,6 +629,37 @@ step_llama() {
   return 1
 }
 
+# probe_run LLAMA_DIR MODEL DEVICE: the tokens a second llama-bench generates with MODEL on DEVICE ("none": the CPU),
+# PROBE_TOKENS tokens twice; "" when it cannot run (no llama-bench, no memory left on the device)
+probe_run() {
+  local ngl=99; [ "$3" = none ] && ngl=0
+  [ -x "$1/llama-bench" ] || return 0
+  LD_LIBRARY_PATH="$1" timeout 300 "$1/llama-bench" -m "$2" -p 0 -n "$PROBE_TOKENS" -r 2 -ngl "$ngl" -dev "$3" \
+    -t "$(physical_cores)" -o jsonl 2>/dev/null | sed -n 's/.*"avg_ts": *\([0-9][0-9]*\).*/\1/p' | tail -1
+}
+
+# step_probe: measure this machine's generation speed, for the models step's defaults (default_for, est_tps): the
+# probe model (PROBE_MODEL, a small catalogue row) runs on the GPU the server will use and on the CPU. Offline, with
+# --no-probe, or when a run fails, nothing is recorded and the defaults come from the detected hardware alone.
+step_probe() {
+  local md f dev dir g="" c=""
+  [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] speed probe: llama-bench $(cat_field "$PROBE_MODEL" 7) on the GPU and the CPU"; return 0; }
+  kv_set "$ENCY_STATE" probe_gpu_tps ""; kv_set "$ENCY_STATE" probe_cpu_tps ""
+  if [ "${ENCY_NO_PROBE:-0}" = 1 ]; then log "speed probe skipped (--no-probe): models are chosen from the detected hardware"; return 0; fi
+  md=$(models_dir); f="$md/$(cat_field "$PROBE_MODEL" 7)"
+  fetch "$(cat_field "$PROBE_MODEL" 8)" "$f" "$(cat_field "$PROBE_MODEL" 9)" \
+    || { warn "speed probe: could not download its model, so models are chosen from the detected hardware"; return 0; }
+  dir=$(llama_dir "$(llama_backend)"); dev=$(kv_get "$ENCY_STATE" llama_device)
+  if [ -n "$dev" ] && [ "$(llama_backend)" != cpu ]; then
+    g=$(probe_run "$dir" "$f" "$dev")
+    [ -n "$g" ] || { warn "speed probe: llama-bench could not run on $dev (is its memory in use?), so models are chosen from the detected hardware"; return 0; }
+  fi
+  c=$(probe_run "$dir" "$f" none)
+  [ -n "$c" ] || { warn "speed probe: llama-bench could not run on the CPU, so models are chosen from the detected hardware"; return 0; }
+  kv_set "$ENCY_STATE" probe_gpu_tps "${g:-0}"; kv_set "$ENCY_STATE" probe_cpu_tps "$c"
+  log "speed probe on this machine: ${g:+$dev $g tok/s, }CPU $c tok/s ($(cat_field "$PROBE_MODEL" 3))"
+}
+
 # slot_model SLOT: model id chosen for a picker slot ("" when skipped)
 slot_model() { local m; m=$(cfg "SLOT_$1"); [ "$m" = skip ] && m=""; echo "$m"; }
 
@@ -645,7 +678,7 @@ step_models() {
 }
 
 # pi_models: Pi's /model picker lists only the assistants that have a model, each with its profile's context size, and
-# its default is the first of them. Each also gets compaction budgets sized to its window (see pi_budget). The tuned
+# its default (when the one set has no model) is Skynet, else the first of them. Each also gets compaction budgets sized to its window (see pi_budget). The tuned
 # assistants cos-train deployed (deployed.json in the training folder) are kept, each beside the assistant it was
 # trained for. Leaves Pi's files alone until a profile exists.
 pi_models() {
@@ -716,8 +749,8 @@ for k in [k for k in over if k.startswith("local/") and k[6:] not in want]:
     del over[k]
 for i, c in want.items():
     over[f"local/{i}"] = budget(c)
-if st.get("defaultProvider") == "local" and st.get("defaultModel") not in want:
-    st["defaultModel"] = local["models"][0]["id"]
+if st.get("defaultProvider") == "local" and st.get("defaultModel") not in want:    # Skynet when installed, else the first
+    st["defaultModel"] = ids["uabl"] if ids["uabl"] in want else local["models"][0]["id"]
 json.dump(st, open(settings, "w"), indent=2); open(settings, "a").write("\n")
 PY
 }
