@@ -50,7 +50,8 @@ probe_result() {
   [ -n "$c" ] && echo "${g:-0} $c"; return 0
 }
 
-# est_tps ID VRAM GPU_TPS CPU_TPS -> the estimated tokens a second of catalogue model ID on this machine (an integer)
+# est_tps ID VRAM GPU_TPS CPU_TPS -> the estimated tokens a second of catalogue model ID on this machine (an integer);
+# fails when part of the model runs on a CPU the probe measured at 0 (under 1 tok/s), which gives nothing to scale
 est_tps() {
   local size need layers active mtp nc psize
   size=$(cat_field "$1" 4); need=$(cat_field "$1" 5); layers=$(cat_field "$1" 6); active=$(cat_field "$1" 11); mtp=$(cat_field "$1" 12)
@@ -60,7 +61,8 @@ est_tps() {
     rd = (a ~ /^[0-9]+$/) ? a : s                               # MiB read for each token
     if (n > L) n = L; if (g <= 0) n = 0                         # no GPU measured: all on the CPU
     on_gpu = rd * n / L; on_cpu = rd - on_gpu
-    t = on_cpu * (1000 / c) / ps                                # ms: the CPU reads the probe in 1000/c ms
+    if (on_cpu > 0 && c <= 0) exit 1                            # a CPU share, but the CPU measured under 1 tok/s
+    t = on_cpu > 0 ? on_cpu * (1000 / c) / ps : 0               # ms: the CPU reads the probe in 1000/c ms
     if (n > 0) { tg = 1000 / g; fixed = tg * fp / 100; t += fixed + on_gpu * (tg - fixed) / ps }
     v = 1000 / t; if (mtp == "yes" && n == L) v = v * gain / 100
     printf "%d\n", v }'

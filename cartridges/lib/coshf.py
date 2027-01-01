@@ -303,6 +303,7 @@ def work(pull_id):
     last = [0.0]
 
     def write(force=False):
+        """Record the progress in the pull's state file: at most every PROGRESS_EVERY seconds, or now when force is set."""
         state["done"] = sum(f["done"] for f in state["files"])
         now = time.time()
         if force or now - last[0] >= PROGRESS_EVERY:
@@ -310,6 +311,7 @@ def work(pull_id):
             _write_state(state)
 
     def stop(_sig, _frame):
+        """On SIGTERM (cos-hf cancel): stop the download; work records it as cancelled and removes its .part files."""
         raise Stop()
 
     signal.signal(signal.SIGTERM, stop)

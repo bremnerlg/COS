@@ -248,9 +248,9 @@ voice_default_model() { if [ "$(cpu_cores)" -lt 4 ] || [ "$(ram_mib)" -lt 4096 ]
 # The slot's tuned model is the heaviest default; larger ones are only chosen by hand ("Choose the exact model").
 # With this machine's speed probe (step_probe; or the rates given), each model up to the tuned one that runs here is
 # estimated (est_tps): the strongest (largest) that reaches the speed target is chosen, an MTP build before one the
-# same size without; when none reaches it, the fastest. Without a probe (offline, --no-probe, or before llama.cpp is
-# installed) the rule is the detected hardware alone: the tuned model when it fits the GPU, else the largest that
-# fits the GPU, else the smallest.
+# same size without; when none reaches it, the fastest; when none runs here or none can be estimated, the smallest.
+# Without a probe (offline, --no-probe, or before llama.cpp is installed) the rule is the detected hardware alone: the
+# tuned model when it fits the GPU, else the largest that fits the GPU, else the smallest.
 default_for() {
   local tuned="" tsize=0 best="" bsize=0 small="" ssize=0 id s size need tpl file url mtp rates g c target est
   local reach="" rsize=0 rmtp="" fast="" fest=-1
@@ -264,8 +264,8 @@ default_for() {
   while IFS=$'\t' read -r id s _ size need _ file url _ tpl _ mtp; do
     [ "$s" = "$1" ] || continue
     [ "$url" != - ] || [ -f "${ENCY_SEED_DIR:-/nonexistent}/$(basename "$file")" ] || continue
+    if [ -z "$small" ] || [ "$size" -lt "$ssize" ]; then small=$id; ssize=$size; fi   # the last resort, either rule
     if [ -z "$rates" ]; then                                # the rule without a probe
-      if [ -z "$small" ] || [ "$size" -lt "$ssize" ]; then small=$id; ssize=$size; fi
       [ "$(fit "$size" "$need" "$2" "$3")" = gpu ] || continue
       if [ "$size" -gt "$bsize" ]; then best=$id; bsize=$size; fi
       continue
@@ -281,7 +281,7 @@ default_for() {
       reach=$id; rsize=$size; rmtp=$mtp
     fi
   done < <(cat_rows)
-  if [ -n "$rates" ]; then echo "${reach:-${fast:-skip}}"
+  if [ -n "$rates" ]; then echo "${reach:-${fast:-${small:-skip}}}"
   elif [ -n "$tuned" ] && [ "$(fit "$tsize" "$(cat_field "$tuned" 5)" "$2" "$3")" = gpu ]; then echo "$tuned"
   else echo "${best:-${small:-skip}}"; fi
 }

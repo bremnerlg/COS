@@ -19,6 +19,8 @@ t_default_for_with_a_speed_probe_picks_the_strongest_that_reaches_the_target() {
   eq "$(default_for core 2048 16000 180 30)" qwen35-2b            # a 2 GB card: the 2B, partly on the GPU
   eq "$(default_for uabl 2048 16000 180 30)" qwen35-2b-heretic-uabl
   eq "$(default_for abl 0 8000 0 12)" qwen35-4b-heretic           # nothing reaches it: the fastest that runs
+  eq "$(default_for core 0 3000 0 5)" qwen35-0.8b                 # nothing runs here: the smallest, as without a probe
+  eq "$(default_for core 8000 16000 50 0)" qwen35-2b              # a CPU under 1 tok/s: the models all on the GPU
   ENCY_CONFIG="$TMP/t.env"; : >"$ENCY_CONFIG"; kv_set "$ENCY_CONFIG" SPEED_TARGET 10
   eq "$(speed_target)" 10; eq "$(default_for core 0 16000 0 32)" qwen35-2b     # a lower target: a stronger model
   kv_set "$ENCY_CONFIG" SPEED_TARGET 5; eq "$(default_for core 0 16000 0 32)" qwen35-4b

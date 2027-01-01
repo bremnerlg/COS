@@ -14,7 +14,9 @@
  * The changes go in PROFILE.local.conf beside the profile: "key value" replaces the profile's key (or adds it),
  * "!key" removes it; bin/qwen-server and cos-train read it after the profile, and the installer never writes it.
  * Applying restarts the model server when it runs that profile; when the restart fails (the model no longer fits,
- * say), the previous file is put back, the server restarted with it, and the page says why.
+ * say), the previous file is put back, the server restarted with it, and the page says why. A new context size also
+ * goes to Pi (syncPi: contextWindow, maxTokens and the compaction budget, as the installer's pi_models writes them),
+ * which reads them at its next start.
  *
  * The speed record: llama-server ends each streamed reply with its timings. recordSpeed keeps the last SPEED_SAMPLES
  * generation speeds of each profile that wrote at least MIN_TOKENS tokens in ~/.local/state/cos/speed.json, started
@@ -54,6 +56,12 @@ export const MIN_SAMPLES = 3;
 export const QWEN_SERVER = join(homedir(), ".local/bin/qwen-server");
 const STATE = process.env.XDG_STATE_HOME || join(homedir(), ".local/state");
 export const SPEED_FILE = join(STATE, "cos/speed.json");
+/** COS's Pi folder: models.json and settings.json, which hold each assistant's context window and compaction budget. */
+export const PI_DIR = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".local/share/cos/agent");
+/** Tokens of the fixed prompt Pi sends before any message (the installer's PI_PROMPT_TOKENS, lib/steps.sh). */
+export const PI_PROMPT_TOKENS = 8000;
+/** The most tokens Pi asks for in one answer (pi-agent/models.json). */
+export const PI_MAX_TOKENS = 8192;
 /** The profile qwen-server runs (it writes this file at each start). */
 export const RUNNING_FILE = join(STATE, "qwen-server/profile");
 
@@ -76,6 +84,7 @@ export const WORDS = {
   notYet: "not measured yet",
   nextStart: (name: string) => `Saved: ${name} uses it from the next start of the model server.`,
   applied: (name: string) => `${name}'s model server restarted with the changes.`,
+  window: (n: number) => ` Pi uses a ${n.toLocaleString("en")}-token window for it from COS's next start.`,
   reverted: (name: string, why: string) => `${name}'s model server did not start with the changes, so they were undone. ${why}`,
   models: (name: string) => `Make it ${name}'s model`,
   modelsEmpty: "No chat models found on this computer besides COS's own (Hugging Face can download one).",
@@ -95,6 +104,8 @@ export type ServerDeps = {
   candidates: () => Candidate[];
   speedFile?: string;
   identityFile?: string;
+  /** COS's Pi folder (PI_DIR unless a test gives its own). */
+  piDir?: string;
 };
 
 /** The Pi model id of an assistant's profile (cartridges.ts maps them back). */
@@ -228,18 +239,64 @@ export function speedChip(profile = runningProfile(), file = SPEED_FILE, identit
 }
 
 /**
+ * Pi's compaction budget for a context window, as the installer's pi_models computes it (lib/steps.sh budget): a
+ * reserve for the answer, and what a compaction keeps.
+ */
+export function budget(ctx: number): { reserveTokens: number; keepRecentTokens: number } {
+  const reserve = Math.max(2048, Math.min(10240, Math.floor(ctx / 3)));
+  const keep = Math.max(1024, Math.floor(Math.floor(0.45 * (ctx - reserve - PI_PROMPT_TOKENS)) / 1024) * 1024);
+  return { reserveTokens: reserve, keepRecentTokens: keep };
+}
+
+/** Rewrite a JSON file through a temporary file. */
+function writeJson(file: string, doc: unknown): void {
+  writeFileSync(`${file}.tmp`, JSON.stringify(doc, null, 2) + "\n");
+  renameSync(`${file}.tmp`, file);
+}
+
+/**
+ * Give Pi the assistant's new context window: its contextWindow and maxTokens in models.json and its compaction
+ * budget in settings.json, as pi_models writes them at install. A file that is missing or unreadable is left alone.
+ * @returns whether models.json lists the assistant
+ */
+export function syncPi(profile: string, ctx: number, dir = PI_DIR): boolean {
+  if (!(ctx > 0)) return false;
+  const id = modelIdOf(profile);
+  let listed = false;
+  try {
+    const file = join(dir, "models.json");
+    const doc = JSON.parse(readFileSync(file, "utf8"));
+    const m = doc?.providers?.local?.models?.find((x: { id?: string }) => x.id === id);
+    if (m) { m.contextWindow = ctx; m.maxTokens = Math.min(PI_MAX_TOKENS, Math.floor(ctx / 2)); writeJson(file, doc); listed = true; }
+  } catch { /* no models.json: nothing to change */ }
+  try {
+    const file = join(dir, "settings.json");
+    const st = JSON.parse(readFileSync(file, "utf8"));
+    const over = ((st.compaction ??= {}).modelOverrides ??= {});
+    over[`local/${id}`] = budget(ctx);
+    writeJson(file, st);
+  } catch { /* no settings.json: nothing to change */ }
+  return listed;
+}
+
+/**
  * Write the changes and restart the server when it runs the profile; a failed restart puts the old changes back.
+ * Changes that stand give Pi the served context window (syncPi).
  * @returns whether the changes stand
  */
 export async function apply(deps: ServerDeps, profile: string, next: Local): Promise<boolean> {
   const name = nameOf(profile, deps.identityFile);
   const prev = readLocal(deps.dir, profile);
   writeLocal(deps.dir, profile, next);
+  const ctx = Number(served(readProfile(deps.dir, profile), next)["ctx-size"] || 0);
+  const window = ctx !== Number(served(readProfile(deps.dir, profile), prev)["ctx-size"] || 0)
+    && syncPi(profile, ctx, deps.piDir) ? WORDS.window(ctx) : "";
   const status = await deps.exec(QWEN_SERVER, ["status"], { timeout: 10_000 });
-  if (!status.stdout.startsWith(`running: ${profile} `)) { deps.notify(WORDS.nextStart(name), "info"); return true; }
+  if (!status.stdout.startsWith(`running: ${profile} `)) { deps.notify(WORDS.nextStart(name) + window, "info"); return true; }
   const r = await deps.exec(QWEN_SERVER, ["restart"], { timeout: RESTART_MS });
-  if (r.code === 0) { deps.notify(WORDS.applied(name), "info"); return true; }
+  if (r.code === 0) { deps.notify(WORDS.applied(name) + window, "info"); return true; }
   writeLocal(deps.dir, profile, prev);
+  if (window) syncPi(profile, Number(served(readProfile(deps.dir, profile), prev)["ctx-size"] || 0), deps.piDir);
   await deps.exec(QWEN_SERVER, ["restart"], { timeout: RESTART_MS });
   const why = `${r.stdout}\n${r.stderr}`.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 4).join(" ");
   deps.notify(WORDS.reverted(name, why), "warning");

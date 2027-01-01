@@ -61,7 +61,10 @@ step_stamp() {
     packages) echo "done:$(cfg VOICE):$(cfg GPU_VENDOR):$(cfg BACKEND):$(cfg DEVTOOLS):$(tree_sum "$ENCY_REPO"/manifests/*packages.tsv)" ;;
     devtools) echo "done:$(cfg DEVTOOLS):$IDF_VERSION:$EIM_VERSION" ;;
     llama) echo "done:$LLAMA_TAG:$(cfg BACKEND):$(cfg GPU)" ;;
-    probe) echo "done:${ENCY_NO_PROBE:-0}:$LLAMA_TAG:$(llama_backend):$(cfg GPU):$(cfg VRAM_MIB):$(ram_mib)" ;;   # new hardware: measured again
+    # new hardware: measured again; a probe that measured nothing (offline, llama-bench failed) names the time, so the
+    # next run tries again
+    probe) local r=""; [ "${ENCY_NO_PROBE:-0}" = 1 ] || [ -n "$(kv_get "$ENCY_STATE" probe_cpu_tps)" ] || r=":unmeasured $(date +%s)"
+           echo "done:${ENCY_NO_PROBE:-0}:$LLAMA_TAG:$(llama_backend):$(cfg GPU):$(cfg VRAM_MIB):$(ram_mib)$r" ;;
     models) echo "done:$(cfg VRAM_MIB):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl):$(tree_sum "$ENCY_REPO/templates")" ;;   # a changed profile template re-renders the profiles
     voice) echo "done:$(cfg VOICE):$(cfg VOICE_DICTATION):$(cfg VOICE_SPEAK):$(cfg VOICE_PRESETS):$(cfg VOICE_PRESET):$(cfg VOICE_DOMAINS):$(cfg VOICE_MODEL):$(cfg VOICE_STT):$(tree_sum \
       "$ENCY_REPO"/manifests/voice*.tsv "$ENCY_REPO/manifests/voice-vocab"):$WHISPER_TAG" ;;
@@ -686,7 +689,9 @@ pi_models() {
   md=$(models_dir)
   for slot in core fast abl uabl; do
     [ -f "$md/profiles/$slot.conf" ] || continue
-    ctx=$(awk '$1 == "ctx-size" { print $2; exit }' "$md/profiles/$slot.conf"); pairs+=("$slot=${ctx:-8192}")
+    ctx=""; [ ! -f "$md/profiles/$slot.local.conf" ] \
+      || ctx=$(awk '$1 == "ctx-size" { print $2; exit }' "$md/profiles/$slot.local.conf")   # Options' change first
+    [ -n "$ctx" ] || ctx=$(awk '$1 == "ctx-size" { print $2; exit }' "$md/profiles/$slot.conf"); pairs+=("$slot=${ctx:-8192}")
   done
   [ ${#pairs[@]} -gt 0 ] || return 0
   [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] Pi models: ${pairs[*]}"; return 0; }

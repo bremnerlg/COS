@@ -96,7 +96,6 @@ export async function rulesNote(exec: Exec, tryId = process.env.COS_TRAIN_TRY ??
   return r.code === 0 ? r.out.trim() : "";
 }
 
-/** Register /pref and the rules in every run with Pi. */
 /** The Rules page's id and words. */
 export const RULES_PAGE = "training.rules";
 export const RULES_WORDS = {
@@ -137,6 +136,7 @@ export function rulesPage(list: () => Promise<RuleEntry[]>, toggle: (id: string,
   };
 }
 
+/** Register /pref and the rules in every run with Pi. */
 export function wire(pi: any): void {
   let note = "";                                                    // the active rules, as the system prompt holds them
   let rulesChangedAt = -1;                                          // rules.jsonl's change time when note was read

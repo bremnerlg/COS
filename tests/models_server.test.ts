@@ -27,8 +27,12 @@ function setup(running = "uabl", restartCode = 0) {
   const calls: string[][] = [];
   const notes: Array<[string, string]> = [];
   let restarts = 0;
+  const piDir = join(dir, "pi");
+  mkdirSync(piDir);
+  writeFileSync(join(piDir, "models.json"), JSON.stringify({ providers: { local: { models: [{ id: "qwen3.5-4b-uabl", contextWindow: 24576, maxTokens: 8192 }] } } }));
+  writeFileSync(join(piDir, "settings.json"), JSON.stringify({ theme: "dark", compaction: { modelOverrides: { "local/qwen3.5-4b-uabl": server.budget(24576) } } }));
   const deps = {
-    dir, speedFile: join(dir, "speed.json"), candidates: () => [] as any[],
+    dir, piDir, speedFile: join(dir, "speed.json"), candidates: () => [] as any[],
     exec: async (_cmd: string, args: string[]) => {
       calls.push(args);
       if (args[0] === "status") return { code: 0, stdout: running ? `running: ${running} (:9931), {"status":"ok"}` : "not running", stderr: "" };
@@ -166,4 +170,30 @@ test("wire() offers the Model server page with its chip and records each reply's
   assert.deepEqual(JSON.parse(readFileSync(speedFile, "utf8")).uabl, { model: "/m/uabl.gguf", speeds: [9.5, 9.5, 9.5] });
   assert.equal(offer.chip(), "Skynet: 10 tok/s");
   for (const h of handlers.get("session_shutdown") ?? []) await h({}, ctx);
+});
+
+test("a new context size reaches Pi: its window, answer size and compaction budget; a failed restart puts them back", async () => {
+  const pi = (dir: string) => ({ m: JSON.parse(readFileSync(join(dir, "pi/models.json"), "utf8")).providers.local.models[0],
+    st: JSON.parse(readFileSync(join(dir, "pi/settings.json"), "utf8")) });
+  assert.deepEqual(server.budget(24576), { reserveTokens: 8192, keepRecentTokens: 3072 });     // as lib/steps.sh budget
+  assert.deepEqual(server.budget(8192), { reserveTokens: 2730, keepRecentTokens: 1024 });
+  const ok = setup();
+  const page = server.assistantPage(ok.deps, "uabl");
+  row(page, "ctx").cycle(-1); row(page, "ctx").cycle(-1);                                      // 24576 -> 8192
+  await row(page, "apply").run();
+  let p = pi(ok.dir);
+  assert.equal(p.m.contextWindow, 8192); assert.equal(p.m.maxTokens, 4096);
+  assert.deepEqual(p.st.compaction.modelOverrides["local/qwen3.5-4b-uabl"], server.budget(8192));
+  assert.equal(p.st.theme, "dark");                                                           // the rest kept
+  assert.match(ok.notes.at(-1)![1], /8,192-token window for it from COS's next start/);
+  row(page, "ctx").cycle(1); row(page, "ctx").cycle(1); row(page, "ctx").cycle(1);             // -> 32768
+  await row(page, "apply").run();
+  assert.equal(pi(ok.dir).m.maxTokens, 8192);                                                 // capped again at 8192
+  const bad = setup("uabl", 1);
+  const p2 = server.assistantPage(bad.deps, "uabl");
+  row(p2, "ctx").cycle(1);
+  await row(p2, "apply").run();
+  p = pi(bad.dir);
+  assert.equal(p.m.contextWindow, 24576);
+  assert.deepEqual(p.st.compaction.modelOverrides["local/qwen3.5-4b-uabl"], server.budget(24576));
 });

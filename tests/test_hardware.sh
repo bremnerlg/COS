@@ -111,6 +111,10 @@ t_pi_models_lists_only_chosen_assistants() { setup_cfg; local a="$HOME/.local/sh
      "qwen3.5-4b-fast:8192:4096 qwen3.5-4b-abl:24576:8192"
   eq "$(pi_json "$a/settings.json" 'd["defaultModel"]')" qwen3.5-4b-fast
   printf 'ctx-size 24576\n' >"$p/core.conf"; pi_models; eq "$(pi_json "$a/settings.json" 'd["defaultModel"]')" qwen3.5-4b-fast
+  # Options' change to a profile's context comes first; Skynet, once installed, is the default for a default without a model
+  printf 'ctx-size 16384\n' >"$p/abl.local.conf"; printf 'model z\nctx-size 24576\n' >"$p/uabl.conf"; rm -f "$p/fast.conf"; pi_models
+  eq "$(pi_json "$a/models.json" '[m["contextWindow"] for m in d["providers"]["local"]["models"] if m["id"] == "qwen3.5-4b-abl"][0]')" 16384
+  eq "$(pi_json "$a/settings.json" 'd["defaultModel"]')" qwen3.5-4b-uabl
   hide python3; has "$(pi_models 2>&1)" "python3 is missing"; }
 
 t_pi_models_keeps_deployed_tuned_assistants() { setup_cfg; local a="$HOME/.local/share/cos/agent" p t="$HOME/.local/share/cos/training"; p=$(models_dir)/profiles

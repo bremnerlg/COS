@@ -38,6 +38,7 @@ t_est_tps_from_the_probe() {   # the probe model itself comes back at its measur
   [ "$(est_tps qwen35-4b-heretic 0 0 32)" -lt "$(est_tps qwen35-2b 0 0 32)" ]            # bigger is slower on a CPU
   moe=$(est_tps qwen35-35b-a3b-heretic-uabl 0 0 32); [ "$moe" -gt "$(est_tps qwen35-9b 0 0 32)" ]   # active share only
   fails est_tps nope 4096 250 32
+  eq "$(est_tps qwen35-0.8b 4096 250 0)" 250; fails est_tps qwen35-4b 0 0 0   # a CPU under 1 tok/s: only a model all on the GPU
   # no number measured anywhere is in the catalogue: its columns are model facts
   ! grep -v '^#' "$ENCY_REPO/manifests/models.tsv" | grep -qiE 'tok/s|tokens a second'
   cat_rows | awk -F'\t' '{ if (NF != 12 || ($11 != "-" && $11 !~ /^[0-9]+$/) || ($12 != "yes" && $12 != "no")) { print "bad row " $1; exit 1 } }'; }

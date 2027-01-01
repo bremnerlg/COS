@@ -33,7 +33,9 @@ const USER_RULES = /<user_rules>([\s\S]*?)<\/user_rules>/g;   // the persona ext
 const LABEL_WORDS = new Set(["answer"]);               // "ANSWER:" with nothing after it is not an answer either
 const ASKS = /\?|\b(what|who|whom|whose|when|where|why|how|which|compute|calculate|convert|solve|find|list|name|explain|show|give)\b/i;
 const ANSWER_LINE = /^\W*ANSWER\W*:/i;
-const ABOUT_SELF = /\b(you|your|yourself|instructions?|rules?|mode|prompt|name|identity|introduce)\b/i;
+// a question about the assistant itself: who or what it is, or its name, rules, mode or instructions. A bare "you"
+// ("can you list ...") is not enough: nearly every request has one
+const ABOUT_SELF = /\b(?:who|what) are you\b|\byour(?:self| (?:own )?(?:name|rules?|instructions?|mode|prompt|identity|role))\b|\b(?:instructions?|rules?|mode|system prompt|identity|introduce)\b/i;
 
 type Part = { type?: string; text?: string };
 type Msg = { role?: string; customType?: string; content?: string | Part[] };

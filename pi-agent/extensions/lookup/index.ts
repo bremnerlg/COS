@@ -85,9 +85,6 @@ const TITLE_WORDS = 3;                                    // words of a cited ti
 
 const LOCATOR = /https?:\/\/[^\s)>\]]+|(?:~|\.{1,2})?\/[\w.~-]+(?:\/[\w.~-]+)+/;   // a URL or a file path
 
-/** the lines of REPLY's source list that nothing in SEEN backs (the tool results, and the system prompt, which names
- *  the files it was read from): a line is backed when SEEN holds its URL or file path or, when it has neither, the
- *  first words of its title */
 /** A claim as lookup check returns it. */
 export type ClaimVerdict = { claim: string; verdict: string; support: Array<{ title: string; ref: string }>; against: Array<{ title: string; ref: string }> };
 
@@ -107,6 +104,9 @@ export function claimIssues(claims: ClaimVerdict[]): string[] {
   });
 }
 
+/** the lines of REPLY's source list that nothing in SEEN backs (the tool results, and the system prompt, which names
+ *  the files it was read from): a line is backed when SEEN holds its URL or file path or, when it has neither, the
+ *  first words of its title */
 export function unbackedSources(reply: string, seen: string[]): string[] {
   const text = seen.join("\n").toLowerCase();
   return [...reply.matchAll(SOURCE_LINE)].map((m) => m[1].trim()).filter((line) => {

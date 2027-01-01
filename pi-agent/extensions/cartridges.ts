@@ -492,8 +492,8 @@ export default function (pi: ExtensionAPI) {
     return notes ? { message: { customType: "cartridge-doctrine", content: notes, display: false } } : undefined;
   });
   // A prompt typed or dictated while COS was answering joins the running run (Pi delivers it as a follow-up, or steers
-  // it in) without a before_agent_start. Without this it kept the previous prompt's mode and run, and the notebook
-  // filed the first question with the last answer. The previous prompt is finished here and the new one routed; the
+  // it in) without a before_agent_start. Here the previous prompt is finished (so the notebook files each question with
+  // its own answer) and the new one routed to its own mode and run; the
   // context hook below puts the notes it needs before it (notes-first labels them). Files written earlier in the run
   // still need verify, so that tracking carries over.
   pi.on("message_start", async (event, ctx) => {

@@ -99,6 +99,9 @@ test("a finished reply is stored without the instructions it recited, so later r
   // a question about the assistant may quote its rules
   await emit("message_start", { message: user("what are your rules?") });
   assert.equal(await emit("message_end", { message: reply(TAIL) }), undefined);
+  // a request with "you" in it is not a question about the assistant
+  await emit("message_start", { message: user("can you tell me the capital of Australia?") });
+  assert.ok((await emit("message_end", { message: reply(TAIL) })).message.content[0].text.endsWith("ANSWER: Canberra\n\nSir."));
 });
 
 test("a reply that recites a note instead of answering is sent back once, with the person's message", async () => {

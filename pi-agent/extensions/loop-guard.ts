@@ -277,8 +277,8 @@ export default function (pi: ExtensionAPI) {
     if (event.messageType === "user") newPrompt(String((event as { prompt?: string }).prompt ?? ""));
     return undefined;
   });
-  // a prompt typed or dictated while COS answers joins the running run without a before_agent_start: without this it
-  // inherited the previous prompt's spent search cap and turned-off tools
+  // a prompt typed or dictated while COS answers joins the running run without a before_agent_start: here it starts
+  // with a search cap and tools of its own, not the previous prompt's spent ones
   pi.on("message_start", async (event) => {
     const m = event.message as { role?: string; content?: unknown };
     if (m?.role !== "user") return;

@@ -131,7 +131,8 @@ t_install_all_honors_errexit_inside_a_step() { setup_cfg; lookup_tools_ok() { :;
   local code=0 out; set +e; out=$(install_all 2>&1); code=$?; set -e
   eq "$code" 1; has "$out" "step kiwix failed"; [ ! -e "$TMP/continued" ]; fails step_done kiwix; }
 t_install_all_records_each_step_by_name() { setup_cfg; lookup_tools_ok() { :; }; for st in $STEPS; do eval "step_$st() { :; }"; done
-  step_models() { s=clobbered; step=clobbered; f=x; u=x; }; install_all 2>/dev/null
+  step_models() { s=clobbered; step=clobbered; f=x; u=x; }; step_probe() { kv_set "$ENCY_STATE" probe_cpu_tps 30; }   # measured
+  install_all 2>/dev/null
   for st in $STEPS; do step_done "$st" || { echo "step $st not recorded"; return 1; }; done
   ! grep -q '^step_=' "$ENCY_STATE"; ! grep -q clobbered "$ENCY_STATE"; }
 t_files_step_reruns_when_repo_files_change() { local r="$TMP/repo" a b
@@ -362,7 +363,7 @@ t_step_probe_measures_this_machine_with_llama_bench() { setup_cfg; local d out
   eq "$(probe_result)" "250 31"
   has "$(sed -n 1p "$TMP/bench")" "-ngl 99 -dev CUDA0"; has "$(sed -n 2p "$TMP/bench")" "-ngl 0 -dev none"
   has "$(cat "$TMP/bench")" "-m $(models_dir)/qwen3.5-0.8b/Qwen3.5-0.8B-IQ4_XS.gguf"
-  has "$(step_stamp probe)" "done:0:$LLAMA_TAG:cuda13:"
+  has "$(step_stamp probe)" "done:0:$LLAMA_TAG:cuda13:"; case "$(step_stamp probe)" in *unmeasured*) echo "measured, but retried"; return 1 ;; esac
   # the GPU run fails (its memory in use): nothing recorded, so the defaults come from the detected hardware
   printf '#!/bin/sh\ncase "$*" in *"-dev none"*) echo "{\\"avg_ts\\": 30}" ;; *) exit 1 ;; esac\n' >"$d/llama-bench"
   out=$(step_probe 2>&1); has "$out" "could not run on CUDA0"; eq "$(probe_result)" ""
@@ -371,6 +372,7 @@ t_step_probe_measures_this_machine_with_llama_bench() { setup_cfg; local d out
   step_probe >/dev/null 2>&1; eq "$(probe_result)" "0 18"
   # offline, --no-probe and a dry run: nothing measured
   fetch() { return 1; }; has "$(step_probe 2>&1)" "could not download"; eq "$(probe_result)" ""
+  has "$(step_stamp probe)" ":unmeasured "                       # measured nothing: the next run tries again
   ENCY_NO_PROBE=1; has "$(step_probe 2>&1)" "--no-probe"; has "$(step_stamp probe)" "done:1:"; ENCY_NO_PROBE=0
   ENCY_DRY_RUN=1; has "$(step_probe 2>&1)" "[dry-run] speed probe"
   rm -f "$d/llama-bench"; ENCY_DRY_RUN=0; fetch() { :; }; eq "$(probe_run "$d" /m none)" ""; }
