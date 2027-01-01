@@ -13,7 +13,8 @@
  *  - replies are spoken sentence by sentence while they stream (only the answer text: never thinking or tool output;
  *    code blocks and tables are described). An interrupt (alt+s, a new prompt, starting to dictate) cuts the voice
  *    off and silences the rest of that reply; the reply to what you said or typed next is spoken.
- *  - /voice opens a menu of every setting; each change is saved as the default in ~/.config/cos/voice.json
+ *  - Options › Voice › Voice settings (or /voice alone) lists every setting; each change is saved as the default in
+ *    ~/.config/cos/voice.json
  *    (install.sh writes the first one). SUBCOMMANDS are typed shortcuts; /say TEXT speaks anything.
  *  - cos --voice speaks replies for this session only.
  * Installed as extensions/voice/index.ts only when voice is chosen in install.sh; speech-text.ts holds the text rules
@@ -29,6 +30,9 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { Page } from "../options/menu.ts";
+import { OPEN_EVENT, PAGE_EVENT } from "../options/panel.ts";
 import { loadIdentity, saveName, validName } from "../persona/identity.ts";
 import { ConversationContext, SentenceChunker, addressed, messageText, spokenCommand } from "./speech-text.ts";
 
@@ -63,7 +67,9 @@ const TOOL_PHRASE: Record<string, string> = {
 };
 const TOOL_PHRASE_AFTER_MS = 4000;     // say what a tool is doing only when it takes this long
 const CONVERSE_WAIT_S = 20;            // conversation mode gives up when nothing is said for this long
-const WAKE_WAIT_S = 600;               // one wake-word recording waits this long for speech, then starts over
+const WAKE_WAIT_S = 600;               // one wake-word recording waits for speech and lasts at most this long,
+                                       // then starts over
+const WAKE_STOP_WAIT_MS = 3000;        // dictation waits at most this long for a cancelled wake recording to end
 const REQUEST_WAIT_S = 8;              // after the name alone: how long to wait for the request
 
 type Settings = { speak: boolean; preset: string; speed?: number; brief: boolean; autosend: boolean; stop: string; wake: boolean };
@@ -115,6 +121,9 @@ function voice(args: string[], env: Record<string, string> = {}, onChild?: (c: C
   });
 }
 
+/** The Voice settings page's id in Options (the voice.settings setting opens it). */
+export const VOICE_PAGE = "voice.settings";
+
 export default function (pi: ExtensionAPI) {
   let settings = loadSettings();
   let sessionSpeak = false;          // --voice: this session only
@@ -134,7 +143,8 @@ export default function (pi: ExtensionAPI) {
 
   // Stopping the voice does not stop the model: hush what is still streaming in.
   let hushRun = false;               // an interrupt (alt+s, a new prompt, starting to dictate): the rest of this
-                                     // run stays silent; agent_start of the next run speaks again
+                                     // reply stays silent; the next prompt to enter speaks again (agent_start of
+                                     // a new run, or message_start of a prompt Pi steers into this one)
   // spoken replies need someone at the screen: a print or json run (cos -p) ends when the reply does and would cut its
   // own voice off mid-sentence, so it speaks only when started with --voice; so does cos-chat's COS (COS_VOICE_OFF),
   // whose answers the panel speaks itself
@@ -215,6 +225,8 @@ export default function (pi: ExtensionAPI) {
     rec = { child: null, started: Date.now() };
     rec.timer = setInterval(() => setStatus(), 200);
     setStatus();
+    // the cancelled wake recording has the microphone and cos-voice's listen lock until it exits
+    if (wakeRun) await Promise.race([wakeRun, sleep(WAKE_STOP_WAIT_MS, undefined, { ref: false })]);
     const stop = wait && settings.stop === "key" ? "pause" : settings.stop;   // hands-free: no alt+v to end it
     const args = ["listen", "--stop", stop, ...(wait ? ["--wait", String(wait)] : [])];
     const r = await voice(args, writeContext(), (c) => rec && (rec.child = c));
@@ -235,19 +247,23 @@ export default function (pi: ExtensionAPI) {
 
   /** a dictated transcript into the prompt box, or sent; true when a message was sent */
   function handleTranscript(raw: string): boolean {
+    const fromWake = requestFromWake;                                // the name asked for this dictation only
+    requestFromWake = false;
     if (!raw) {
-      requestFromWake = false;
       if (converse) endConverse("no speech heard; conversation mode off");
       else notify("no speech heard", "info");
       return false;
     }
     const { text, action } = spokenCommand(raw);
-    if (requestFromWake) {                                           // asked for by the name: sent on its own,
-      requestFromWake = false;                                       // whatever is in the prompt box stays there
+    if (action === "drop") {                                         // "... scratch that": this dictation only
+      notify('dictation dropped ("scratch that")', "info");
+      return false;
+    }
+    // asked for by the name: sent on its own, and whatever is in the prompt box stays there
+    if (fromWake) {
       if (action === null || action === "send") { if (text) { send(text); return true; } }
       return false;
     }
-    if (action === "drop") return false;                             // "... scratch that": this dictation only
     const current = ui?.getEditorText() ?? "";
     if (action === "clear") { ui?.setEditorText(beforeDictation); return false; }
     beforeDictation = current;
@@ -294,6 +310,7 @@ export default function (pi: ExtensionAPI) {
   // calls the assistant by name is sent (or, the name alone, followed by a short dictation). Anything that needs the
   // microphone or the speaker first cancels the wake recording; the loop resumes when Pi is idle and quiet again.
   let wakeChild: ChildProcess | null = null;
+  let wakeRun: Promise<Out> | null = null;   // the wake recording, until its cos-voice has exited
   let waking = false;
   let wakeAgain = false;             // asked to resume while the last wake recording was still ending
   let requestFromWake = false;       // the next dictation was asked for by the name: send it
@@ -326,8 +343,10 @@ export default function (pi: ExtensionAPI) {
         const names = allNames();
         const ctxEnv = writeContext(names.join(", "));               // whisper's prompt: the name and its other forms
         wakeCancelled = false;
-        const r = await voice(["listen", "--stop", "pause", "--wait", String(WAKE_WAIT_S)], { ...ctxEnv, VOICE_EARCONS: "0" }, (c) => { wakeChild = c; setStatus(); });
-        wakeChild = null;
+        wakeRun = voice(["listen", "--stop", "pause", "--wait", String(WAKE_WAIT_S), "--max", String(WAKE_WAIT_S)],
+          { ...ctxEnv, VOICE_EARCONS: "0" }, (c) => { wakeChild = c; setStatus(); });
+        const r = await wakeRun;
+        wakeRun = null; wakeChild = null;
         if (r.code === 130 || wakeCancelled) { wakeFailures = 0; break; }   // cancelled: whoever cancelled resumes it
         if (r.code !== 0) {
           // 2: no speech recognition, 3: the microphone cannot be opened: no point in trying again. Anything else (a
@@ -395,37 +414,40 @@ export default function (pi: ExtensionAPI) {
   // ---------- settings (the /voice menu and its shortcuts) ----------
   const onOff = (b: boolean) => (b ? "on" : "off");
   const speedText = () => (settings.speed ? `${settings.speed} words a minute` : "the voice's own");
-  type Item = { label: () => string; run: (ctx: ExtensionContext) => Promise<void> | void };
+  // each setting: its name, its value, and what Enter does: toggle flips it in place, run asks in a dialog
+  type Item = { name: string; value: () => string; toggle?: boolean; run: (ctx: ExtensionContext) => Promise<void> | void };
   const ITEMS: Item[] = [
-    { label: () => `Spoken replies: ${onOff(speakOn())}`, run: () => setSpeak(!speakOn()) },
-    { label: () => `Voice: ${settings.preset}`, run: async (ctx) => { const v = await pickFrom(ctx, "Voice", presetInfo().map(([n, d]) => `${n}  ${d}`)); if (v) setPreset(v.split(/\s+/)[0]); } },
-    { label: () => `Speed: ${speedText()}`, run: async (ctx) => { const v = await ctx.ui.input("Words per minute (80 to 450), or default", String(settings.speed ?? "")); if (v !== undefined) setSpeed(v.trim()); } },
-    { label: () => `Long replies: ${settings.brief ? "first paragraph only" : "spoken in full"}`, run: () => setBrief(!settings.brief) },
-    { label: () => `Dictated words: ${settings.autosend ? "sent straight away" : "go into the prompt box"}`, run: () => setAutosend(!settings.autosend) },
-    { label: () => `Dictation ends: ${UNTIL[settings.stop]}`, run: async (ctx) => { const v = await pickFrom(ctx, "Dictation ends", Object.entries(UNTIL).map(([k, d]) => `${k}  ${d}`)); if (v) setUntil(v.split(/\s+/)[0]); } },
-    { label: () => `Wake word: ${settings.wake ? `on, say "${wakeName() || "?"}"` : "off"}`, run: () => setWake(!settings.wake) },
-    { label: () => `Name: ${wakeName() || "none"}`, run: async (ctx) => { const v = await ctx.ui.input("The assistant's name (its wake word)", wakeName()); if (v !== undefined) setName(v.trim()); } },
-    { label: () => "Check the voice setup (speak a sentence and recognize it)", run: () => check() },
+    { name: "Spoken replies", value: () => onOff(speakOn()), toggle: true, run: () => setSpeak(!speakOn()) },
+    { name: "Voice", value: () => settings.preset, run: async (ctx) => { const v = await pickFrom(ctx, "Voice", presetInfo().map(([n, d]) => `${n}  ${d}`)); if (v) setPreset(v.split(/\s+/)[0]); } },
+    { name: "Speed", value: speedText, run: async (ctx) => { const v = await ctx.ui.input("Words per minute (80 to 450), or default", String(settings.speed ?? "")); if (v !== undefined) setSpeed(v.trim()); } },
+    { name: "Long replies", value: () => (settings.brief ? "first paragraph only" : "spoken in full"), toggle: true, run: () => setBrief(!settings.brief) },
+    { name: "Dictated words", value: () => (settings.autosend ? "sent straight away" : "go into the prompt box"), toggle: true, run: () => setAutosend(!settings.autosend) },
+    { name: "Dictation ends", value: () => UNTIL[settings.stop], run: async (ctx) => { const v = await pickFrom(ctx, "Dictation ends", Object.entries(UNTIL).map(([k, d]) => `${k}  ${d}`)); if (v) setUntil(v.split(/\s+/)[0]); } },
+    { name: "Wake word", value: () => (settings.wake ? `on, say "${wakeName() || "?"}"` : "off"), toggle: true, run: () => setWake(!settings.wake) },
+    { name: "Name", value: () => wakeName() || "none", run: async (ctx) => { const v = await ctx.ui.input("The assistant's name (its wake word)", wakeName()); if (v !== undefined) setName(v.trim()); } },
+    { name: "Check the voice setup (speak a sentence and recognize it)", value: () => "", run: () => check() },
   ];
+
+  /** The Voice settings page of Options: a row per item (the voice.settings setting opens it). */
+  const voicePage = (ctx: ExtensionContext): Page => ({
+    id: VOICE_PAGE,
+    title: "Voice settings",
+    header: () => (engineNote ? [engineNote] : []),
+    rows: () => ITEMS.map((i, n) => ({
+      id: `voice:${n}`, label: i.name, value: i.value(), help: "Saved as the defaults · applies now",
+      ...(i.toggle ? { cycle: () => { i.run(ctx); setStatus(); } } : { run: async () => { await i.run(ctx); setStatus(); } }),
+    })),
+  });
+  let engineNote = "";                                                // what is missing for speech, shown above the rows
 
   async function pickFrom(ctx: ExtensionContext, title: string, options: string[]): Promise<string | undefined> {
     return ctx.ui.select(title, options);
   }
 
-  /** /voice alone: pick a setting to change, until Esc; each change is saved */
+  /** /voice alone: the Voice settings page of Options, with what is missing for speech above it */
   async function menu(ctx: ExtensionContext): Promise<void> {
-    const problems = await engineProblems();
-    if (problems) notify(problems, "warning");
-    for (;;) {
-      const labels = ITEMS.map((i) => i.label());
-      let choice: string | undefined;
-      try { choice = await ctx.ui.select("Voice settings (saved as the defaults; Esc to close)", labels); }
-      catch { notify(labels.join("\n")); return; }                  // no interactive UI: list them
-      const item = ITEMS[labels.indexOf(choice ?? "")];
-      if (!item) return;
-      await item.run(ctx);
-      setStatus();
-    }
+    engineNote = await engineProblems();
+    pi.events?.emit(OPEN_EVENT, { id: VOICE_PAGE, ctx });
   }
 
   function setSpeak(on: boolean): void {
@@ -494,6 +516,7 @@ export default function (pi: ExtensionAPI) {
     sessionSpeak = pi.getFlag("voice") === true;
     setStatus();
     if (settings.wake) resumeWake(1000);
+    pi.events?.emit(PAGE_EVENT, { id: VOICE_PAGE, page: voicePage });
   });
 
   pi.on("input", async (event, ctx) => {
@@ -509,7 +532,7 @@ export default function (pi: ExtensionAPI) {
     if (settings.wake) { cancelWake(); resumeWake(); }
   });
 
-  pi.on("agent_start", async () => { hushRun = false; cancelWake(); });
+  pi.on("agent_start", async () => { hushRun = false; cancelWake(); });   // the microphone rests while the model works
   // another extension's short spoken line (the desktop extension after an instant command): spoken like a reply, and
   // the microphone listens again afterwards; with replies silent, only the listening resumes. No model turn ends here,
   // so agent_settled never comes: conversation mode listens for the next turn from here (once the line is spoken).
@@ -519,9 +542,12 @@ export default function (pi: ExtensionAPI) {
     if (converse) { if (!rec && !transcribing) void converseListen(); }
     else if (!speak) resumeWake();
   });
-  pi.on("session_compact", async () => { resumeWake(); });         // Pi is not idle while it compacts: listen again after   // the microphone rests while the model works
+  pi.on("session_compact", async () => { resumeWake(); });         // Pi is not idle while it compacts: listen again after
 
   pi.on("message_start", async (event) => {
+    // a prompt typed or dictated while the model was writing enters the run here, without a new agent_start (Pi
+    // steers it in, or delivers it as a follow-up): the reply to it is spoken
+    if (event.message.role === "user") { hushRun = false; return; }
     if (event.message.role !== "assistant") return;
     chunker = freshChunker();
   });

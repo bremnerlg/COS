@@ -2,7 +2,8 @@
  * memory: persistent memory file for Pi.
  *
  * Reads memory.md in Pi's folder (PI_CODING_AGENT_DIR, which cos sets) once per session and adds it to the system
- * prompt after the project context, so facts persist across sessions, followed by the date the session started
+ * prompt after the project context, so facts persist across sessions (unless Options › Memory & keepsakes ›
+ * Persistent memory is off, read at each session's start), followed by the date the session started
  * (Pi itself gives the model no date). The prompt stays the same for the whole session: a changed prompt makes the
  * model server read the whole conversation again. For the current time the model runs date (SYSTEM.md says so).
  *
@@ -23,6 +24,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
+import { get } from "./options/settings.ts";
 
 const MEMORY_PATH = join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "memory.md");
 
@@ -66,13 +68,15 @@ export function withMemory(prompt: string, memory: string, date = ""): string {
 export default function memoryExtension(pi: ExtensionAPI) {
   let memory = "";
   let date = "";                                     // fixed for the session, so the prompt does not change at midnight
+  let remembering = true;                            // Options › Memory & keepsakes › Persistent memory, per session
   pi.on("session_start", async () => {
-    memory = readMemory();
+    remembering = get("memory.remember") !== false;
+    memory = remembering ? readMemory() : "";
     date = sessionDate(new Date());
   });
 
   pi.on("before_agent_start", async (event) => {
-    if (!memory) memory = readMemory();
+    if (remembering && !memory) memory = readMemory();
     if (!date) date = sessionDate(new Date());
     return { systemPrompt: withMemory(event.systemPrompt, memory, date) };
   });

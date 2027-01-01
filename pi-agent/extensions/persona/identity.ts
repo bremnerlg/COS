@@ -63,7 +63,8 @@ export const validName = (name: string) => /^[\p{L}\p{N}][\p{L}\p{N} '’-]{0,29
 export function identityText(id: Identity): string {
   const also = id.aliases?.length ? ` (also called ${id.aliases.slice(0, 2).join(" or ")})` : "";
   const who = id.name
-    ? `Your name is ${id.name}${also}. Introduce yourself by that name, and treat a message addressed to ${id.name} as addressed to you.\n`
+    ? `Your name is ${id.name}${also}. Give it when asked who you are, and treat a message addressed to ${id.name} as addressed to you. ` +
+      "Answer what was asked without introducing yourself or describing your role.\n"
     : "";
   return who + id.style;
 }
