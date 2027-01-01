@@ -2,7 +2,8 @@
 
   jobs/job-N/job.json     {"id", "time", "slot", "method", "target", "dataset", "dataset_dir", "base_identity",
                            "recipe", "status": created|queued|running|trained|failed, "error"?, "adapter"?}
-  jobs/job-N/train.log    the trainer's output; result.json its metrics (runner/train_lora.py)
+  jobs/job-N/train.log    the trainer's output; result.json its metrics and progress.json its step while it trains
+                          (runner/train_lora.py)
   adapters/job-N.gguf     the trained adapter (Q8_0 GGUF LoRA for llama-server --lora)
 
 Local jobs run one at a time from a queue, the way cos-job runs research: a worker holds a lock and takes the oldest
@@ -201,9 +202,10 @@ def notify(title, body):
         pass
 
 
-def run_one(jid, trainer=None):
+def run_one(jid, trainer=None, announce=True):
     """Train one queued job: stop the model server, run the trainer under nice, keep the adapter, start the server's
-    profile again and announce the outcome. trainer(job_dir, log_file) -> exit code replaces the venv run (tests)."""
+    profile again and announce the outcome (a desktop notification; announce=False leaves it to the caller, as /train
+    run does). trainer(job_dir, log_file) -> exit code replaces the venv run (tests)."""
     job = load(jid)
     job.update(status="running", started=store.now())
     save(job)
@@ -246,11 +248,11 @@ def run_one(jid, trainer=None):
         shutil.copyfile(adapter_from_trainer, adapter)
         job.update(status="trained", adapter=adapter, finished=store.now(),
                    metrics={k: result.get(k) for k in ("steps", "seconds_per_step", "peak_vram_mib", "loss", "max_seq_length")})
-        notify("COS training done", f"{jid}: {result.get('steps')} steps, loss {result.get('loss')}. "
-               f"Next: {hints.cmd('eval', jid)}")
+        if announce: notify("COS training done", f"{jid}: {result.get('steps')} steps, loss {result.get('loss')}. "
+                            f"Next: {hints.cmd('eval', jid)}")
     else:
         job.update(status="failed", error=result.get("error", "unknown"), finished=store.now())
-        notify("COS training failed", f"{jid}: {job['error'][:200]}")
+        if announce: notify("COS training failed", f"{jid}: {job['error'][:200]}")
     save(job)
     return job
 

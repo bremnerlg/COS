@@ -44,7 +44,7 @@ class FakeModel:
 def fake_modules(fail_at_seq=0, train_error=False, export_fails=False):
     """Install fake torch/unsloth/datasets/trl modules and return the call log used by the assertions."""
     calls = []
-    saved = {k: sys.modules.get(k) for k in ("torch", "unsloth", "datasets", "trl")}
+    saved = {k: sys.modules.get(k) for k in ("torch", "unsloth", "datasets", "trl", "transformers")}
     torch = types.ModuleType("torch")
     torch.cuda = types.SimpleNamespace(is_available=lambda: True, reset_peak_memory_stats=lambda: None,
                                        max_memory_allocated=lambda: 128 * 2**20)
@@ -86,6 +86,9 @@ def fake_modules(fail_at_seq=0, train_error=False, export_fails=False):
         def train(self):
             calls.append((self.kind + ".train",))
             if train_error: raise RuntimeError("training exploded")
+            for e in self.state.log_history:                     # the callbacks see each logged step, as TRL's do
+                state = types.SimpleNamespace(global_step=e["step"], max_steps=3)
+                for cb in self.kw.get("callbacks") or []: cb.on_log(None, state, None, logs=e)
             return types.SimpleNamespace(training_loss=1.25)
 
     def config(kind):
@@ -96,7 +99,9 @@ def fake_modules(fail_at_seq=0, train_error=False, export_fails=False):
 
     trl.SFTConfig, trl.SFTTrainer = config("SFT"), lambda **kw: Trainer("SFT", **kw)
     trl.DPOConfig, trl.DPOTrainer = config("DPO"), lambda **kw: Trainer("DPO", **kw)
-    sys.modules.update({"torch": torch, "unsloth": unsloth, "datasets": datasets, "trl": trl})
+    transformers = types.ModuleType("transformers")
+    transformers.TrainerCallback = type("TrainerCallback", (), {})
+    sys.modules.update({"torch": torch, "unsloth": unsloth, "datasets": datasets, "trl": trl, "transformers": transformers})
     try:
         yield calls
     finally:
@@ -171,6 +176,16 @@ class Runner(unittest.TestCase):
         self.assertEqual(result["peak_vram_mib"], 128)
         self.assertEqual([e["step"] for e in result["log"]], [1, 3])           # only entries carrying loss fields
         self.assertTrue(os.path.exists(result["adapter"]))
+
+    def test_progress_json_follows_each_logged_step(self):
+        self.write_job("sft")
+        runner = load_runner()
+        with fake_modules():
+            self.assertEqual(runner.main(self.job_dir), 0)
+        with open(os.path.join(self.job_dir, runner.PROGRESS_FILE), encoding="utf8") as f:
+            progress = json.load(f)
+        self.assertEqual((progress["step"], progress["max_steps"], progress["loss"]), (3, 3, 1.5))
+        self.assertGreaterEqual(progress["elapsed"], 0)
 
     def test_dpo_uses_the_preference_pairs_beta_and_sequence_limit(self):
         self.recipe.update(beta=0.2, learning_rate=5e-6, max_seq_length=256)

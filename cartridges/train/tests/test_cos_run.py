@@ -99,3 +99,12 @@ class CosRun(TrainCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_a_question_is_written_whole_with_the_turn_before_it(self):
+        record = {"prompt": "Answer that again, fixing this.", "context": [{"role": "user", "content": "Current at 5 V over 1 kOhm?"},
+                                                                          {"role": "assistant", "content": "5."}]}
+        whole = cos_run.standalone(record)
+        self.assertIn("I asked:\nCurrent at 5 V over 1 kOhm?", whole)              # a fresh COS session sees what it refers to
+        self.assertIn("You answered:\n5.", whole)
+        self.assertTrue(whole.endswith(cos_run.NOW_MARK + "Answer that again, fixing this."))
+        self.assertEqual(cos_run.standalone({"prompt": "q", "context": []}), "q")   # no earlier turn: the question alone

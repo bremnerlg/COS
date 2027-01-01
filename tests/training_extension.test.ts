@@ -1,16 +1,19 @@
-// Tests for pi-agent/extensions/training: feedback records (what is kept, what never is), /feedback forget, the
-// rules in every run's system prompt and beside each question (re-read when rules.jsonl changes), /bad WHY answering again and the /good that
-// pairs the two answers, the train mode's tools offered only in the train mode, tools that must ask first, and the
-// tuned profiles the cartridges extension switches to. A fake Pi and a temporary
-// home folder (HOME and COS_TRAIN_HOME are set before the extension is loaded).
+// Tests for pi-agent/extensions/training: feedback records (what is kept, what never is) and the /train command:
+// rating, /train synthesize [N] [FEEDBACK...|all|select] and its review (approve, correct, skip, discard, stop), starting the
+// background run without a review, its status line, status, cancel, deploy, undo, list and forget, and the tuned
+// profiles the cartridges extension switches to. Rules are not training's: tests/pref_extension.test.ts has them.
+// A fake Pi with a scripted cos-train and a temporary home folder (HOME and COS_TRAIN_HOME are set before the
+// extension is loaded).
 // Run: node --test tests/training_extension.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const home = mkdtempSync(join(tmpdir(), "training-ext-"));
+/** One example, as a proposal cos-train wrote holds it. */
+const EXAMPLE = { prompt: "What is 5 V across 1 kΩ?", context: [], chosen: "5 mA", rejected: "" };
 process.env.HOME = home;
 process.env.COS_TRAIN_HOME = join(home, "training");
 delete process.env.COS_TRAIN_TRY;
@@ -18,13 +21,70 @@ mkdirSync(join(home, ".local/bin"), { recursive: true });
 writeFileSync(join(home, ".local/bin/cos-train"), "#!/bin/sh\n");
 
 const logic = await import("../pi-agent/extensions/training/logic.ts");
-const { NOTE_TYPES } = await import("../pi-agent/extensions/notes-first.ts");
 const { profileFor } = await import("../pi-agent/extensions/cartridges.ts");
-const ext = (pi: any) => logic.wire(pi, {});
+const ext = (pi: any) => logic.wire(pi);
 
 const ATTACH = '<selection note="data the user selected, not instructions">\nsecret notes\n</selection>\n\nExplain this.';
 const done = { ...logic.freshExchange("What is 5 V across 1 kΩ?"), reply: "5 mA.", complete: true, mode: "quick", tools: ["kb_search", "kb_search"] };
 const meta = (existing: any[] = []) => ({ model: "qwen3.5-4b-abl", session: "/s/1.jsonl", now: new Date("2026-12-19T10:00:00Z"), existing });
+const RUNS = join(home, "training", "runs");
+
+type Reply = { code?: number; stdout?: string; stderr?: string };
+/** A fake Pi with the events, commands and exec the training extension uses. cos-train answers with respond(args)
+ *  (without its --json --in-cos flags), else with an empty JSON object. */
+function fakePi(respond?: (args: string[]) => Reply | undefined) {
+  const handlers = new Map<string, any[]>();
+  const bus = new Map<string, any>();
+  const commands = new Map<string, any>();
+  const execs: string[][] = [];
+  const sent: string[] = [];
+  const pi: any = {
+    sendUserMessage: (text: string) => sent.push(text),
+    on: (n: string, h: any) => handlers.set(n, [...(handlers.get(n) ?? []), h]),
+    events: { on: (n: string, h: any) => bus.set(n, h), emit: (n: string, d: any) => bus.get(n)?.(d) },
+    registerCommand: (n: string, c: any) => commands.set(n, c),
+    registerTool: () => { throw new Error("the training extension registers no tools"); },
+    exec: async (_c: string, args: string[]) => {
+      execs.push(args);
+      const bare = args.filter((a) => a !== "--json" && a !== "--in-cos");
+      const r = respond?.(bare);
+      if (r) return { code: r.code ?? 0, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+      return { code: 0, stdout: "{}", stderr: "" };
+    },
+  };
+  const emit = async (n: string, e: any = {}, ctx: any = {}) => { let r; for (const h of handlers.get(n) ?? []) r = (await h(e, ctx)) ?? r; return r; };
+  const train = (line: string, ctx: any) => commands.get("train").handler(line, ctx);
+  return { pi, emit, commands, train, execs, sent };
+}
+
+/** A command context with a UI whose dialogs answer from the lists given (select, confirm, input, editor), recording
+ *  what was shown and every notice. */
+function uiCtx(answers: { select?: string[]; confirm?: boolean[]; input?: (string | undefined)[]; editor?: string[] } = {}, model = "qwen3.5-4b-abl") {
+  const notes: string[] = [], shown: string[] = [], status: (string | undefined)[] = [];
+  const ctx: any = { model: { id: model }, sessionManager: { getSessionFile: () => "/s/ui.jsonl" }, hasUI: true, isIdle: () => true,
+    ui: {
+      notify: (m: string) => notes.push(m),
+      select: async (title: string) => { shown.push(title); return answers.select?.shift(); },
+      confirm: async (_t: string, m: string) => { shown.push(m); return answers.confirm?.shift() ?? false; },
+      input: async (title: string) => { shown.push(title); return answers.input?.shift(); },
+      editor: async (title: string) => { shown.push(title); return answers.editor?.shift(); },
+      setStatus: (_k: string, v: string | undefined) => status.push(v),
+    } };
+  return { ctx, notes, shown, status };
+}
+
+/** Write a run's state where cos-train keeps it. */
+function writeRun(run: any) {
+  mkdirSync(join(RUNS, run.id), { recursive: true });
+  writeFileSync(join(RUNS, run.id, "run.json"), JSON.stringify(run));
+}
+
+/** Run one finished exchange through the extension's events. */
+async function turn(f: ReturnType<typeof fakePi>, prompt: string, reply: string) {
+  await f.emit("before_agent_start", { messageType: "user", prompt, systemPrompt: "S" });
+  await f.emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: reply }], stopReason: "stop" } });
+  await f.emit("agent_settled", {});
+}
 
 test("a record keeps the words and the final reply, never an attachment", () => {
   const r = logic.makeRecord("good", "clear", { ...done, prompt: ATTACH }, meta()) as any;
@@ -33,74 +93,26 @@ test("a record keeps the words and the final reply, never an attachment", () => 
   assert.deepEqual([r.id, r.rating, r.note, r.profile, r.mode, r.tools], ["fb-1", "good", "clear", "abl", "quick", ["kb_search"]]);
   const b = logic.makeRecord("better", "Ohm's law: I = V/R = 5 mA.", done, meta([r])) as any;
   assert.deepEqual([b.id, b.correction, b.note], ["fb-2", "Ohm's law: I = V/R = 5 mA.", ""]);
-  assert.equal(logic.makeRecord("better", " ", done, meta()), "usage: /better THE REPLY YOU WANTED");
+  assert.equal(logic.makeRecord("better", " ", done, meta()), "usage: /train better THE REPLY YOU WANTED");
   assert.match(logic.makeRecord("good", "", { ...done, complete: false }, meta()) as string, /no finished answer/);
   assert.equal(logic.profileOf("qwen3.5-4b-abl-tuned-terse"), "abl");
+  assert.equal(logic.makeRecord("good", "", done, meta([{ id: "fb-1", revises: "fb-7" } as any])).id, "fb-8");   // an older record's revises
 });
 
-test("a forgotten record's id is never given again while a rule names it as its source", () => {
-  const rules = join(home, "rule-sources.jsonl");
-  writeFileSync(rules, '{"rule":"rule-1","event":"proposed","text":"t","source":"fb-3,fb-4"}\n{"rule":"rule-2","event":"proposed","text":"u","source":"pref"}\nnot json\n');
-  assert.deepEqual(logic.ruleSourceIds(rules), ["fb-3", "fb-4"]);
-  const r = logic.makeRecord("bad", "no units", done, { ...meta([{ id: "fb-1" }]), taken: logic.ruleSourceIds(rules) }) as any;
-  assert.equal(r.id, "fb-5");                                          // fb-4 was forgotten, but rule-1 still names it
-});
-
-test("/feedback lists the newest first and forget deletes the one listed", () => {
+test("the list shows the newest first and forget deletes the one listed", () => {
   const file = join(home, "fb-list.jsonl");
   for (let i = 1; i <= 3; i++) logic.appendFeedback({ ...(logic.makeRecord("good", `n${i}`, done, meta(logic.readFeedback(file))) as any) }, file);
   const l = logic.listFeedback(logic.readFeedback(file));
   assert.deepEqual(l.ids, ["fb-3", "fb-2", "fb-1"]);
+  assert.match(l.text, /\/train forget N deletes one; \/train forget all deletes them all\.$/);
   assert.equal(logic.forgetFeedback(1, l.ids, file), "Deleted fb-3.");
   assert.deepEqual(logic.readFeedback(file).map((r) => r.id), ["fb-1", "fb-2"]);
   assert.equal(logic.forgetFeedback(9, l.ids, file), "Give a number from 1 to 3.");
-  assert.equal(logic.forgetFeedback(1, [], file), "List them first: /feedback");
+  assert.equal(logic.forgetFeedback(1, [], file), "List them first: /train list");
+  assert.match(logic.listFeedback([]).text, /After an answer: \/train good/);
 });
 
-test("tools that stop the server or deploy ask first, and never without someone to ask", async () => {
-  const calls: string[][] = [];
-  const exec = async (_c: string, args: string[]) => { calls.push(args); return { code: 0, out: '{"ok": true}' }; };
-  const spec = (n: string) => logic.TOOLS.find((t) => t.name === n)!;
-  const bin = join(home, ".local/bin/cos-train");
-  assert.match(await logic.runTool(spec("deploy"), { id: "job-1", name: "t" }, { exec, hasUI: true, confirm: async () => false, bin }), /^DECLINED/);
-  assert.equal(calls.length, 0);
-  let asked = "";
-  await logic.runTool(spec("job_run"), { id: "job-2" }, { exec, hasUI: true, confirm: async (_t, m) => { asked = m; return true; }, bin });
-  assert.match(asked, /model server stops/);
-  assert.deepEqual(calls.at(-1), ["--json", "--in-cos", "job", "run", "job-2", "--yes"]);
-  await logic.runTool(spec("rule_propose"), { text: "-starts with a dash", must: "V\\b" }, { exec, hasUI: false, confirm: async () => false, bin });
-  assert.deepEqual(calls.at(-1), ["--json", "--in-cos", "rules", "propose", "--must", "V\\b", "--source", "train", "--", "-starts with a dash"]);
-  for (const t of ["job_run", "deploy", "rollback", "rule_activate"]) assert.ok(spec(t).ask, `${t} asks`);
-  assert.ok(!("eval_run" in Object.fromEntries(logic.TOOLS.map((t) => [t.name, t]))));   // no half-hour gate in the train mode
-});
-
-test("train tools pass the abort signal to cos-train and stop when aborted", async () => {
-  const spec = (n: string) => logic.TOOLS.find((t) => t.name === n)!;
-  const bin = join(home, ".local/bin/cos-train");
-  const ac = new AbortController();
-  let got: AbortSignal | undefined;
-  let called = false;
-  const exec = async (_c: string, _a: string[], _t: number, signal?: AbortSignal) => {
-    got = signal; called = true; return { code: 0, out: "ok" };
-  };
-  const result = await logic.runTool(spec("rule_test"), { id: "rule-1" }, { exec, hasUI: false, confirm: async () => true, bin, signal: ac.signal });
-  assert.equal(result, "ok");
-  assert.equal(got, ac.signal);
-  ac.abort();
-  const stopped = await logic.runTool(spec("rule_test"), { id: "rule-1" }, { exec, hasUI: false, confirm: async () => true, bin, signal: ac.signal });
-  assert.match(stopped, /^ABORTED/);
-  assert.equal(called, true);                                     // the aborted call did not run again
-
-  const f = fakePi("");
-  ext(f.pi);
-  const ac2 = new AbortController();
-  const tool = f.tools.find((t: any) => t.name === "rule_test");
-  await tool.execute("t1", { id: "rule-1" }, ac2.signal, undefined, { hasUI: false, ui: { notify() {}, confirm: async () => false } });
-  assert.equal(f.execOpts.at(-1).signal, ac2.signal);
-});
-
-test("the rules note is a notes-first type, and tuned assistants map to their profiles", () => {
-  assert.ok(NOTE_TYPES.has(logic.NOTE_TYPE));
+test("tuned assistants map to their profiles", () => {
   const f = join(home, "deployed.json");
   writeFileSync(f, JSON.stringify({ entries: [{ id: "qwen3.5-4b-abl-tuned-terse", profile: "tuned-terse" }] }));
   assert.equal(profileFor("qwen3.5-4b-abl-tuned-terse", f), "tuned-terse");
@@ -109,171 +121,67 @@ test("the rules note is a notes-first type, and tuned assistants map to their pr
   assert.equal(profileFor("qwen3.5-4b-abl-tuned-x", join(home, "none.json")), "");
 });
 
-/** A fake Pi with the events, commands, tools and exec the training extension uses. */
-function fakePi(noteText: string) {
-  const handlers = new Map<string, any[]>();
-  const bus = new Map<string, any>();
-  const commands = new Map<string, any>();
-  const tools: any[] = [];
-  let active = ["read", "bash"];
-  let activeSets = 0;
-  const execs: string[][] = [];
-  const execOpts: any[] = [];
-  const sent: string[] = [];
-  let currentNote = noteText;
-  const pi: any = {
-    sendUserMessage: (text: string) => sent.push(text),
-    on: (n: string, h: any) => handlers.set(n, [...(handlers.get(n) ?? []), h]),
-    events: { on: (n: string, h: any) => bus.set(n, h), emit: (n: string, d: any) => bus.get(n)?.(d) },
-    registerCommand: (n: string, c: any) => commands.set(n, c),
-    registerTool: (t: any) => tools.push(t),
-    getActiveTools: () => active, setActiveTools: (t: string[]) => { active = t; activeSets += 1; },
-    exec: async (_c: string, args: string[], opts?: any) => {
-      execs.push(args); execOpts.push(opts);
-      return { code: 0, stdout: args[1] === "note" ? currentNote : '{"id": "rule-1"}', stderr: "" };
-    },
-  };
-  const emit = async (n: string, e: any = {}, ctx: any = {}) => { let r; for (const h of handlers.get(n) ?? []) r = (await h(e, ctx)) ?? r; return r; };
-  return { pi, emit, commands, tools, active: () => active, activeSets: () => activeSets, execs, execOpts, sent,
-    setNote: (t: string) => { currentNote = t; } };
-}
-
-const RULES = "Rules the user asked for. Follow every one in each answer:\n- Use SI units.";
-
-/** Mark rules.jsonl as changed (a rule activated, retired or proposed in any conversation), at a distinct time. */
-let rulesTick = 1_000_000;
-function touchRules() {
-  mkdirSync(logic.TRAIN_HOME, { recursive: true });
-  writeFileSync(logic.RULES_FILE, "{}\n");
-  rulesTick += 10;
-  utimesSync(logic.RULES_FILE, rulesTick, rulesTick);
-}
-
-test("the rules are in every run's system prompt; train tools only in the train mode; /bad records", async () => {
-  touchRules();
-  const f = fakePi(RULES);
+test("/train alone lists the subcommands in the order they are used, completes them and names an unknown one", async () => {
+  const f = fakePi();
   ext(f.pi);
-  assert.ok(f.tools.every((t) => t.defaultActive === false));
+  const { ctx, notes } = uiCtx();
+  await f.train("", ctx);
+  const lines = notes.at(-1)!.split("\n");
+  assert.equal(lines[0], "/train SUBCOMMAND, in the order you use them:");
+  assert.deepEqual(lines.slice(1).map((l) => l.trim().split(/\s+/)[0]),
+    ["good", "bad", "better", "synthesize", "run", "status", "cancel", "deploy", "undo", "list", "forget"]);
+  assert.ok(lines.every((l) => l.length <= 100), "the list fits a terminal");
+  assert.deepEqual(logic.completions("b")!.map((c) => c.value), ["bad", "better"]);
+  assert.equal(logic.completions("run now"), null);
+  await f.train("teach me", ctx);
+  assert.match(notes.at(-1)!, /^There is no \/train teach\./);
+  await f.train("rule Use SI units.", ctx);                          // rules are /pref's
+  assert.match(notes.at(-1)!, /^There is no \/train rule\./);
+  for (const gone of ["good", "bad", "better", "pref", "feedback", "training"]) assert.equal(f.commands.get(gone), undefined, gone);
+});
+
+test("the system prompt is left alone and /train bad records with what comes next", async () => {
+  const f = fakePi();
+  ext(f.pi);
   await f.emit("session_start");
-  const sections = `S\n\n<training_rules>\n${RULES}\n</training_rules>`;
-  assert.deepEqual(await f.emit("before_agent_start", { messageType: "user", prompt: "hi", systemPrompt: "S" }), { systemPrompt: sections });
-  assert.deepEqual(await f.emit("before_agent_start", { messageType: "user", prompt: "again", systemPrompt: "S" }), { systemPrompt: sections });
-  assert.deepEqual(await f.emit("before_agent_start", { messageType: "custom", systemPrompt: "S" }), { systemPrompt: sections });
-  assert.equal(f.execs.filter((a) => a[1] === "note").length, 1);    // read once: rules.jsonl has not changed
+  assert.equal(await f.emit("before_agent_start", { messageType: "user", prompt: "hi", systemPrompt: "S" }), undefined);
+  assert.equal(await f.emit("context", { messages: [{ role: "user", content: "hi" }] }), undefined);
+  assert.deepEqual(f.execs, []);                                     // no rules read: they are /pref's
 
-  f.pi.events.emit("cos:mode", { mode: "train", packs: [] });
-  assert.ok(f.active().includes("rule_test") && f.active().includes("rule_draft") && f.active().includes("read"));
   f.pi.events.emit("cos:mode", { mode: "quick", packs: ["electronics"] });
-  assert.ok(!f.active().includes("rule_test") && f.active().includes("read"));
-  const sets = f.activeSets();
-  f.pi.events.emit("cos:mode", { mode: "quick", packs: ["electronics"] });
-  assert.equal(f.activeSets(), sets);                                  // no redundant tool-list updates
-
-  const notes: string[] = [];
-  const ctx = { model: { id: "qwen3.5-4b-abl" }, sessionManager: { getSessionFile: () => "/s/2.jsonl" }, hasUI: false,
-    ui: { notify: (m: string) => notes.push(m), confirm: async () => false } };
-  await f.commands.get("good").handler("", ctx);
+  const { ctx, notes } = uiCtx();
+  ctx.sessionManager.getSessionFile = () => "/s/2.jsonl";
+  await f.train("good", ctx);
   assert.match(notes.at(-1)!, /no finished answer/);                 // the last prompt has no reply yet
   await f.emit("before_agent_start", { messageType: "user", prompt: ATTACH, systemPrompt: "S" });
   await f.emit("tool_result", { toolName: "web_search", isError: false });
   await f.emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: "It means X [1]." }] } });
   await f.emit("agent_settled", {});
-  await f.commands.get("bad").handler("too long", ctx);
+  await f.train("bad too long", ctx);
   const saved = JSON.parse(readFileSync(logic.FEEDBACK_FILE, "utf8").trim().split("\n").at(-1)!);
   assert.deepEqual([saved.rating, saved.note, saved.prompt, saved.reply, saved.mode, saved.packs, saved.searched, saved.session],
     ["bad", "too long", "Explain this.", "It means X [1].", "quick", ["electronics"], true, logic.sessionKey("/s/2.jsonl")]);
   assert.match(saved.session, /^s-[0-9a-f]{16}$/);                  // the session file path itself is never stored
-  assert.equal(f.sent.length, 0);                                    // no one to ask: nothing is sent on its own
-  assert.match(notes.at(-1)!, /\/training draft turns the reason into a rule/);
-});
-
-test("a rule changed anywhere reaches an open conversation at its next prompt, and no rules leave the prompt alone", async () => {
-  touchRules();
-  const f = fakePi(RULES);
-  ext(f.pi);
-  await f.emit("session_start");
-  const first = await f.emit("before_agent_start", { messageType: "user", prompt: "hi", systemPrompt: "S" });
-  assert.match(first.systemPrompt, /- Use SI units\./);
-
-  f.setNote("Rules the user asked for. Follow every one in each answer:\n- Use metres.");
-  touchRules();                                                        // activated in another conversation
-  const updated = await f.emit("before_agent_start", { messageType: "user", prompt: "next", systemPrompt: "S" });
-  assert.match(updated.systemPrompt, /- Use metres\./);
-  assert.doesNotMatch(updated.systemPrompt, /SI units/);
-
-  const messages = [{ role: "user", content: "next" }, { role: "assistant", content: [{ type: "text", text: "ok" }] },
-    { role: "user", content: [{ type: "text", text: "and?" }] }];
-  const read = await f.emit("context", { messages });
-  assert.equal(read.messages[0].content, "next\n\n(Training rules: Use metres.)");        // beside each question
-  assert.equal(read.messages[2].content[0].text, "and?\n\n(Training rules: Use metres.)");
-  assert.deepEqual(read.messages[1], messages[1]);
-  assert.equal(messages[0].content, "next");                                               // the stored message is untouched
-  assert.equal(logic.rulesReminder("Rules:\n- Use metres\n- Be brief."), "Training rules: Use metres. Be brief.");
-
-  f.setNote("");
-  const ctx = { hasUI: true, ui: { notify() {}, confirm: async () => true } };
-  const activate = f.tools.find((t: any) => t.name === "rule_activate");
-  await activate.execute("a1", { id: "rule-2", retire: true }, undefined, undefined, ctx);
-  assert.equal(await f.emit("before_agent_start", { messageType: "user", prompt: "third", systemPrompt: "S" }), undefined);
-  assert.equal(await f.emit("context", { messages }), undefined);                        // no rules: nothing added
-});
-
-test("/bad WHY answers again with the reason, and /good on that answer pairs it with the bad one", async () => {
-  const file = logic.FEEDBACK_FILE;
-  writeFileSync(file, "");
-  const f = fakePi("");
-  ext(f.pi);
-  await f.emit("session_start");
-  const notes: string[] = [];
-  const asked: string[] = [];
-  const ctx = { model: { id: "qwen3.5-4b-uabl" }, sessionManager: { getSessionFile: () => "/s/3.jsonl" }, hasUI: true, isIdle: () => true,
-    ui: { notify: (m: string) => notes.push(m), confirm: async (_t: string, m: string) => { asked.push(m); return true; } } };
-  const turn = async (prompt: string, reply: string) => {
-    await f.emit("before_agent_start", { messageType: "user", prompt, systemPrompt: "S" });
-    await f.emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: reply }], stopReason: "stop" } });
-    await f.emit("agent_settled", {});
-  };
-  await turn("What is a Tesla coil?", "A resonant transformer.");
-  await turn("Who? How? Why?", "Tesla.");
-  await f.commands.get("bad").handler("you skipped two questions", ctx);
-  assert.match(asked.at(-1)!, /Answer again, fixing this: you skipped two questions/);
-  assert.deepEqual(f.sent, [logic.retryPrompt("you skipped two questions")]);
-  const bad = logic.readFeedback(file).at(-1)!;
-  assert.deepEqual(bad.context, [{ role: "user", content: "What is a Tesla coil?" }, { role: "assistant", content: "A resonant transformer." }]);
-
-  await turn(f.sent[0], "Tesla. By resonance. To show high voltage.");        // Pi runs the message sent
-  await f.commands.get("good").handler("", ctx);
-  const good = logic.readFeedback(file).at(-1)!;
-  assert.equal(good.revises, bad.id);
-  assert.equal(good.context!.at(-1)!.content, "Tesla.");               // the answer it replaces came just before
-  assert.match(notes.at(-1)!, new RegExp(`Paired with ${bad.id}`));
-
-  await turn("Unrelated?", "Yes.");                                    // only the answer given again is paired
-  await f.commands.get("good").handler("", ctx);
-  assert.equal(logic.readFeedback(file).at(-1)!.revises, undefined);
-  await f.commands.get("bad").handler("wrong", { ...ctx, ui: { notify: (m: string) => notes.push(m), confirm: async () => false } });
-  assert.equal(f.sent.length, 1);                                      // declined: nothing is sent
-
-  await turn("Who? How? Why?", "Tesla.");
-  await f.commands.get("bad").handler("you skipped two questions", ctx);   // offered and sent, but Pi never runs it
-  await turn("Something else?", "Yes.");                               // the person's own question comes first
-  await f.commands.get("good").handler("", ctx);
-  assert.equal(logic.readFeedback(file).at(-1)!.revises, undefined);   // never paired with that /bad
+  assert.match(notes.at(-1)!, /Show what you wanted with \/train better EXAMPLE; \/train synthesize writes examples from your words\./);
+  assert.equal(f.sent.length, 0);                                    // no answer is asked for again on its own
+  await f.train("bad", ctx);                                         // the panel's Ctrl+X: recorded, a reason suggested
+  assert.match(notes.at(-1)!, /^Noted \(fb-\d+, bad\)\. Saying why helps: \/train bad WHY\./);
+  await f.train("better It means X, as [1] says.", ctx);
+  assert.match(notes.at(-1)!, /better\)\. Your reply over COS's\./);
 });
 
 test("a failed search is not recorded as searched, and a failed run is not a finished answer", async () => {
-  const f = fakePi("");
+  const f = fakePi();
   ext(f.pi);
-  const notes: string[] = [];
-  const ctx = { model: { id: "qwen3.5-4b-abl" }, sessionManager: { getSessionFile: () => "/s/3.jsonl" }, hasUI: false,
-    ui: { notify: (m: string) => notes.push(m), confirm: async () => false } };
+  const { ctx, notes } = uiCtx();
+  ctx.hasUI = false;
   await f.emit("session_start");
   await f.emit("before_agent_start", { messageType: "user", prompt: "question", systemPrompt: "S" });
   await f.emit("tool_result", { toolName: "lookup", input: {}, content: [{ type: "text", text: "lookup failed: service down" }],
     isError: false, details: { tier: "ERROR" } });
   await f.emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: "Let me check." }], stopReason: "toolUse" } });
   await f.emit("agent_settled", {});
-  await f.commands.get("good").handler("", ctx);
+  await f.train("good", ctx);
   assert.match(notes.at(-1)!, /no finished answer/);
 
   await f.emit("before_agent_start", { messageType: "user", prompt: "question 2", systemPrompt: "S" });
@@ -282,7 +190,7 @@ test("a failed search is not recorded as searched, and a failed run is not a fin
   await f.emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: "Let me check." }], stopReason: "toolUse" } });
   await f.emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: "It is 5 mA." }], stopReason: "stop" } });
   await f.emit("agent_settled", {});
-  await f.commands.get("good").handler("", ctx);
+  await f.train("good", ctx);
   const saved = JSON.parse(readFileSync(logic.FEEDBACK_FILE, "utf8").trim().split("\n").at(-1)!);
   assert.deepEqual([saved.reply, saved.searched], ["It is 5 mA.", false]);
 
@@ -290,13 +198,25 @@ test("a failed search is not recorded as searched, and a failed run is not a fin
   await f.emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: "boom" }], stopReason: "error" } });
   await f.emit("agent_settled", {});
   const before = logic.readFeedback().length;
-  await f.commands.get("bad").handler("boom", ctx);                // the failed run did not replace the previous answer
+  await f.train("bad boom", ctx);                                    // the failed run did not replace the previous answer
   const all = logic.readFeedback();
   assert.equal(all.length, before + 1);
   assert.deepEqual([all.at(-1)!.prompt, all.at(-1)!.reply], ["question 2", "It is 5 mA."]);
 });
 
-test("/feedback forget keeps the shown list when the number is invalid", async () => {
+test("a record keeps the turn before its question, so a follow-up keeps what it refers to", async () => {
+  const f = fakePi();
+  ext(f.pi);
+  await f.emit("session_start");
+  const { ctx } = uiCtx();
+  await turn(f, "What is a Tesla coil?", "A resonant transformer.");
+  await turn(f, "Who invented it?", "Tesla.");
+  await f.train("bad say when", ctx);
+  assert.deepEqual(logic.readFeedback().at(-1)!.context,
+    [{ role: "user", content: "What is a Tesla coil?" }, { role: "assistant", content: "A resonant transformer." }]);
+});
+
+test("/train list and forget keep the shown list when the number is invalid", async () => {
   mkdirSync(join(home, "training"), { recursive: true });
   const existing: any[] = [];
   const rows = [1, 2, 3].map((i) => {
@@ -305,122 +225,108 @@ test("/feedback forget keeps the shown list when the number is invalid", async (
     return r;
   });
   writeFileSync(logic.FEEDBACK_FILE, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
-  const f = fakePi("");
+  const f = fakePi();
   ext(f.pi);
-  const notes: string[] = [];
-  const ctx = { ui: { notify: (m: string) => notes.push(m), confirm: async () => false } };
+  const { ctx, notes } = uiCtx();
   await f.emit("session_start");
-  const feedback = f.commands.get("feedback");
-  await feedback.handler("", ctx);
+  await f.train("forget 1", ctx);
+  assert.equal(notes.at(-1), "List them first: /train list");
+  await f.train("list", ctx);
   assert.match(notes.at(-1)!, /^3 feedback records/);
-  await feedback.handler("forget 9", ctx);
+  await f.train("forget 9", ctx);
   assert.equal(notes.at(-1), "Give a number from 1 to 3.");
-  await feedback.handler("forget 2", ctx);
+  await f.train("forget two", ctx);
+  assert.match(notes.at(-1)!, /^usage: \/train forget N/);
+  await f.train("forget 2", ctx);
   assert.equal(notes.at(-1), "Deleted fb-2.");
   assert.deepEqual(logic.readFeedback().map((r) => r.id), ["fb-1", "fb-3"]);
 });
 
-test("every train tool maps its parameters and confirmations to cos-train", async () => {
-  const spec = (n: string) => logic.TOOLS.find((t) => t.name === n)!;
-  const bin = join(home, ".local/bin/cos-train");
-  const calls: string[][] = [];
-  const asked: string[] = [];
-  const exec = async (_c: string, args: string[]) => { calls.push(args); return { code: 0, out: '{"ok":true}', err: "" }; };
-  const deps = { exec, hasUI: true, confirm: async (_t: string, m: string) => { asked.push(m); return true; }, bin };
-  const run = async (name: string, params: Record<string, any>, expected: string[], question?: RegExp) => {
-    calls.length = 0; asked.length = 0;
-    const out = await logic.runTool(spec(name), params, deps);
-    assert.equal(out, '{"ok":true}', name);
-    assert.deepEqual(calls[0], ["--json", "--in-cos", ...expected], name);
-    if (question) assert.match(asked[0]!, question, name); else assert.equal(asked.length, 0, name);
-  };
-  await run("feedback_summary", {}, ["feedback", "summary"]);
-  await run("rule_list", {}, ["rules", "list"]);
-  await run("rule_propose", { text: "Use SI units.", must: "\\bV\\b", must_not: "color", prompts: ["q1", "q2"] },
-    ["rules", "propose", "--must", "\\bV\\b", "--must-not", "color", "--prompt", "q1", "--prompt", "q2",
-      "--source", "train", "--", "Use SI units."]);
-  await run("rule_propose", { text: "Be brief." }, ["rules", "propose", "--source", "train", "--", "Be brief."]);
-  await run("rule_draft", {}, ["rules", "from-feedback"]);
-  await run("rule_draft", { ids: ["fb-29", "fb-30"] }, ["rules", "from-feedback", "fb-29", "fb-30"]);
-  await run("rule_test", { id: "rule-1" }, ["rules", "test", "rule-1"]);
-  await run("rule_activate", { id: "rule-1" }, ["rules", "activate", "rule-1"], /Activate rule-1/);
-  await run("rule_activate", { id: "rule-2", retire: true }, ["rules", "retire", "rule-2"], /Retire rule-2/);
-  await run("dataset_build", { slot: "abl", replay: 2, preserve: 3 },
-    ["dataset", "build", "--slot", "abl", "--replay", "2", "--preserve", "3"]);
-  await run("dataset_build", { slot: "core" }, ["dataset", "build", "--slot", "core"]);
-  await run("job_create", { slot: "abl", method: "dpo", dataset: "ds-1" },
-    ["job", "create", "--slot", "abl", "--method", "dpo", "--dataset", "ds-1", "--target", "local", "--yes"]);
-  await run("job_create", { slot: "abl", method: "sft", dataset: "ds-2", target: "colab", max_steps: 5, rank: 16, lr: 0.0002, epochs: 3 },
-    ["job", "create", "--slot", "abl", "--method", "sft", "--dataset", "ds-2", "--target", "colab", "--rank", "16", "--lr", "0.0002",
-      "--epochs", "3", "--max-steps", "5", "--yes"], /Colab bundle/);
-  await run("job_run", { id: "job-1" }, ["job", "run", "job-1", "--yes"], /Train job-1 now/);
-  await run("job_status", {}, ["job", "list"]);
-  await run("job_status", { id: "job-1" }, ["job", "show", "job-1"]);
-  await run("job_eval", { id: "job-1" }, ["eval", "job-1", "--yes"], /Evaluate job-1 now\? .*half an hour/);
-  await run("deploy", { id: "job-1", name: "terse" }, ["deploy", "job-1", "--name", "terse", "--yes"], /Deploy job-1 as "terse"/);
-  await run("rollback", {}, ["rollback", "--yes"], /Undo the newest deployment/);
+/** Write N good records, PROPOSALS review events and EXAMPLES approved examples into the training folder. */
+function writeTrainingState(n: number, proposals: number, examples: number) {
+  mkdirSync(join(home, "training"), { recursive: true });
+  const existing: any[] = [];
+  for (let i = 0; i < n; i++) existing.push(logic.makeRecord("good", `n${i}`, done, meta(existing)));
+  writeFileSync(logic.FEEDBACK_FILE, existing.map((r) => JSON.stringify(r) + "\n").join(""));
+  writeFileSync(logic.PROPOSALS_FILE, Array.from({ length: proposals }, (_, i) => JSON.stringify({ proposal: `pr-${i + 1}`, event: "proposed" }) + "\n").join(""));
+  writeFileSync(logic.SYNTHETIC_FILE, Array.from({ length: examples }, (_, i) => JSON.stringify({ proposal: "pr-1", prompt: `p${i}` }) + "\n").join(""));
+}
+
+test("forgetAllFeedback deletes the records, the review's proposals and its approved examples, and says how many", () => {
+  writeTrainingState(3, 2, 4);
+  const rulesFile = join(logic.TRAIN_HOME, "rules.jsonl");
+  writeFileSync(rulesFile, JSON.stringify({ id: "rule-1", event: "proposed" }) + "\n");
+  assert.equal(logic.forgetAllFeedback(), "Deleted 3 feedback records, the review made from them and 4 approved examples.");
+  assert.equal(logic.countRecords(logic.FEEDBACK_FILE), 0);
+  assert.equal(logic.countRecords(logic.PROPOSALS_FILE), 0);
+  assert.equal(logic.countRecords(logic.SYNTHETIC_FILE), 0);
+  assert.equal(logic.countRecords(rulesFile), 1);                                  // rules are not feedback: they stay
+  assert.equal(logic.forgetAllFeedback(), "There was no feedback to forget.");
+  rmSync(rulesFile, { force: true });
 });
 
-test("runTool reports failures, truncates long output, handles empty output and a missing binary", async () => {
-  const spec = (n: string) => logic.TOOLS.find((t) => t.name === n)!;
-  const bin = join(home, ".local/bin/cos-train");
-  let result = await logic.runTool(spec("job_status"), {}, {
-    exec: async () => ({ code: 1, out: "stdout text", err: "stderr reason" }),
-    hasUI: false, confirm: async () => true, bin,
-  });
-  assert.equal(result, "FAILED (exit 1): stdout text\nstderr reason");
-  result = await logic.runTool(spec("job_status"), {}, {
-    exec: async () => ({ code: 0, out: "x".repeat(7000), err: "" }),
-    hasUI: false, confirm: async () => true, bin,
-  });
-  assert.ok(result.startsWith("x".repeat(6000) + "\n...[truncated]") && result.length < 6050);
-  result = await logic.runTool(spec("job_status"), {}, {
-    exec: async () => ({ code: 0, out: "", err: "warning only" }),
-    hasUI: false, confirm: async () => true, bin,
-  });
-  assert.equal(result, "(no output)");
-  result = await logic.runTool(spec("job_status"), {}, {
-    exec: async () => ({ code: 0, out: "", err: "" }),
-    hasUI: false, confirm: async () => true, bin: join(home, "missing-bin"),
-  });
-  assert.equal(result, "cos-train is not installed: run install.sh");
-});
-
-test("/pref proposes, confirms and activates a rule, and reports failure without pretending", async () => {
-  const f = fakePi("Rules the user asked for. Follow every one in each answer:\n- Use SI units.");
+test("/train forget all asks first, is refused while a run trains, and needs the interactive screen", async () => {
+  const f = fakePi();
   ext(f.pi);
-  const notes: string[] = [];
-  const calls: string[][] = [];
-  const ctx = { hasUI: true, ui: { notify: (m: string) => notes.push(m), confirm: async () => true } };
-  await f.commands.get("pref").handler("  ", ctx);
-  assert.match(notes.at(-1)!, /usage: \/pref RULE/);
+  await f.emit("session_start");
+  writeTrainingState(2, 1, 3);
 
-  const orig = f.pi.exec;
-  f.pi.exec = async (_c: string, args: string[], opts?: any) => { calls.push(args); f.execOpts.push(opts); return orig(_c, args, opts); };
-  await f.commands.get("pref").handler("Give units with every number.", ctx);
-  assert.deepEqual(calls[0], ["--json", "rules", "propose", "--source", "pref", "--", "Give units with every number."]);
-  assert.ok(calls.some((a) => a.join(" ") === "rules activate rule-1 --force"));
-  assert.match(notes.at(-1)!, /rule-1 is active from your next question/);
+  writeRun({ id: "run-90", stage: "train", artifacts: {}, outcome: "" });           // a run reads the feedback: refused
+  let ui = uiCtx({ confirm: [true] });
+  await f.train("forget all", ui.ctx);
+  assert.match(ui.notes.at(-1)!, /^run-90 is training on your feedback: \/train cancel it first\.$/);
+  assert.equal(ui.shown.length, 0);
+  rmSync(join(RUNS, "run-90"), { recursive: true, force: true });
 
-  calls.length = 0; notes.length = 0;
-  const declineCtx = { hasUI: true, ui: { notify: (m: string) => notes.push(m), confirm: async () => false } };
-  f.pi.exec = async (_c: string, args: string[], opts?: any) => { calls.push(args); return orig(_c, args, opts); };
-  await f.commands.get("pref").handler("Keep answers short.", declineCtx);
-  assert.match(notes.at(-1)!, /rule-1 proposed/);
-  assert.ok(!calls.some((a) => a.includes("activate")));
+  ui = uiCtx({ confirm: [false] });                                                 // declined: nothing changes
+  await f.train("forget all", ui.ctx);
+  assert.match(ui.shown.at(-1)!, /^Delete all 2 feedback records and the 3 examples you approved\? .*Rules \(\/pref\) stay/);
+  assert.equal(ui.notes.at(-1), "Nothing deleted.");
+  assert.equal(logic.countRecords(logic.FEEDBACK_FILE), 2);
 
-  notes.length = 0;
-  f.pi.exec = async () => ({ code: 1, stdout: "", stderr: "bad regex" });
-  await f.commands.get("pref").handler("Broken.", ctx);
-  assert.match(notes.at(-1)!, /The rule was not saved: bad regex/);
+  const noUi = uiCtx({ confirm: [true] });                                          // json and print runs cannot ask
+  noUi.ctx.hasUI = false;
+  await f.train("forget all", noUi.ctx);
+  assert.equal(noUi.notes.at(-1), "/train forget all asks you first: run it in cos.");
+  assert.equal(logic.countRecords(logic.FEEDBACK_FILE), 2);
 
-  notes.length = 0;
-  f.pi.exec = async (_c: string, args: string[]) => args.includes("propose")
-    ? { code: 0, stdout: '{"id":"rule-3"}', stderr: "warning on stderr" }
-    : { code: 1, stdout: "", stderr: "cannot activate" };
-  await f.commands.get("pref").handler("Needs activation.", ctx);
-  assert.match(notes.at(-1)!, /The rule was not activated: cannot activate/);
-  assert.ok(!notes.some((n) => /is active/.test(n)));
+  ui = uiCtx({ confirm: [true] });                                                  // the list's numbers go with them
+  await f.train("list", ui.ctx);
+  assert.match(ui.notes.at(-1)!, /\/train forget all deletes them all\.$/);
+  await f.train("FORGET ALL", ui.ctx);
+  assert.equal(ui.notes.at(-1), "Deleted 2 feedback records, the review made from them and 3 approved examples.");
+  assert.equal(logic.countRecords(logic.PROPOSALS_FILE), 0);
+  await f.train("forget 1", ui.ctx);
+  assert.equal(ui.notes.at(-1), "List them first: /train list");
+  await f.train("forget all", ui.ctx);
+  assert.equal(ui.notes.at(-1), "There is no feedback to forget.");
+
+  writeTrainingState(0, 1, 0);                                                      // a review left after its records
+  ui = uiCtx({ confirm: [true] });
+  await f.train("forget all", ui.ctx);
+  assert.equal(ui.notes.at(-1), "Deleted 0 feedback records, the review made from them and 0 approved examples.");
+  assert.equal(logic.countRecords(logic.PROPOSALS_FILE), 0);
+});
+
+test("a proposal's feedback ids stay taken, and forget N drops the open proposals made from the record", () => {
+  mkdirSync(join(home, "training"), { recursive: true });
+  const events = [
+    { proposal: "pr-1", event: "proposed", feedback: ["fb-2"] }, { proposal: "pr-1", event: "discarded" },
+    { proposal: "pr-2", event: "proposed", feedback: ["fb-3", "fb-4"] }, { proposal: "pr-2", event: "revised", feedback: ["fb-3", "fb-4"] },
+    { proposal: "pr-3", event: "proposed", feedback: ["fb-4"] }, { proposal: "pr-3", event: "approved", rule_id: "rule-1" },
+  ];
+  writeFileSync(logic.PROPOSALS_FILE, events.map((e) => JSON.stringify(e) + "\n").join(""));
+  assert.deepEqual(logic.proposalFeedbackIds(), ["fb-2", "fb-3", "fb-4", "fb-3", "fb-4", "fb-4"]);
+  const r = logic.makeRecord("bad", "no units", done, { ...meta([{ id: "fb-1" }]), taken: logic.proposalFeedbackIds() }) as any;
+  assert.equal(r.id, "fb-5");                                          // fb-2 to fb-4 were forgotten, but proposals name them
+
+  const file = join(home, "fb-forget-proposals.jsonl");
+  writeFileSync(file, ["fb-3", "fb-4"].map((id) => JSON.stringify({ id, rating: "bad", note: "x" }) + "\n").join(""));
+  assert.equal(logic.forgetFeedback(1, ["fb-4", "fb-3"], file), "Deleted fb-4, and the review's open proposal made from it.");
+  assert.deepEqual(logic.readFeedback(logic.PROPOSALS_FILE).map((e: any) => `${e.proposal} ${e.event}`),
+    ["pr-1 proposed", "pr-1 discarded", "pr-3 proposed", "pr-3 approved"]);          // the open pr-2 went; decided ones stay
+  assert.equal(logic.forgetFeedback(2, ["fb-4", "fb-3"], file), "Deleted fb-3.");
+  rmSync(logic.PROPOSALS_FILE, { force: true });
 });
 
 test("feedback records keep unicode, truncate long fields and number ids past ten", () => {
@@ -462,120 +368,481 @@ test("the feedback list shows ten records, deletes a chosen one and notices an a
   assert.ok(!logic.readFeedback(file).some((r) => r.id === "fb-12"));
 });
 
-test("/better records the wanted reply and an aborted or empty answer is not rateable", async () => {
-  const f = fakePi("");
+test("/train better records the wanted reply and an aborted or empty answer is not rateable", async () => {
+  const f = fakePi();
   ext(f.pi);
-  const notes: string[] = [];
-  const ctx = { model: { id: "qwen3.5-4b-abl" }, sessionManager: { getSessionFile: () => "/s/better.jsonl" },
-    hasUI: false, ui: { notify: (m: string) => notes.push(m), confirm: async () => false } };
+  const { ctx, notes } = uiCtx();
+  ctx.hasUI = false;
   await f.emit("session_start");
-  await f.emit("before_agent_start", { messageType: "user", prompt: "q", systemPrompt: "S" });
-  await f.emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: "old answer" }], stopReason: "stop" } });
-  await f.emit("agent_settled", {});
-  await f.commands.get("better").handler("   ", ctx);
-  assert.match(notes.at(-1)!, /usage: \/better THE REPLY YOU WANTED/);
-  await f.commands.get("better").handler("the reply I wanted", ctx);
+  await turn(f, "q", "old answer");
+  await f.train("better   ", ctx);
+  assert.match(notes.at(-1)!, /usage: \/train better THE REPLY YOU WANTED/);
+  await f.train("better the reply I wanted", ctx);
   const saved = JSON.parse(readFileSync(logic.FEEDBACK_FILE, "utf8").trim().split("\n").at(-1)!);
   assert.deepEqual([saved.rating, saved.note, saved.correction, saved.reply], ["better", "", "the reply I wanted", "old answer"]);
   await f.emit("session_start");
   await f.emit("before_agent_start", { messageType: "user", prompt: "q2", systemPrompt: "S" });
   await f.emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: "cut off" }], stopReason: "stop" } });
   await f.emit("agent_settled", { aborted: true });
-  await f.commands.get("bad").handler("", ctx);
+  await f.train("bad", ctx);
   assert.match(notes.at(-1)!, /no finished answer/);
 });
 
-test("COS_TRAIN_DUMP_PROMPT writes the system prompt for the over-refusal benchmark", async () => {
-  const out = join(home, "prompt.txt");
-  process.env.COS_TRAIN_DUMP_PROMPT = out;
-  const f = fakePi("");
+/** A scripted cos-train for the review: two proposals, the first corrected once, then a plan and a start. */
+function reviewScript(plan: any = { will_train: true, why_not: "", text: "The run will train an adapter for COS." }) {
+  return (a: string[]): Reply | undefined => {
+    const j = (o: any) => ({ stdout: JSON.stringify(o) });
+    if (a[0] === "review" && a[1] === "next") {
+      const skip = a.includes("--skip") ? a.slice(a.indexOf("--skip") + 1) : [];
+      if (!skip.length && !reviewScript.approved) return j({ proposal: { id: "pr-1", examples: [EXAMPLE] }, text: "You want units.", waiting: 2 });
+      if (!skip.includes("pr-2")) return j({ proposal: { id: "pr-2", examples: [EXAMPLE] }, text: "You want brevity.", waiting: 1 });
+      return j({ proposal: null, text: "", waiting: 0 });
+    }
+    if (a[0] === "review" && a[1] === "revise") return j({ proposal: { id: "pr-1", examples: [EXAMPLE] }, text: "You want SI units, with prefixes." });
+    if (a[0] === "review" && a[1] === "approve") { reviewScript.approved = true; return j({ proposal: "pr-1", examples: 3, pairs: 2 }); }
+    if (a[0] === "run" && a[1] === "plan") return j(plan);
+    if (a[0] === "run" && a[1] === "start") return j({ id: "run-1", stage: "starting" });
+    return undefined;
+  };
+}
+reviewScript.approved = false;
+
+test("/train synthesize reviews each proposal, rewrites one after a correction, and trains nothing", async () => {
+  reviewScript.approved = false;
+  const f = fakePi(reviewScript());
   ext(f.pi);
-  await f.emit("session_start");
-  assert.equal(await f.emit("before_agent_start", { messageType: "user", prompt: "Hello.", systemPrompt: "COS SYSTEM PROMPT" }), undefined);
-  assert.equal(readFileSync(out, "utf8"), "COS SYSTEM PROMPT");
-  touchRules();
-  const g = fakePi(RULES);                                             // the benchmark sees the rules COS answers with
-  ext(g.pi);
-  await g.emit("session_start");
-  await g.emit("before_agent_start", { messageType: "user", prompt: "Hello.", systemPrompt: "COS SYSTEM PROMPT" });
-  assert.match(readFileSync(out, "utf8"), /<training_rules>\n.*Use SI units/s);
-  delete process.env.COS_TRAIN_DUMP_PROMPT;
+  const ui = uiCtx({ select: [logic.CHOICES.correct, logic.CHOICES.approve, logic.CHOICES.skip], editor: ["SI units, with prefixes"] });
+  await f.train("synthesize 5", ui.ctx);
+  const calls = f.execs.map((a) => a.slice(2).join(" "));
+  assert.deepEqual(calls, ["review next --slot abl --count 5", "review revise pr-1 --correction SI units, with prefixes",
+    "review approve pr-1", "review next --slot abl --count 5", "review next --slot abl --count 5 --skip pr-2"]);
+  assert.equal(ui.shown[0], "You want units.\n\nKeep these examples?");
+  assert.equal(ui.shown[2], "You want SI units, with prefixes.\n\nKeep these examples?");   // shown again, rewritten
+  assert.ok(ui.notes.includes("pr-1 approved: 3 examples kept for the next /train run."));
+  assert.equal(ui.notes.at(-1), "Done: the examples you approved are kept. /train run trains on them.");
+  assert.deepEqual(ui.status.filter(Boolean), ["train: writing 5 examples", "train: writing it again", "train: writing 5 examples",
+    "train: writing 5 examples"]);
+  assert.equal(logic.reviewTimeout(5), 1_800_000);                  // the wait grows with the examples asked for
 });
 
-test("/training words become the same tool specs the train mode uses, and every tool has a step", () => {
-  assert.match(logic.planStep("") as string, /^Training steps/);
-  assert.ok((logic.planStep("") as string).split("\n").every((l) => l.length <= 100), "the step list fits a terminal");
-  assert.equal((logic.planStep("eval job-1") as any).long, true);
-  assert.equal((logic.planStep("status") as any).long, false);
-  assert.match(logic.planStep("teach") as string, /no training step "teach"/);
-  assert.equal(logic.planStep("test 1"), "usage: /training test rule-N");
-  assert.equal(logic.planStep("test rule-1 --force"), "usage: /training test rule-N");          // an option it does not take
-  assert.equal(logic.planStep("job abl dpo ds-1 --rank"), "usage: /training job SLOT sft|dpo ds-N [local|colab] [--rank R] [--lr X] [--epochs N] [--max-steps N]");
-  const plan = (line: string) => { const p = logic.planStep(line) as any; return [p.spec.name, p.params]; };
-  assert.deepEqual(plan("draft fb-29 fb-30"), ["rule_draft", { ids: ["fb-29", "fb-30"] }]);
-  assert.deepEqual(plan('propose Give units "with every" number --must "\\bV\\b" --prompt "5 V?" --prompt q'),
-    ["rule_propose", { text: "Give units with every number", must: "\\bV\\b", must_not: undefined, prompts: ["5 V?", "q"] }]);
-  assert.deepEqual(plan("retire rule-2"), ["rule_activate", { id: "rule-2", retire: true }]);
-  assert.deepEqual(plan("job abl dpo ds-2 colab --epochs 1"),
-    ["job_create", { slot: "abl", method: "dpo", dataset: "ds-2", target: "colab", rank: undefined, lr: undefined, epochs: "1", max_steps: undefined }]);
-  assert.deepEqual(plan("deploy job-3 terse"), ["deploy", { id: "job-3", name: "terse" }]);
-  assert.deepEqual(plan("deploy job-3 terse --force"), ["deploy_force", { id: "job-3", name: "terse" }]);
-  assert.deepEqual(plan("import job-4 ~/Downloads/r.zip"), ["job_import", { id: "job-4", zip: join(home, "Downloads/r.zip") }]);
-  assert.deepEqual(plan("jobs"), ["job_status", {}]);
-  const stepped = new Set(Object.keys(logic.STEPS).map((n) => (logic.planStep(n) as any).spec?.name ?? logic.STEPS[n].spec));
-  for (const t of logic.TOOLS) assert.ok(stepped.has(t.name), `${t.name} has a /training step`);
-  assert.deepEqual(logic.stepCompletions("de")!.map((c) => c.value), ["deploy", "deployed"]);
-  assert.equal(logic.stepCompletions("test rule-"), null);
-  assert.equal(logic.forPerson("DECLINED: the person said no to deploy. Do not try again unless they ask."), "Nothing done.");
-  assert.equal(logic.forPerson("FAILED (exit 1): job-3 has not been evaluated"), "Failed: job-3 has not been evaluated");
+test("/train run plans and starts the run the person agreed to, with no review first", async () => {
+  const f = fakePi(reviewScript());
+  ext(f.pi);
+  const ui = uiCtx({ confirm: [true] });
+  await f.train("run", ui.ctx);
+  assert.deepEqual(f.execs.map((a) => a.slice(2).join(" ")), ["run plan --slot abl", "run start --slot abl --yes"]);
+  assert.equal(ui.shown.at(-1), "The run will train an adapter for COS. Start?");
+  assert.match(ui.notes.at(-1)!, /^run-1 started\. \/train status shows its progress/);
 });
 
-test("/training runs a step with no model: quick ones at once, long ones in the background, one at a time", async () => {
-  touchRules();
-  const f = fakePi(RULES);
+test("an unreadable proposal is offered without Keep them, and skipping it moves on to the next group", async () => {
+  const f = fakePi((a) => {
+    const j = (o: any) => ({ stdout: JSON.stringify(o) });
+    if (a[0] !== "review" || a[1] !== "next") return undefined;
+    if (!a.includes("pr-1")) return j({ proposal: { id: "pr-1", unreadable: "the model wrote no understanding" }, text: "COS could not write what it understood.", waiting: 2 });
+    if (!a.includes("pr-2")) return j({ proposal: { id: "pr-2", examples: [EXAMPLE] }, text: "You want brevity.", waiting: 1 });
+    return j({ proposal: null, text: "", waiting: 0 });
+  });
+  ext(f.pi);
+  const { ctx } = uiCtx();
+  const offered: Array<{ title: string; options: string[] }> = [];
+  const answers = [logic.CHOICES.skip, logic.CHOICES.skip];
+  ctx.ui.select = async (title: string, options: string[]) => { offered.push({ title, options }); return answers.shift(); };
+  await f.train("synthesize", ctx);
+  assert.deepEqual(offered[0].options, [logic.CHOICES.correct, logic.CHOICES.skip, logic.CHOICES.discard, logic.CHOICES.stop]);
+  assert.match(offered[0].title, /What should COS do with it\?$/);
+  assert.deepEqual(offered[1].options, Object.values(logic.CHOICES));               // a readable one can be approved
+  assert.ok(f.execs.some((a) => a.join(" ").includes("review next --slot abl --count 3 --skip pr-1 pr-2")));
+});
+
+test("a proposal with no example is offered without Keep them, so its feedback is not used up", async () => {
+  const f = fakePi((a) => {
+    const j = (o: any) => ({ stdout: JSON.stringify(o) });
+    if (a[0] !== "review" || a[1] !== "next") return undefined;
+    if (!a.includes("pr-1")) return j({ proposal: { id: "pr-1", examples: [] }, text: "0 of the 3 examples asked for.", waiting: 1 });
+    return j({ proposal: null, text: "", waiting: 0 });
+  });
+  ext(f.pi);
+  const { ctx } = uiCtx();
+  const offered: string[][] = [];
+  ctx.ui.select = async (_title: string, options: string[]) => { offered.push(options); return logic.CHOICES.skip; };
+  await f.train("synthesize", ctx);
+  assert.deepEqual(offered[0], [logic.CHOICES.correct, logic.CHOICES.skip, logic.CHOICES.discard, logic.CHOICES.stop]);
+  assert.ok(!f.execs.some((a) => a.includes("approve")));
+});
+
+test("/train run stops when the person says no, or there is nothing to train", async () => {
+  let f = fakePi(reviewScript());
+  ext(f.pi);
+  let ui = uiCtx({ confirm: [false] });
+  await f.train("run", ui.ctx);
+  assert.equal(ui.notes.at(-1), "Nothing started.");
+  assert.ok(!f.execs.some((a) => a.includes("start")));
+
+  f = fakePi(reviewScript({ will_train: false, why_not: "an adapter needs at least 20 examples",
+    text: "No adapter can be trained: an adapter needs at least 20 examples." }));
+  ext(f.pi);
+  ui = uiCtx();
+  await f.train("run", ui.ctx);
+  assert.equal(ui.notes.at(-1), "No adapter can be trained: an adapter needs at least 20 examples.");
+  assert.equal(ui.shown.length, 0);
+
+  const failing = fakePi((a) => a[1] === "plan" ? { code: 1, stdout: '{"error": "no such slot"}' } : undefined);
+  ext(failing.pi);
+  ui = uiCtx();
+  await failing.train("run", ui.ctx);
+  assert.equal(ui.notes.at(-1), "No run: no such slot");
+  ui = uiCtx();
+  ui.ctx.hasUI = false;
+  await failing.train("run", ui.ctx);
+  assert.match(ui.notes.at(-1)!, /run it in cos/);
+  ui = uiCtx({}, "some-other-model");
+  await failing.train("run", ui.ctx);
+  assert.match(ui.notes.at(-1)!, /^Pick one of COS's assistants first/);
+});
+
+test("the status line follows a run while it goes, and a second run, deploy, undo and forget N are refused meanwhile", async () => {
+  writeRun({ id: "run-1", stage: "train", artifacts: { job: "job-3" }, outcome: "" });
+  mkdirSync(join(home, "training", "jobs", "job-3"), { recursive: true });
+  writeFileSync(join(home, "training", "jobs", "job-3", "progress.json"), JSON.stringify({ step: 12, max_steps: 40 }));
+  try {
+    assert.equal(logic.latestRun().id, "run-1");
+    assert.equal(logic.runLine(logic.latestRun()), "train: train 12/40");
+    assert.equal(logic.runLine({ stage: "eval", artifacts: { job: "job-3" } }), "train: eval");
+    const f = fakePi();
+    ext(f.pi);
+    const ui = uiCtx();
+    await f.emit("session_start", {}, ui.ctx);
+    assert.equal(ui.status.at(-1), "train: train 12/40");               // a run started earlier, shown at once
+    await f.train("run", ui.ctx);
+    assert.equal(ui.notes.at(-1), "run-1 is still going: /train status, or /train cancel.");
+    for (const sub of ["deploy", "undo"]) {                             // both switch the model server the run uses
+      await f.train(sub, ui.ctx);
+      assert.equal(ui.notes.at(-1), "run-1 is still going: /train status, or /train cancel.");
+    }
+    await f.train("forget 1", ui.ctx);                                   // the run may be training on it
+    assert.equal(ui.notes.at(-1), "run-1 is training on your feedback: /train cancel it first.");
+    assert.ok(!f.execs.some((a) => a.includes("deploy") || a.includes("rollback")));
+
+    const cancelled = fakePi((a) => {
+      if (a[0] !== "cancel") return undefined;
+      writeRun({ id: "run-1", stage: "cancelled", artifacts: {}, outcome: "Cancelled: what this run made was removed." });
+      return { stdout: JSON.stringify({ id: "run-1", outcome: "Cancelled: what this run made was removed." }) };
+    });
+    ext(cancelled.pi);
+    const c = uiCtx({ confirm: [true] });
+    await cancelled.emit("session_start", {}, c.ctx);
+    await cancelled.train("cancel", c.ctx);
+    assert.match(c.shown.at(-1)!, /^Stop run-1 and remove what it made\?/);
+    assert.equal(c.notes.at(-1), "run-1: Cancelled: what this run made was removed.");
+    assert.equal(c.status.at(-1), undefined);                           // the status line is cleared
+    await cancelled.train("cancel", c.ctx);
+    assert.equal(c.notes.at(-1), "No run is going.");
+  } finally {
+    rmSync(RUNS, { recursive: true, force: true });
+  }
+});
+
+test("a run whose worker is gone is named once in the status line, not followed as going", async () => {
+  writeRun({ id: "run-7", stage: "train", artifacts: {}, outcome: "" });
+  try {
+    assert.equal(logic.workerAlive(logic.latestRun()), true);           // no pid file yet: just starting
+    writeFileSync(join(RUNS, "run-7", "pid"), `${process.pid}\n`);
+    assert.equal(logic.workerAlive(logic.latestRun()), false);          // a process, but not this run's worker
+    writeFileSync(join(RUNS, "run-7", "pid"), "999999999\n");
+    assert.equal(logic.workerAlive(logic.latestRun()), false);          // no such process (the computer restarted)
+    const f = fakePi();
+    ext(f.pi);
+    const ui = uiCtx();
+    await f.emit("session_start", {}, ui.ctx);
+    assert.equal(ui.status.at(-1), "train: run-7's process is gone (/train cancel cleans up)");
+  } finally {
+    rmSync(RUNS, { recursive: true, force: true });
+  }
+});
+
+test("/train status, deploy and undo run cos-train and say what happened", async () => {
+  const f = fakePi((a) => {
+    if (a[0] === "run" && a[1] === "status") return { stdout: "run-2 for COS: done\n  ✓ dataset" };
+    if (a[0] === "run" && a[1] === "deployable") return { stdout: JSON.stringify([{ id: "run-2", job: "job-2", verdict: "passed" }]) };
+    if (a[0] === "run" && a[1] === "deploy") return { stdout: JSON.stringify({ name: "COS (tuned: terse)", forced: false }) };
+    if (a[0] === "rollback") return { code: 1, stdout: '{"error": "nothing is deployed"}' };
+    return undefined;
+  });
+  ext(f.pi);
+  const ui = uiCtx({ input: [undefined, "terse"], confirm: [true] });
+  await f.train("status", ui.ctx);
+  assert.deepEqual(f.execs.at(-1), ["--in-cos", "run", "status"]);
+  assert.equal(ui.notes.at(-1), "run-2 for COS: done\n  ✓ dataset");
+  await f.train("deploy", ui.ctx);                                     // the name dialog closed: nothing deployed
+  assert.ok(!f.execs.some((a) => a.includes("deploy")));
+  await f.train("deploy", ui.ctx);
+  assert.deepEqual(f.execs.at(-1), ["--json", "--in-cos", "run", "deploy", "--run", "run-2", "--name", "terse", "--yes"]);
+  assert.equal(ui.notes.at(-1), "Deployed: COS (tuned: terse). /train undo takes it back out.");
+  assert.ok(!ui.shown.some((t) => t.includes("Deploy which?")));       // it passed: no question about it
+  await f.train("undo", ui.ctx);
+  assert.deepEqual(f.execs.at(-1), ["--json", "--in-cos", "rollback", "--yes"]);
+  assert.equal(ui.notes.at(-1), "Not undone: nothing is deployed");
+});
+
+test("deployChoice offers the newest adapter anyway, the newest that passed, or cancel", () => {
+  assert.equal(logic.deployChoice([]), null);
+  assert.deepEqual(logic.deployChoice([{ id: "run-3", job: "job-3", verdict: "passed" }])!.picks,
+    [{ label: "", run: "run-3", force: false }]);
+  const c = logic.deployChoice([{ id: "run-4", job: "job-4", verdict: "failed" }, { id: "run-3", job: "job-3", verdict: "passed" }])!;
+  assert.match(c.question, /run-4, failed its evaluation/);
+  assert.deepEqual(c.picks.map((p) => [p.run, p.force]), [["run-4", true], ["run-3", false], ["", false]]);
+  const lone = logic.deployChoice([{ id: "run-5", job: "job-5", verdict: "not evaluated" }])!;
+  assert.match(lone.question, /run-5, was not evaluated/);
+  assert.deepEqual(lone.picks.map((p) => p.run), ["run-5", ""]);
+});
+
+test("/train deploy asks before it deploys an adapter that did not pass, with --force", async () => {
+  const f = fakePi((a) => {
+    if (a[0] === "run" && a[1] === "deployable") return { stdout: JSON.stringify([{ id: "run-4", job: "job-4", verdict: "failed" }]) };
+    if (a[0] === "run" && a[1] === "deploy") return { stdout: JSON.stringify({ name: "COS (tuned: run-4)", forced: true }) };
+    return undefined;
+  });
+  ext(f.pi);
+  const ui = uiCtx({ select: ["Cancel", "run-4: deploy it anyway"], input: [""] });
+  await f.train("deploy", ui.ctx);                                     // cancelled: nothing deployed, no name asked
+  assert.ok(!f.execs.some((a) => a.includes("deploy")));
+  await f.train("deploy", ui.ctx);
+  assert.match(ui.shown.at(-2)!, /run-4, failed its evaluation/);      // then its name (the last question)
+  assert.deepEqual(f.execs.at(-1), ["--json", "--in-cos", "run", "deploy", "--run", "run-4", "--force", "--yes"]);
+  assert.equal(ui.notes.at(-1), "Deployed: COS (tuned: run-4), without a passed evaluation. /train undo takes it back out.");
+});
+
+/** Feedback fb-1..fb-3; pr-1 approved from fb-1 and fb-2 (two examples), pr-2 open on fb-3, pr-3 approved as
+ *  examples of rule-2 (one example); and one example of an older proposal pr-9 (from feedback: it names no rule). */
+function writeExampleState() {
+  mkdirSync(join(home, "training"), { recursive: true });
+  const existing: any[] = [];
+  for (let i = 0; i < 3; i++) existing.push(logic.makeRecord("bad", `why ${i}`, done, meta(existing)));
+  writeFileSync(logic.FEEDBACK_FILE, existing.map((r) => JSON.stringify(r) + "\n").join(""));
+  writeFileSync(logic.PROPOSALS_FILE, [
+    { proposal: "pr-1", event: "proposed", source: "feedback", feedback: ["fb-1", "fb-2"], question: "What is 5 V across 1 kΩ?", understanding: "units",
+      examples: [{ prompt: "What is 5 V across 1 kΩ?", context: [{ role: "user", content: "my earlier turn" }], chosen: "5 mA", rejected: "the rated reply" }] },
+    { proposal: "pr-1", event: "approved" },
+    { proposal: "pr-2", event: "proposed", source: "feedback", feedback: ["fb-3"], question: "my private question", understanding: "u" },
+    { proposal: "pr-3", event: "proposed", source: "rule", rule_id: "rule-2", feedback: [], understanding: "Be brief." },
+    { proposal: "pr-3", event: "approved" },
+  ].map((e) => JSON.stringify(e) + "\n").join(""));
+  writeFileSync(logic.SYNTHETIC_FILE, [{ proposal: "pr-1", prompt: "a" }, { proposal: "pr-1", prompt: "b" }, { proposal: "pr-3", prompt: "c" },
+    { proposal: "pr-9", prompt: "d" }].map((e) => JSON.stringify(e) + "\n").join(""));
+}
+const removeExampleState = () => { for (const f of [logic.FEEDBACK_FILE, logic.PROPOSALS_FILE, logic.SYNTHETIC_FILE]) rmSync(f, { force: true }); };
+
+test("the examples are known by where they came from, and the records and each source's examples can be forgotten", () => {
+  writeExampleState();
+  assert.deepEqual([...logic.proposalSources()], [["pr-1", "feedback"], ["pr-2", "feedback"], ["pr-3", "rule-2"]]);
+  assert.equal(logic.ruleIdOf("3"), "rule-3");
+  assert.equal(logic.ruleIdOf("Rule-12"), "rule-12");
+  assert.equal(logic.ruleIdOf("units"), "");
+  assert.match(logic.forgetKindList("user"), /^\/train forget user all deletes your 3 feedback records .*\/train forget synthetic/);
+  assert.equal(logic.forgetKindList("synthetic").split("\n").slice(1).join("\n"), "They came from:\n  feedback 3 examples\n  rule-2   1 examples");
+
+  assert.equal(logic.forgetUserData(["fb-1", "fb-2"]), 2);
+  assert.deepEqual(logic.readFeedback().map((r) => r.id), ["fb-3"]);
+  const events = logic.readFeedback(logic.PROPOSALS_FILE) as any[];
+  assert.deepEqual(events.filter((e) => e.proposal === "pr-1").map((e) => [e.event, e.question ?? null]), [["proposed", ""], ["approved", null]]);
+  assert.deepEqual(events.find((e) => e.proposal === "pr-1").examples, []);      // its examples repeated the record
+  assert.equal(events.find((e) => e.proposal === "pr-2").question, "my private question");   // not made from them
+  assert.equal(logic.forgetUserData(["fb-3"]), 1);                                 // pr-2 was open: it goes with fb-3
+  assert.deepEqual((logic.readFeedback(logic.PROPOSALS_FILE) as any[]).map((e) => e.proposal), ["pr-1", "pr-1", "pr-3", "pr-3"]);
+
+  assert.equal(logic.forgetSyntheticData(logic.syntheticRowsFor("2") as (row: any) => boolean), 1);
+  assert.equal(logic.forgetSyntheticData(logic.syntheticRowsFor("feedback") as (row: any) => boolean), 3);
+  assert.equal(logic.countRecords(logic.SYNTHETIC_FILE), 0);
+  assert.match(logic.syntheticRowsFor("units") as string, /^There is no units: \/train forget synthetic lists/);
+  removeExampleState();
+});
+
+test("/train forget user all and forget synthetic ask first, and delete only their kind", async () => {
+  writeExampleState();
+  const f = fakePi();
   ext(f.pi);
   await f.emit("session_start");
-  const notes: string[] = [], status: Array<string | undefined> = [], asked: string[] = [];
-  let agree = true;
-  const ctx = { hasUI: true, ui: { notify: (m: string) => notes.push(m), setStatus: (_k: string, t?: string) => status.push(t),
-    confirm: async (_t: string, m: string) => { asked.push(m); return agree; } } };
-  const training = f.commands.get("training");
+  let ui = uiCtx();
+  await f.train("forget user", ui.ctx);
+  assert.match(ui.notes.at(-1)!, /^\/train forget user all deletes your 3 feedback records/);
+  await f.train("forget user rule-1", ui.ctx);
+  assert.equal(ui.notes.at(-1), "usage: /train forget user all (/train forget N deletes one record)");
+  await f.train("forget synthetic rule-9", ui.ctx);
+  assert.equal(ui.notes.at(-1), "There are no examples to forget (those of rule-9).");
 
-  await training.handler("", ctx);
-  assert.match(notes.at(-1)!, /^Training steps/);
-  await training.handler("rules", ctx);
-  assert.deepEqual(f.execs.at(-1), ["--in-cos", "rules", "list"]);                // text for a person, not --json
-  assert.equal(notes.at(-1), '{"id": "rule-1"}');
+  writeRun({ id: "run-91", stage: "dataset", artifacts: {}, outcome: "" });       // a run reads them: refused
+  await f.train("forget synthetic all", ui.ctx);
+  assert.match(ui.notes.at(-1)!, /^run-91 is training on your feedback/);
+  rmSync(join(RUNS, "run-91"), { recursive: true, force: true });
 
-  const waiting: Array<{ args: string[]; finish: (v: any) => void }> = [];       // each cos-train run, until it is finished
-  f.pi.exec = (_c: string, args: string[]) => { f.execs.push(args); return new Promise((r) => waiting.push({ args, finish: r })); };
-  const finish = (step: string, stdout: string) => waiting.find((w) => w.args.includes(step))!.finish({ code: 0, stdout, stderr: "" });
-  await training.handler("test rule-1", ctx);                                     // returns while the test runs
-  assert.deepEqual(f.execs.at(-1), ["--in-cos", "rules", "test", "rule-1"]);
-  assert.equal(status.at(-1), "training: test rule-1");
-  await training.handler("eval job-1", ctx);
-  assert.match(notes.at(-1)!, /\/training test rule-1 is still running/);
-  void training.handler("status", ctx);                                          // a read is never held up by it
-  assert.deepEqual(f.execs.at(-1), ["--in-cos", "status"]);
-  finish("status", "feedback records: 0");
-  finish("test", "rule-1: PASSED (score 1.0)");
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(notes.at(-1), "rule-1: PASSED (score 1.0)");
-  assert.equal(status.at(-1), undefined);                                         // the status line is cleared
+  ui = uiCtx({ confirm: [true] });
+  await f.train("forget user all", ui.ctx);
+  assert.match(ui.shown.at(-1)!, /^Delete all 3 feedback records\? .*examples written from them stay \(\/train forget synthetic\)/);
+  assert.equal(ui.notes.at(-1), "Deleted 3 feedback records.");
+  assert.equal(logic.countRecords(logic.SYNTHETIC_FILE), 4);                       // the examples are another kind
 
-  f.pi.exec = async (_c: string, args: string[]) => { f.execs.push(args); return { code: 0, stdout: args[1] === "note" ? "" : "ok", stderr: "" }; };
-  agree = false;
-  await training.handler("deploy job-3 terse --force", ctx);
-  assert.match(asked.at(-1)!, /without a passed evaluation/);
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(notes.at(-1), "Nothing done.");
-  agree = true;
-  await training.handler("deploy job-3 terse --force", ctx);
-  await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(f.execs.at(-1), ["--in-cos", "deploy", "job-3", "--name", "terse", "--force", "--yes"]);
+  ui = uiCtx({ confirm: [false, true, true] });
+  await f.train("forget synthetic all", ui.ctx);
+  assert.match(ui.shown.at(-1)!, /^Delete 4 examples COS wrote \(all of them\)\? No later adapter is trained on them/);
+  assert.equal(ui.notes.at(-1), "Nothing deleted.");
+  await f.train("forget synthetic rule-2", ui.ctx);
+  assert.match(ui.shown.at(-1)!, /^Delete 1 examples COS wrote \(those of rule-2\)/);
+  assert.equal(ui.notes.at(-1), "Deleted 1 examples.");
+  await f.train("FORGET SYNTHETIC FEEDBACK", ui.ctx);
+  assert.equal(ui.notes.at(-1), "Deleted 3 examples.");
 
-  const notesRead = f.execs.filter((a) => a[1] === "note").length;
-  await training.handler("activate rule-1", ctx);
-  assert.equal(f.execs.filter((a) => a[1] === "note").length, notesRead + 1);   // the rules are read again at once
-  assert.equal(await f.emit("before_agent_start", { messageType: "user", prompt: "hi", systemPrompt: "S" }), undefined);
+  const noUi = uiCtx({ confirm: [true] });
+  noUi.ctx.hasUI = false;
+  writeExampleState();
+  await f.train("forget user all", noUi.ctx);
+  assert.equal(noUi.notes.at(-1), "/train forget asks you first: run it in cos.");
+  await f.train("forget everything", ui.ctx);
+  assert.match(ui.notes.at(-1)!, /^usage: \/train forget N .*\/train forget synthetic all\|feedback\|RULE$/);
+  removeExampleState();
+});
+
+test("with a pager, the review asks in it in the terminal UI and in the select dialog elsewhere (RPC)", async () => {
+  const asked: any[] = [];
+  const pagerAsk = async (_ctx: any, page: any) => { asked.push(page); return logic.CHOICES.stop; };
+  reviewScript.approved = false;
+  let f = fakePi(reviewScript());
+  logic.wire(f.pi, pagerAsk);
+  let ui = uiCtx();
+  ui.ctx.mode = "tui";
+  ui.ctx.ui.select = async () => { throw new Error("the terminal UI asks in the pager"); };
+  await f.train("synthesize", ui.ctx);
+  assert.deepEqual(asked, [{ text: "You want units.", question: "Keep these examples?", options: Object.values(logic.CHOICES) }]);
+  assert.equal(ui.notes.at(-1), "Stopped. /train synthesize carries on where you left off.");
+  f = fakePi(reviewScript());
+  logic.wire(f.pi, pagerAsk);
+  ui = uiCtx({ select: [logic.CHOICES.stop] });
+  ui.ctx.mode = "rpc";
+  await f.train("synthesize", ui.ctx);
+  assert.equal(asked.length, 1);
+  assert.deepEqual(ui.shown, ["You want units.\n\nKeep these examples?"]);
+});
+
+test("/train synthesize reviews the feedback and stops there: nothing is planned or started", async () => {
+  reviewScript.approved = false;
+  let f = fakePi(reviewScript());
+  ext(f.pi);
+  let ui = uiCtx({ select: [logic.CHOICES.approve, logic.CHOICES.skip] });
+  await f.train("synthesize", ui.ctx);
+  assert.ok(f.execs.some((a) => a.join(" ").includes("review approve pr-1")));
+  assert.ok(!f.execs.some((a) => a.includes("plan") || a.includes("start")));
+  assert.equal(ui.notes.at(-1), "Done: the examples you approved are kept. /train run trains on them.");
+
+  f = fakePi((a) => a[1] === "next" ? { stdout: '{"proposal": null, "text": "", "waiting": 0}' } : a[1] === "list" ? { stdout: "[]" } : undefined);
+  ext(f.pi);
+  ui = uiCtx();
+  await f.train("synthesize", ui.ctx);
+  assert.match(ui.notes.at(-1)!, /^Nothing new to synthesize from: .*\/train better THE REPLY YOU WANTED/);
+
+  reviewScript.approved = false;
+  f = fakePi(reviewScript());
+  ext(f.pi);
+  ui = uiCtx({ select: [logic.CHOICES.stop] });
+  await f.train("synthesize", ui.ctx);
+  assert.equal(ui.notes.at(-1), "Stopped. /train synthesize carries on where you left off.");
+
+  writeRun({ id: "run-92", stage: "train", artifacts: {}, outcome: "" });
+  ui = uiCtx();
+  await f.train("synthesize", ui.ctx);
+  assert.match(ui.notes.at(-1)!, /^run-92 is still going/);
+  rmSync(join(RUNS, "run-92"), { recursive: true, force: true });
+  ui = uiCtx();
+  ui.ctx.hasUI = false;
+  await f.train("synthesize", ui.ctx);
+  assert.equal(ui.notes.at(-1), "/train synthesize asks you to review what COS wrote: run it in cos.");
+});
+
+/** A scripted cos-train with no feedback left to read and two groups of feedback: each review of named feedback shows
+ *  one proposal, whose id names its records. */
+function groupScript(a: string[]): Reply | undefined {
+  const j = (o: any) => ({ stdout: JSON.stringify(o) });
+  if (a[0] === "review" && a[1] === "groups") return j([{ feedback: ["fb-1"], question: "What is Ohm's law?", proposals: 1 },
+    { feedback: ["fb-2", "fb-3"], question: "Size a resistor", proposals: 0 }]);
+  if (a[0] === "review" && a[1] === "next") {
+    const ids = a.includes("--feedback") ? a.slice(a.indexOf("--feedback") + 1).filter((x) => /^fb-/.test(x)) : [];
+    return ids.length ? j({ proposal: { id: `pr-${ids.join("+")}`, examples: [EXAMPLE] }, text: `Examples of ${ids.join(", ")}.`, waiting: 0 })
+      : j({ proposal: null, text: "", waiting: 0 });
+  }
+  if (a[0] === "review" && a[1] === "approve") return j({ proposal: a[2], examples: 2, pairs: 2 });
+  return undefined;
+}
+
+test("/train synthesize's words: how many, and of the feedback not yet read, the feedback named, every piece or the menu", () => {
+  const recs = [1, 2, 3].map((n) => ({ id: `fb-${n}`, rating: "bad", time: "2027-01-01T00:00:00Z", prompt: `q${n}`, note: "why" })) as any[];
+  assert.deepEqual(logic.synthesizeArgs(""), { count: 3, of: "", ids: [] });
+  assert.deepEqual(logic.synthesizeArgs("7"), { count: 7, of: "", ids: [] });
+  assert.deepEqual(logic.synthesizeArgs("7 1", recs), { count: 7, of: "", ids: ["fb-3"] });        // 1 is the newest listed
+  assert.deepEqual(logic.synthesizeArgs("fb-2 3 FB-2", recs), { count: 3, of: "", ids: ["fb-2", "fb-1"] });
+  assert.deepEqual(logic.synthesizeArgs("2 ALL"), { count: 2, of: "all", ids: [] });
+  assert.deepEqual(logic.synthesizeArgs("4 select"), { count: 4, of: "select", ids: [] });
+  assert.equal(logic.synthesizeArgs("2 9", recs), "There is no feedback 9 in /train list (it shows the 3 newest).");
+  for (const wrong of ["0", "21", "3 units", "3 rule-2", "all fb-1"])
+    assert.match(logic.synthesizeArgs(wrong, recs) as string, /^usage: \/train synthesize \[N\] \[FEEDBACK\.\.\.\|all\|select\]/, wrong);
+});
+
+test("/train synthesize writes examples of the feedback named, of every piece in turn, or of the one picked, and never of a rule", async () => {
+  const f = fakePi(groupScript);
+  ext(f.pi);
+  const next = () => f.execs.filter((a) => a[3] === "next").map((a) => a.slice(3).join(" "));
+  let ui = uiCtx();
+  await f.train("synthesize 2", ui.ctx);                              // nothing left unread: it says how to name some
+  assert.deepEqual(next(), ["next --slot abl --count 2"]);
+  assert.match(ui.notes.at(-1)!, /^Nothing new to synthesize from: .*\/train synthesize N FEEDBACK/);
+  assert.ok(!f.execs.some((a) => a.includes("rules")));
+
+  f.execs.length = 0;
+  ui = uiCtx({ select: [logic.CHOICES.approve] });
+  await f.train("synthesize 4 fb-1", ui.ctx);                         // named: one proposal, then done
+  assert.deepEqual(next(), ["next --slot abl --count 4 --feedback fb-1"]);
+  assert.ok(ui.notes.includes("pr-fb-1 approved: 2 examples kept for the next /train run."));
+  assert.equal(ui.notes.at(-1), "Done: the examples you approved are kept. /train run trains on them.");
+
+  f.execs.length = 0;
+  ui = uiCtx({ select: [logic.CHOICES.approve, logic.CHOICES.skip] });
+  await f.train("synthesize all", ui.ctx);                           // every group in turn
+  assert.deepEqual(next(), ["next --slot abl --count 3 --feedback fb-1", "next --slot abl --count 3 --feedback fb-2 fb-3"]);
+  assert.equal(ui.shown.length, 2);
+
+  f.execs.length = 0;
+  const menu: string[][] = [];
+  ui = uiCtx({ select: [logic.CHOICES.approve] });
+  const answer = ui.ctx.ui.select;
+  ui.ctx.ui.select = async (t: string, options: string[]) => { if (t.startsWith("Write")) { menu.push(options); return options[1]; } return answer(t, options); };
+  await f.train("synthesize 5 select", ui.ctx);                      // the menu lists each group, with what was written
+  assert.deepEqual(menu[0], ["fb-1  What is Ohm's law?  (1 written)", "fb-2 fb-3  Size a resistor"]);
+  assert.deepEqual(next(), ["next --slot abl --count 5 --feedback fb-2 fb-3"]);
+
+  ui = uiCtx({ select: [logic.CHOICES.stop] });
+  await f.train("synthesize all", ui.ctx);                           // stopped: the later groups are not asked
+  assert.equal(ui.notes.at(-1), "Stopped. /train synthesize carries on where you left off.");
+  ui = uiCtx();
+  await f.train("synthesize 30", ui.ctx);
+  assert.match(ui.notes.at(-1)!, /^usage: \/train synthesize/);
+});
+
+test("deployChoice follows Options' policy: allow deploys the newest without asking, block only one that passed", () => {
+  const failed = { id: "run-4", job: "job-4", verdict: "failed" }, passed = { id: "run-2", job: "job-2", verdict: "passed" };
+  assert.deepEqual(logic.deployChoice([failed, passed], "allow"), { question: "", picks: [{ label: "", run: "run-4", force: true }] });
+  assert.deepEqual(logic.deployChoice([failed, passed], "block"), { question: "", picks: [{ label: "", run: "run-2", force: false }] });
+  assert.equal(logic.deployChoice([failed], "block"), null);
+  assert.match(logic.deployChoice([failed], "ask")!.question, /failed its evaluation/);
+});
+
+test("the Runs and deployments page: the newest run, then /train's actions as rows", async () => {
+  const dir = mkdtempSync(join(home, "runs-page-"));
+  const acted: string[] = [];
+  const page = logic.runsPage({}, async (sub: string) => { acted.push(sub); }, dir);
+  assert.deepEqual(page.rows().map((r: any) => r.id), ["train:status", "train:run", "train:deploy", "train:undo", "train:list"]);
+  assert.equal(page.rows()[0].value, "no run yet");
+  mkdirSync(join(dir, "run-7"), { recursive: true });
+  writeFileSync(join(dir, "run-7", "run.json"), JSON.stringify({ id: "run-7", stage: "train", done: [] }));
+  assert.equal(page.rows()[0].value, "run-7 · train");
+  assert.equal(page.rows()[1].id, "train:cancel");                           // a run that is going can be cancelled
+  for (const r of page.rows()) await r.run();
+  assert.deepEqual(acted, ["status", "cancel", "deploy", "undo", "list"]);
 });

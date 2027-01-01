@@ -7,6 +7,13 @@ from tests.base import TrainCase
 
 
 class Server(TrainCase):
+    def test_qwen_server_runs_in_a_session_of_its_own(self):
+        # a run's worker calls qwen-server; the llama-server it starts must outlive a kill of the worker's group
+        with open(paths.QWEN_SERVER, "w") as f: f.write("#!/bin/sh\nps -o sid= -p $$\n")
+        code, sid = server.qwen("start", "abl")
+        self.assertEqual(code, 0)
+        self.assertNotEqual(int(sid), os.getsid(0))
+
     def test_write_profile_keeps_the_base_and_replaces_an_old_lora_line(self):
         base = server.profile_path("abl")
         with open(base, "w") as f:
@@ -37,6 +44,17 @@ class Server(TrainCase):
         server.write_profile("tuned-big", "abl", "/a.gguf")
         big = server.profile_lines("tuned-big")
         self.assertIn("ctx-size 32768", big); self.assertIn("ubatch-size 128", big)
+
+    def test_a_profiles_local_changes_apply_as_qwen_server_applies_them(self):
+        with open(server.profile_path("uabl"), "w") as f:
+            f.write("# uabl\nmodel /m/base.gguf\nctx-size 24576\nspec-type draft-mtp\n")
+        with open(os.path.join(paths.PROFILES, "uabl.local.conf"), "w") as f:
+            f.write("# changed in Options\nmodel /m/other.gguf\n!spec-type\nsleep-idle-seconds 600\n")
+        self.assertEqual(server.profile_lines("uabl"), ["# uabl", "model /m/other.gguf", "ctx-size 24576", "sleep-idle-seconds 600"])
+        self.assertEqual(server.profile_value("uabl", "model"), "/m/other.gguf")      # trained on what is served
+        self.assertEqual(server.profile_value("uabl", "spec-type"), "")
+        server.write_profile("tuned-local", "uabl", "/a.gguf")
+        self.assertIn("model /m/other.gguf", server.profile_lines("tuned-local"))
 
     def test_running_profile_and_base_identity_errors_and_sha_cache(self):
         with open(paths.PROFILE_STATE, "w") as f: f.write("abl\n")

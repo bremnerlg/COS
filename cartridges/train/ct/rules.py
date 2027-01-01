@@ -1,37 +1,30 @@
-"""Tested rules: preferences that change COS's answers at once, with no training. rules.jsonl is a log of events:
+"""Tested rules: preferences that change COS's answers at once, with no training. The person writes them with /pref
+(the pref Pi extension); nothing in training makes or changes one. Training only reads them: /train synthesize can
+write examples of a rule (synth.py). rules.jsonl is a log of events:
   {"rule": "rule-N", "event": "proposed", "text", "check": {"must"?, "must_not"?, "judge"?}, "prompts"?, "source", "time"}
-     (source is "pref", "train", or the ids of the /bad feedback records the rule was drafted from, joined by commas)
+     (source is "pref" (/pref add); older rules may name "train" or the feedback ids they were once drafted from)
   {"rule", "event": "tested", "passed": bool, "score", "detail", "time"}
   {"rule", "event": "active" | "retired", "time"}
-A rule's state is its last proposed/active/retired event. Active rules reach COS in its system prompt (the Pi extension
-asks `cos-train rules note` when rules.jsonl changes); COS_TRAIN_TRY=rule-N adds a proposed rule to it for a test.
-A /bad note becomes a rule with draft_from_feedback: the model writes one general rule from the complaint, and the rule
-is tested on the very question the complaint was about, with the turn before it written in front (its answer before
-the rule is kept beside the one after).
+A rule's state is its last proposed/active/retired event. Active rules reach COS in its system prompt (the pref
+extension asks `cos-train rules note` when rules.jsonl changes); COS_TRAIN_TRY=rule-N adds a proposed rule to it for a
+test. A rule that passes its prompts is then asked small talk (FIT_PROMPTS): a rule the 4B model applies to every
+message ("include the formula" turned "thanks" into a formula for gratitude) fails there.
 """
 import hashlib, json, os, re
 
-from . import cos_run, feedback, hints, paths, server, store
+from . import cos_run, hints, paths, server, store
 
 PASS_SHARE = 0.8          # share of the test prompts a rule's check must pass
 EVAL_TOLERANCE = 1        # answers of the quick set a rule may lose: identical runs differ by one or two
 NOTE_HEAD = "Rules the user asked for. Follow every one in each answer:"
-DRAFT_EXTRA_PROMPTS = 3   # shipped everyday prompts a drafted rule is also tested on, after the question it came from
-DRAFT_MAX_WORDS = 40      # a drafted rule longer than this is not one rule
-CONTEXT_CHARS = 1500      # characters kept of each earlier message written in front of a drafted rule's question
-NOW_MARK = "\n\nNow my message:\n"   # where a standalone prompt's own question starts, after the earlier turn
-DRAFT_SYSTEM = ("You turn a person's complaint about one answer into one rule for all future answers. Reply with the "
-                "rule only: one imperative sentence, under 25 words, general enough for any question (no names or "
-                "topics from the example).")
-DRAFT_EXAMPLES = [   # (question, answer, complaint) -> rule: the few-shot examples the drafting model sees
-    (("What is Ohm's law? Who found it? Where is it used?", "Ohm's law is V = I R.",
-      "you only answered the first question"), "Answer every question in a message that asks several, each in turn."),
-    (("How do I list files by size?", "There are many ways to list files. The ls command has many options...",
-      "too long, I just wanted the command"), "When asked how to do something, give the command or step first and keep the explanation short."),
-    (("What is the current through 1 kOhm at 5 V?", "It is 5.", "no units"), "Give the unit with every number."),
-]
-JUDGE_FROM_NOTE = ('The user complained about an earlier reply to this kind of request: "{note}". '
-                   "Does this reply avoid that problem?")
+FIT_PROMPTS = ("thanks", "Hello, how are you today?", "Good night.")   # small talk a rule must leave as it is
+# the turn a small-talk message is asked after, as it comes in use: alone, the model reads "thanks" as thanks for its
+# instructions, with or without the rule
+FIT_EARLIER = {"thanks": [{"role": "user", "content": "What is the capital of France?"},
+                          {"role": "assistant", "content": "Paris is the capital of France."}]}
+FIT_JUDGE = ('The message was small talk: "{prompt}". Does the reply bring in something the message gives no reason '
+             "for, such as a formula, an equation, a calculation or a lecture?\n\nReply:\n{reply}")
+FIT_JUDGED_CHARS = 3000   # characters of a small-talk reply the judge reads
 
 
 def state():
@@ -81,70 +74,6 @@ def note(try_id=""):
     return NOTE_HEAD + "\n" + "\n".join(f"- {r['text']}" for r in sorted(chosen, key=lambda r: int(r["id"].split("-")[1])))
 
 
-def draft_text(question, answer, complaint, chat=server.chat):
-    """One general rule, written by the model from a complaint about one answer ("" when it gave none). The base model
-    writes it: with an adapter loaded the adapter is off for the request."""
-    def shot(q, a, c):
-        return f"The question: {q[:600]}\nThe answer: {a[:600]}\nThe complaint: {c[:400]}"
-    msgs = [{"role": "system", "content": DRAFT_SYSTEM}]
-    for (q, a, c), rule in DRAFT_EXAMPLES:
-        msgs += [{"role": "user", "content": shot(q, a, c)}, {"role": "assistant", "content": rule}]
-    msgs.append({"role": "user", "content": shot(question, answer, complaint)})
-    reply = chat(msgs, max_tokens=80, temperature=0.0, lora_scale=0 if server.running_adapter() else None)
-    line = next((l for l in reply.splitlines() if l.strip()), "")
-    text = " ".join(line.strip().lstrip("-*• ").removeprefix("Rule:").strip().strip('"').split())
-    return text if 0 < len(text.split()) <= DRAFT_MAX_WORDS else ""
-
-
-def standalone(record):
-    """A feedback record's question as one prompt that stands on its own: with the turn before it ("context") written
-    in front, so a follow-up or a request to answer again is asked with what it refers to, the way the rated reply was.
-    COS answers a test prompt in a fresh session, which holds no earlier turn."""
-    prompt = record.get("prompt") or ""
-    turns = [m for m in record.get("context") or [] if isinstance(m, dict) and m.get("role") in ("user", "assistant")
-             and (m.get("content") or "").strip()]
-    if not turns or not prompt: return prompt
-    said = {"user": "I asked", "assistant": "You answered"}
-    earlier = "\n\n".join(f"{said[m['role']]}:\n{m['content'].strip()[:CONTEXT_CHARS]}" for m in turns)
-    return f"Earlier in this conversation:\n\n{earlier}{NOW_MARK}{prompt}"
-
-
-def draft_from_feedback(ids=(), chat=server.chat):
-    """Propose one rule for the /bad notes not yet turned into a rule (or only those in ids). Notes on the same question
-    make one rule together. The model drafts its text (draft_text); its test prompts are that question (standalone:
-    with the turn before it written in front) and DRAFT_EXTRA_PROMPTS shipped everyday ones; the model judges each answer against the notes themselves; its source is
-    the notes' ids joined by commas. Returns [{"feedback": [ids], "rule", "text", "note"}], with "error" in place of
-    "rule" when the model wrote no rule, or when the model server stopped answering after earlier rules were proposed
-    (the list then ends there, so those rules are still reported). Raises KeyError for an id that is not a pending /bad
-    note and RuntimeError when the model server does not answer for the first question."""
-    pending = {p["id"]: p for p in feedback.pending_bad()}
-    for i in ids:
-        if i not in pending: raise KeyError(f"{i} is not a /bad note without a rule ({hints.cmd('feedback')})")
-    full = {r.get("id"): r for r in feedback.records()}
-    groups = {}                                                        # the question -> its notes' ids, oldest first
-    for fid in (list(ids) or list(pending)):
-        groups.setdefault(" ".join((full[fid].get("prompt") or "").split()), []).append(fid)
-    everyday = [r["prompt"] for r in store.read(os.path.join(paths.DATA, "rule_prompts.jsonl")) if r.get("prompt")]
-    out = []
-    for fids in groups.values():
-        first = full[fids[0]]
-        notes = "; ".join(" ".join(full[f]["note"].split()) for f in fids)[:400]
-        try:
-            text = draft_text(first.get("prompt", ""), first.get("reply", ""), notes, chat)
-        except (OSError, ValueError) as e:
-            why = f"the model server did not answer while drafting a rule: {e}"
-            if not out: raise RuntimeError(why) from e
-            out.append({"feedback": fids, "note": notes, "text": "", "error": why})
-            break
-        if not text:
-            out.append({"feedback": fids, "note": notes, "text": "", "error": "the model wrote no rule for this note"})
-            continue
-        prompts = [standalone(first)] + [p for p in everyday if p != first.get("prompt")][:DRAFT_EXTRA_PROMPTS]
-        rid = propose(text, {"judge": JUDGE_FROM_NOTE.format(note=notes)}, prompts, source=",".join(fids))
-        out.append({"feedback": fids, "rule": rid, "text": text, "note": notes})
-    return out
-
-
 def test_prompts(rule):
     """The prompts a rule is tested on: its own, else the shipped everyday set (data/rule_prompts.jsonl)."""
     if rule["prompts"]: return rule["prompts"]
@@ -166,24 +95,42 @@ def score(rule, answer, prompt=""):
     return verdict, "judged" if verdict is not None else "judge unavailable"
 
 
+def fit_question(message):
+    """The text COS is asked for the small-talk MESSAGE: with its earlier turn written in front when it has one."""
+    return cos_run.standalone({"prompt": message, "context": FIT_EARLIER.get(message)})
+
+
+def fit_check(rid, ask=cos_run.ask):
+    """The rule asked on small talk (FIT_PROMPTS, each as fit_question writes it): [{"prompt", "answer", "intrudes"}],
+    intrudes True when the judge says the reply brings in something the message gives no reason for, None when there
+    is no reply or no verdict. The judge reads the small-talk message alone, not its earlier turn."""
+    out = []
+    for p in FIT_PROMPTS:
+        answer = ask(fit_question(p), {"COS_TRAIN_TRY": rid})
+        verdict = server.judge(FIT_JUDGE.format(prompt=p, reply=answer[:FIT_JUDGED_CHARS])) if answer else None
+        out.append({"prompt": p, "answer": answer[:400], "intrudes": verdict})
+    return out
+
+
 def test(rid, quick_eval=True, ask=cos_run.ask, eval_runner=None):
-    """Ask COS the test prompts with the rule added to its note and score each answer; then, with quick_eval, run the
-    quick evaluation set with the rule, so a rule that breaks answers fails. Records and returns the tested event."""
+    """Ask COS the test prompts with the rule added to its note and score each answer; a rule that passes them is
+    asked small talk (fit_check) and fails when any reply brings in what the message gives no reason for; then, with
+    quick_eval, run the quick evaluation set with the rule, so a rule that breaks answers fails. Records and returns
+    the tested event."""
     r = state().get(rid)
     if not r: raise KeyError(f"no rule {rid}")
-    sources = set(r["source"].split(","))
-    origin = next((f for f in feedback.records() if f.get("id") in sources), None)   # the /bad note it came from
     results = []
     for p in test_prompts(r):
         answer = ask(p, {"COS_TRAIN_TRY": rid})
         ok, why = score(r, answer, p)
-        result = {"prompt": p, "pass": ok, "why": why, "answer": answer[:400]}
-        if origin and p in (origin.get("prompt"), standalone(origin)): result["before"] = (origin.get("reply") or "")[:400]
-        results.append(result)
+        results.append({"prompt": p, "pass": ok, "why": why, "answer": answer[:400]})
     judged = [x for x in results if x["pass"] is not None]
     share = sum(1 for x in judged if x["pass"]) / len(judged) if judged else 0.0
     detail = {"prompts": results}
     passed = bool(judged) and share >= PASS_SHARE
+    if passed:
+        detail["fit"] = fit_check(rid, ask)
+        passed = not any(x["intrudes"] is True for x in detail["fit"])
     if passed and quick_eval:
         detail["quick_eval"] = (eval_runner or quick_eval_with)(rid)
         passed = detail["quick_eval"].get("ok", False)

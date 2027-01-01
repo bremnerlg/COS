@@ -5,14 +5,23 @@ A deployment is a new profile, tuned-NAME (the slot's profile plus 'lora ADAPTER
   {"entries": [{"id", "name", "profile", "slot", "adapter", "base_identity", "job", "gate", "forced", "time"}],
    "history": [{"action": "deploy"|"rollback", "id", "previous_default", "previous_profile", "forced", "time"}]}
 Only a job whose evaluation passed (cos-train eval: gate "passed") is deployed; --force deploys an untested or failed
-one when the person asks for it outright, and the entry and history record that it was forced.
+one when the person asks for it outright, and the entry and history record that it was forced. Options' policy for
+such a job (Training & evaluation › Deploying an adapter that did not pass) can allow it without --force, or block it
+even with --force.
 The cartridges extension maps each entry's id to its profile (so /model switches the server to it), and install.sh
 keeps the entries in models.json. Rollback undoes the newest deployment: its entry and profile go, the default model and
 the server's profile return to what they were before it.
 """
 import json, os, re
 
-from . import evalgate, hints, jobs, paths, server, store
+from . import evalgate, hints, jobs, options, paths, server, store
+
+
+def slot_of(profile):
+    """The assistant a server profile runs: the slot itself, a deployed tuned profile's slot, or "" for any other (a
+    candidate an evaluation loads, or a profile no longer deployed)."""
+    if profile in paths.SLOTS: return profile
+    return next((e["slot"] for e in read()["entries"] if e["profile"] == profile), "")
 
 
 def read():
@@ -64,8 +73,12 @@ def deploy(jid, name, switch=True, force=False):
     if not adapter or not os.path.exists(adapter):
         raise ValueError(f"{jid} has not been trained yet: {hints.cmd('run', jid)}")
     gate = job.get("gate", "")
-    if gate != "passed" and not force:
+    policy = options.deploy_policy()
+    if gate != "passed" and (policy == "block" or (policy == "ask" and not force)):
         why = "failed its evaluation (see its report in evals/)" if gate == "failed" else "has not been evaluated"
+        if policy == "block":
+            raise ValueError(f"{jid} {why}, and Options blocks deploying an adapter that did not pass "
+                             "(Training & evaluation › Deploying an adapter that did not pass)")
         raise ValueError(f"{jid} {why}: {hints.cmd('eval', jid)} (about half an hour), or deploy --force to use it anyway")
     slot = job["slot"]
     identity = server.base_identity(slot)

@@ -4,14 +4,25 @@ llama-server --lora. Runs in the trainer's venv (cos-train job run starts it; th
 
   python train_lora.py JOB_DIR
 
-JOB_DIR holds job.json (the recipe, the base model, the dataset folder) and receives adapter/*.gguf, train.log's
-metrics and result.json: {"ok", "adapter", "base_identity", "steps", "seconds_per_step", "peak_vram_mib", "loss",
+JOB_DIR holds job.json (the recipe, the base model, the dataset folder) and receives adapter/*.gguf, progress.json
+while it trains ({"step", "max_steps", "loss", "elapsed"}: cos-train run status reads it), train.log's metrics and
+result.json: {"ok", "adapter", "base_identity", "steps", "seconds_per_step", "peak_vram_mib", "loss",
 "max_seq_length"}. A base that does not fit the card at the recipe's sequence length is loaded at half the length, down to
 MIN_SEQ (a 4 GB card holds the 4B model at 256 tokens); result.json records the length used, and longer examples are cut.
 """
 import json, os, sys, time
 
 MIN_SEQ = 256        # the shortest sequence length the runner falls back to before giving up
+PROGRESS_FILE = "progress.json"
+
+
+def write_progress(job_dir, step, max_steps, loss, elapsed):
+    """Write the training's progress to JOB_DIR/progress.json at once (never half written): the optimiser step, the
+    steps it will take, the last logged loss and the seconds since training started."""
+    path = os.path.join(job_dir, PROGRESS_FILE)
+    with open(path + ".tmp", "w") as f:
+        json.dump({"step": step, "max_steps": max_steps, "loss": loss, "elapsed": round(elapsed, 1)}, f)
+    os.replace(path + ".tmp", path)
 
 
 def main(job_dir):
@@ -44,11 +55,18 @@ def main(job_dir):
             model, r=rc["rank"], lora_alpha=rc["alpha"], lora_dropout=0, bias="none", target_modules=rc["target_modules"],
             use_gradient_checkpointing="unsloth", random_state=3407)
 
-        callbacks = []
+        from transformers import TrainerCallback
+
+        class Progress(TrainerCallback):
+            """Write progress.json after every logged step, so the run's status shows the step and the time left (t0
+            is set just before training starts)."""
+            def on_log(self, args, state, control, logs=None, **kw):
+                loss = (logs or {}).get("loss")
+                write_progress(job_dir, state.global_step, state.max_steps, loss, time.time() - t0)
+        callbacks = [Progress()]
         if rc.get("direction"):                                    # protected training: keep r̂ out of the residual writers
             sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
             from ablation import hooks
-            from transformers import TrainerCallback
             r = hooks.unit(torch.load(rc["direction"]).float())
 
             class Protect(TrainerCallback):

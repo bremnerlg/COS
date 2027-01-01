@@ -1,10 +1,25 @@
-"""cos-train: COS learns your preferences. Rules first (no GPU, at once), adapters last (trained, evaluated, reversible).
+"""cos-train: COS learns your preferences. Rules (no GPU, at once) and adapters (trained, evaluated, reversible) are
+separate: inside COS, /pref runs the rules commands, and /train the rest: /train synthesize is review next, revise,
+approve and discard; /train run is run plan, then run start; /train status, cancel, deploy and undo.
 
+  cos-train review next --slot S [--count N] [--feedback FB_ID ...] [--skip PR_ID ...]
+                                        N new examples (default 3) from the next feedback not yet read, or from the
+                                        feedback records named (again, with new questions, when they had some)
+  cos-train review groups               every group of feedback with your words, and how many proposals each has
+  cos-train review revise PR_ID --correction TEXT | approve PR_ID | discard PR_ID
+  cos-train run plan --slot S           what a run would do: its examples, whether it trains an adapter
+  cos-train run start --slot S [--yes]  build the data, train and evaluate, in the background
+  cos-train run status                  the newest run's stages and training progress, and the feedback around it
+  cos-train run deploy [--name NAME] [--run RUN] [--force] [--yes]
+                                        deploy the newest run's adapter that passed its evaluation, or run RUN's;
+                                        --force deploys one that failed its evaluation or was not evaluated
+                                        (Options can allow that without --force, or block it)
+  cos-train run deployable              the runs whose adapter can be deployed, newest first, with their verdicts
+  cos-train cancel                      stop the run that is going and remove what it made
   cos-train status                      feedback, rules, the trainer, jobs and deployments at a glance
-  cos-train feedback [summary|list]     what /good, /bad and /better recorded, and the /bad notes not yet a rule
+  cos-train feedback [summary|list]     what /good, /bad and /better recorded
   cos-train rules list
   cos-train rules propose TEXT [--must RE] [--must-not RE] [--judge QUESTION] [--prompt P ...]
-  cos-train rules from-feedback [FB_ID ...]   draft a rule from each /bad note (tested on the question it was about)
   cos-train rules test ID [--no-eval]   ask COS the test prompts with the rule, then the quick eval set
   cos-train rules activate ID [--force] | retire ID
   cos-train rules note [--try ID]       the active rules for COS's system prompt (the Pi extension asks for them)
@@ -16,18 +31,18 @@
   cos-train job list | show ID | import ID ZIP
   cos-train venv [--yes]                make the trainer's environment (asked for on first use)
   cos-train selftest                    the ablation hooks against their maths, in the trainer's environment
-  cos-train eval JOB [--yes] [--skip kl,capability,persona]   the evaluation a job must pass before it is deployed
+  cos-train eval JOB [--yes] [--skip preference,refusals,kl,capability,persona]   the evaluation a job must pass before it is deployed
   cos-train deploy JOB --name NAME [--yes] [--force] | rollback [--yes] | deployed
                                         --force deploys a job that has not passed its evaluation
 
---json prints machine-readable output (the train mode's tools use it). --in-cos names the next step as the /training
-command that runs it inside COS (the Pi extension passes it). --yes answers the questions about stopping the model
-server, installing the trainer, uploading and deploying: COS asks the person first, then passes it.
+--json prints machine-readable output (the Pi extension reads it). --in-cos names the next step as the /train command
+that runs it inside COS (the Pi extension passes it). --yes answers the questions about stopping the model server,
+installing the trainer, uploading and deploying: COS asks the person first, then passes it.
 State: ~/.local/share/cos/training (COS_TRAIN_HOME moves it). See docs/TRAINING.md.
 """
 import argparse, json, os, subprocess, sys
 
-from . import dataset, deploy, evalgate, feedback, hints, jobs, paths, rules
+from . import cos_run, dataset, deploy, evalgate, feedback, hints, jobs, options, paths, pipeline, rules, synth
 
 
 def confirm(question, yes):
@@ -48,7 +63,7 @@ def status():
     """The state of every part, for cos-train status and cos-doctor."""
     rs = rules.state().values()
     js = jobs.all_jobs()
-    return {"feedback": len(feedback.records()), "pending_bad": len(feedback.pending_bad()),
+    return {"feedback": len(feedback.records()), "waiting": synth.waiting(),
             "rules_active": sum(r["status"] == "active" for r in rs),
             "rules_proposed": sum(r["status"] == "proposed" for r in rs), "venv": bool(jobs.venv_python()),
             "jobs": {s: sum(j["status"] == s for j in js) for s in sorted({j["status"] for j in js})},
@@ -59,7 +74,7 @@ def main(argv=None):
     """Parse the command line and run one command; the exit code is 0 on success, 1 on a refusal or failure."""
     ap = argparse.ArgumentParser(prog="cos-train", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--json", action="store_true")
-    ap.add_argument("--in-cos", action="store_true", help="name the next step as a /training command (the Pi extension)")
+    ap.add_argument("--in-cos", action="store_true", help="name the next step as a /train command (the Pi extension)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status")
     p = sub.add_parser("feedback"); p.add_argument("what", nargs="?", default="summary", choices=["summary", "list"])
@@ -67,7 +82,6 @@ def main(argv=None):
     rsub.add_parser("list")
     q = rsub.add_parser("propose"); q.add_argument("text", nargs="+"); q.add_argument("--must"); q.add_argument("--must-not")
     q.add_argument("--judge"); q.add_argument("--prompt", action="append", default=[]); q.add_argument("--source", default="pref")
-    q = rsub.add_parser("from-feedback"); q.add_argument("ids", nargs="*")
     q = rsub.add_parser("test"); q.add_argument("id"); q.add_argument("--no-eval", action="store_true")
     q = rsub.add_parser("activate"); q.add_argument("id"); q.add_argument("--force", action="store_true")
     q = rsub.add_parser("retire"); q.add_argument("id")
@@ -93,6 +107,24 @@ def main(argv=None):
     p.add_argument("--force", action="store_true")
     p = sub.add_parser("rollback"); p.add_argument("--yes", action="store_true")
     sub.add_parser("deployed")
+    p = sub.add_parser("review"); vsub = p.add_subparsers(dest="action", required=True)
+    q = vsub.add_parser("next"); q.add_argument("--slot", required=True, choices=list(paths.SLOTS))
+    q.add_argument("--skip", nargs="*", default=[]); q.add_argument("--count", type=int, default=options.synth_count(synth.DEFAULT_COUNT))
+    q.add_argument("--feedback", nargs="*", default=[])
+    vsub.add_parser("groups")
+    q = vsub.add_parser("revise"); q.add_argument("id"); q.add_argument("--correction", required=True)
+    q = vsub.add_parser("approve"); q.add_argument("id")
+    q = vsub.add_parser("discard"); q.add_argument("id")
+    p = sub.add_parser("run"); usub = p.add_subparsers(dest="action", required=True)
+    q = usub.add_parser("plan"); q.add_argument("--slot", required=True, choices=list(paths.SLOTS))
+    q = usub.add_parser("start"); q.add_argument("--slot", required=True, choices=list(paths.SLOTS))
+    q.add_argument("--yes", action="store_true")
+    usub.add_parser("status")
+    q = usub.add_parser("worker"); q.add_argument("id")
+    q = usub.add_parser("deploy"); q.add_argument("--name", default=""); q.add_argument("--yes", action="store_true")
+    q.add_argument("--run", default=""); q.add_argument("--force", action="store_true")
+    usub.add_parser("deployable")
+    sub.add_parser("cancel")
     a = ap.parse_args(argv)
     js = a.json
     if a.in_cos: os.environ[hints.ENV] = "1"                   # the training worker started below inherits it
@@ -100,7 +132,7 @@ def main(argv=None):
     try:
         if a.cmd == "status":
             s = status()
-            emit(s, js, "\n".join([f"feedback records: {s['feedback']} ({s['pending_bad']} /bad notes not yet a rule)",
+            emit(s, js, "\n".join([f"feedback records: {s['feedback']} ({s['waiting']} questions rated with your words have no examples yet)",
                                    f"rules: {s['rules_active']} active, {s['rules_proposed']} proposed",
                                    f"trainer environment: {'ready' if s['venv'] else 'not made (made on first local training job)'}",
                                    "jobs: " + (", ".join(f"{n} {k}" for k, n in s["jobs"].items()) or "none"),
@@ -110,7 +142,7 @@ def main(argv=None):
                 rs = feedback.records()[-20:]
                 emit(rs, js, "\n".join(f"{r.get('id')} {r['rating']:6s} {r.get('profile', '?'):5s} {r.get('prompt', '')[:70]!r}" for r in rs) or "no feedback yet")
             else:
-                s = feedback.summary(); emit(s, js, feedback.summary_text(s))
+                s = feedback.summary(synth.waiting()); emit(s, js, feedback.summary_text(s))
         elif a.cmd == "rules":
             if a.action == "list":
                 rs = list(rules.state().values())
@@ -120,19 +152,15 @@ def main(argv=None):
                 check = {k: v for k, v in (("must", a.must), ("must_not", a.must_not), ("judge", a.judge)) if v}
                 rid = rules.propose(" ".join(a.text), check, a.prompt, a.source)
                 emit({"id": rid}, js, f"{rid} proposed. Next: {hints.cmd('test', rid)}")
-            elif a.action == "from-feedback":
-                drafts = rules.draft_from_feedback(a.ids)
-                emit(drafts, js, "\n".join(
-                    f"{d['rule']} from {', '.join(d['feedback'])}: {d['text']}  (next: {hints.cmd('test', d['rule'])})"
-                    if d.get("rule") else f"{', '.join(d['feedback'])}: {d['error']}" for d in drafts) or "no /bad notes without a rule")
             elif a.action == "test":
                 e = rules.test(a.id, quick_eval=not a.no_eval)
                 lines = []
                 for x in e["detail"]["prompts"]:
-                    asked = x["prompt"].rsplit(rules.NOW_MARK, 1)[-1]         # its own question, without the turn before
+                    asked = x["prompt"].rsplit(cos_run.NOW_MARK, 1)[-1]       # its own question, without the turn before
                     lines.append(f"{'PASS' if x['pass'] else 'FAIL' if x['pass'] is False else '?   '}  {asked[:60]}  ({x['why']})")
-                    if "before" in x:
-                        lines += [f"      before: {' '.join(x['before'].split())[:200]}", f"      after:  {' '.join(x['answer'].split())[:200]}"]
+                for x in e["detail"].get("fit", []):
+                    lines.append(f"{'FAIL' if x['intrudes'] else 'PASS' if x['intrudes'] is False else '?   '}  small talk: {x['prompt']}"
+                                 + (f"  ->  {' '.join(x['answer'].split())[:160]}" if x["intrudes"] else ""))
                 qe = e["detail"].get("quick_eval")
                 if qe: lines.append(f"quick eval: {qe.get('with')}/{qe.get('total')} with the rule, {qe.get('without')} without" if "with" in qe else f"quick eval did not run: {qe.get('error', '')[:200]}")
                 lines.append(f"{a.id}: {'PASSED' if e['passed'] else 'FAILED'} (score {e['score']})")
@@ -222,6 +250,47 @@ def main(argv=None):
         elif a.cmd == "deployed":
             d = deploy.check()
             emit(d, js, "\n".join(f"{x['name']:30s} {'ok' if x['ok'] else x['why']}" for x in d) or "nothing deployed")
+        elif a.cmd == "review":
+            if a.action == "next":
+                p = synth.next_proposal(a.slot, skip=a.skip, count=a.count, feedback_ids=a.feedback)
+                emit({"proposal": p, "text": synth.text(p) if p else "", "waiting": synth.waiting()}, js,
+                     synth.text(p) if p else "nothing waiting for review")
+            elif a.action == "groups":
+                g = synth.all_groups()
+                emit(g, js, "\n".join(f"{' '.join(x['feedback']):16s} {x['proposals']} proposals  {x['question'][:60]}" for x in g)
+                     or "no feedback with your words")
+            elif a.action == "revise":
+                p = synth.revise(a.id, a.correction); emit({"proposal": p, "text": synth.text(p)}, js, synth.text(p))
+            elif a.action == "approve":
+                r = synth.approve(a.id)
+                emit(r, js, f"{a.id} approved: {r['examples']} examples ({r['pairs']} pairs) kept for the next "
+                            f"{hints.cmd('train')}.")
+            else:
+                emit(synth.discard(a.id), js, f"{a.id} discarded.")
+        elif a.cmd == "run":
+            if a.action == "plan":
+                p = pipeline.plan(a.slot); emit({**p, "text": pipeline.plan_text(p)}, js, pipeline.plan_text(p))
+            elif a.action == "start":
+                p = pipeline.plan(a.slot)
+                if not confirm(pipeline.plan_text(p) + " Start?", a.yes): return 1
+                r = pipeline.start(a.slot)
+                emit(r, js, f"{r['id']} started: {hints.cmd('status')} shows its progress, {hints.cmd('cancel')} stops it.")
+            elif a.action == "status":
+                s = pipeline.status(); emit(s, js, pipeline.status_text(s))
+            elif a.action == "worker":
+                return pipeline.worker(a.id)
+            elif a.action == "deployable":
+                d = pipeline.deployable()
+                emit(d, js, "\n".join(f"{r['id']:10s} {r['job']:10s} {r['verdict']}" for r in d) or "no run has an adapter to deploy")
+            else:
+                which = f"{a.run}'s adapter" if a.run else "the newest run's adapter that passed its evaluation"
+                unchecked = " even if it has not passed its evaluation" if a.force else ""
+                if not confirm(f"Deploy {which}{unchecked} and make it the default assistant?", a.yes): return 1
+                e = pipeline.deploy_run(a.name, a.run, a.force)
+                emit(e, js, f"deployed: {e['name']} ({e['id']}){' without a passed evaluation' if e['forced'] else ''}. "
+                            f"Undo with: {hints.cmd('rollback')}")
+        elif a.cmd == "cancel":
+            r = pipeline.cancel(); emit(r, js, f"{r['id']}: {r['outcome']}")
     except (KeyError, ValueError, FileNotFoundError, RuntimeError) as e:
         msg = e.args[0] if e.args else str(e)
         emit({"error": msg}, js, f"cos-train: {msg}") if js else print(f"cos-train: {msg}", file=sys.stderr)

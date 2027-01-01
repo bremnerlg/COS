@@ -16,11 +16,12 @@ class TrainCase(unittest.TestCase):
         self.saved = {k: getattr(paths, k) for k in dir(paths) if k.isupper()}
         state = os.path.join(t, "training")
         for k, v in {"STATE": state, "FEEDBACK": f"{state}/feedback.jsonl", "RULES": f"{state}/rules.jsonl",
+                     "PROPOSALS": f"{state}/proposals.jsonl", "SYNTHETIC": f"{state}/synthetic.jsonl", "RUNS": f"{state}/runs",
                      "DATASETS": f"{state}/datasets", "JOBS": f"{state}/jobs", "ADAPTERS": f"{state}/adapters",
                      "EVALS": f"{state}/evals", "DEPLOYED": f"{state}/deployed.json", "VENV": f"{state}/venv",
                      "PROFILES": f"{t}/profiles", "PROFILE_STATE": f"{t}/profile", "SERVER_KEY": f"{t}/server.key",
                      "QWEN_SERVER": f"{t}/qwen-server", "AGENT_DIR": f"{t}/agent", "ENV_FILE": f"{t}/env",
-                     "COS": f"{t}/cos", "CART_EVAL": f"{t}/cart-eval", "HOME": t}.items():
+                     "COS": f"{t}/cos", "CART_EVAL": f"{t}/cart-eval", "SETTINGS": f"{t}/settings.json", "HOME": t}.items():
             setattr(paths, k, v)
         os.makedirs(paths.PROFILES); os.makedirs(paths.AGENT_DIR)
         self.model = os.path.join(t, "Qwen-heretic.gguf")

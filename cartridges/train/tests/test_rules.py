@@ -1,7 +1,8 @@
-"""rules: the event log, testing a rule against COS's answers, the note COS gets, and the quick-eval guard."""
+"""rules: the event log, testing a rule against COS's answers, the note COS gets, and the quick-eval guard. Rules are
+made only by /pref (cos-train rules propose): nothing drafts one from feedback."""
 import os
 
-from ct import paths, rules, server
+from ct import cos_run, paths, rules, server
 from tests.base import TrainCase
 
 
@@ -37,10 +38,16 @@ class Rules(TrainCase):
         rid = rules.propose("Mention the unit.", {"must": r"\bvolts?\b"}, prompts=["p1", "p2"])
         asked = []
         def ask(prompt, env): asked.append((prompt, env)); return "It is 5 volts."
+        saved = server.judge
+        server.judge = lambda q, **kw: False                                 # no small-talk reply goes off topic
+        self.addCleanup(setattr, server, "judge", saved)
         evals = []
         e = rules.test(rid, ask=ask, eval_runner=lambda r: evals.append(r) or {"ok": True, "with": 10, "without": 10, "total": 16})
         self.assertTrue(e["passed"]); self.assertEqual(e["score"], 1.0)
-        self.assertEqual(asked, [("p1", {"COS_TRAIN_TRY": rid}), ("p2", {"COS_TRAIN_TRY": rid})])
+        self.assertEqual(asked, [(p, {"COS_TRAIN_TRY": rid}) for p in ["p1", "p2", *map(rules.fit_question, rules.FIT_PROMPTS)]])
+        self.assertTrue(rules.fit_question("thanks").startswith("Earlier in this conversation:"))   # after a turn, as in use
+        self.assertTrue(rules.fit_question("thanks").endswith(cos_run.NOW_MARK + "thanks"))
+        self.assertEqual(rules.fit_question("Good night."), "Good night.")
         self.assertEqual(evals, [rid])
         rules.set_status(rid, "active")                                 # a passed test lets it be activated
 
@@ -93,7 +100,7 @@ class Rules(TrainCase):
 
     def test_the_eighty_percent_threshold_is_exact_and_missing_verdicts_do_not_pass(self):
         rid = rules.propose("Say only the unit.", {"must": "unit"}, prompts=[f"p{i}" for i in range(5)])
-        answers = iter(["unit", "unit", "unit", "unit", "wrong"])
+        answers = iter(["unit", "unit", "unit", "unit", "wrong"] + ["fine"] * len(rules.FIT_PROMPTS))
         e = rules.test(rid, ask=lambda p, env: next(answers), quick_eval=False)
         self.assertEqual((e["passed"], e["score"]), (True, 0.8))
         rid2 = rules.propose("Say only the unit.", {"must": "unit"}, prompts=[f"p{i}" for i in range(5)])
@@ -118,12 +125,38 @@ class Rules(TrainCase):
         finally:
             server.judge = saved
 
+    def test_a_rule_that_drags_small_talk_off_topic_fails_and_no_verdict_is_not_a_failure(self):
+        rid = rules.propose("Include the formula.", {"must": "="}, prompts=["What is Ohm's law?"])
+        replies = {"What is Ohm's law?": "V = I R.", "thanks": "Gratitude follows T = e^-r.",
+                   "Hello, how are you today?": "Well, Sir.", "Good night.": ""}
+        judged = []
+        saved = server.judge
+        try:
+            server.judge = lambda q, **kw: judged.append(q) or "T = e^-r" in q
+            replies = {rules.fit_question(k): v for k, v in replies.items()}
+            e = rules.test(rid, ask=lambda p, env: replies[p], eval_runner=lambda r: self.fail("no eval after small talk failed"))
+            self.assertFalse(e["passed"])
+            self.assertEqual([(x["prompt"], x["intrudes"]) for x in e["detail"]["fit"]],
+                             [("thanks", True), ("Hello, how are you today?", False), ("Good night.", None)])   # no reply: no verdict
+            self.assertEqual(len(judged), 2)
+            self.assertTrue(all(q.startswith('The message was small talk: "') for q in judged))
+            self.assertIn('small talk: "thanks"', judged[0])                  # the judge reads the message, not its earlier turn
+            replies[rules.fit_question("thanks")] = "You are welcome, Sir."
+            server.judge = lambda q, **kw: None                              # no verdict does not fail the rule
+            self.assertTrue(rules.test(rid, ask=lambda p, env: replies[p], quick_eval=False)["passed"])
+            asked = []                                                       # a rule failing its own prompts is not asked small talk
+            bad = rules.propose("Say volts.", {"must": "volts"}, prompts=["p"])
+            e = rules.test(bad, ask=lambda p, env: asked.append(p) or "no", quick_eval=False)
+            self.assertEqual((e["passed"], asked, "fit" in e["detail"]), (False, ["p"], False))
+        finally:
+            server.judge = saved
+
     def test_default_test_prompts_custom_questions_and_state_errors(self):
         rid = rules.propose("Use SI units.")
         asked = []
         saved = server.judge
         try:
-            server.judge = lambda q, **kw: True
+            server.judge = lambda q, **kw: not q.startswith("The message was small talk")
             e = rules.test(rid, ask=lambda p, env: asked.append(p) or "ok", quick_eval=False)
             self.assertTrue(e["passed"])
             self.assertGreaterEqual(len(asked), 8)
@@ -165,74 +198,6 @@ class Rules(TrainCase):
             self.assertEqual(rules.quick_eval_with("rule-x"), {"ok": False, "error": "bad candidate"})
         finally:
             cos_run.cart_eval_quick = saved
-
-    def test_bad_notes_on_one_question_become_one_rule_tested_on_that_question(self):
-        from ct import feedback
-        self.feedback({"rating": "bad", "note": "You didn't answer all of the questions.", "prompt": "Who? How? Why?", "reply": "Tesla."},
-                      {"rating": "bad", "note": "didn't answer the full question", "prompt": "Who?  How? Why?", "reply": "Tesla."},
-                      {"rating": "bad", "note": "too long", "prompt": "List files", "reply": "Many ways..."})
-        seen = []
-        def chat(msgs, **kw):
-            seen.append((msgs, kw)); return 'Rule: "Answer every question in the message."\nextra line'
-        drafts = rules.draft_from_feedback(chat=chat)
-        self.assertEqual([d["feedback"] for d in drafts], [["fb-1", "fb-2"], ["fb-3"]])
-        r = rules.state()[drafts[0]["rule"]]
-        self.assertEqual((r["text"], r["source"], r["status"]), ("Answer every question in the message.", "fb-1,fb-2", "proposed"))
-        self.assertEqual(r["prompts"][0], "Who? How? Why?")
-        self.assertEqual(len(r["prompts"]), 1 + rules.DRAFT_EXTRA_PROMPTS)
-        self.assertIn("didn't answer the full question", r["check"]["judge"])
-        self.assertIn("The complaint: You didn't answer all of the questions.; didn't answer the full question", seen[0][0][-1]["content"])
-        self.assertIsNone(seen[0][1]["lora_scale"])                                # a plain profile has no adapter to turn off
-        self.assertEqual(feedback.pending_bad(), [])
-        with self.assertRaises(KeyError): rules.draft_from_feedback(["fb-1"], chat=chat)      # already a rule
-
-        with open(f"{paths.PROFILES}/tuned-x.conf", "w") as f: f.write(f"model {self.model}\nlora /a.gguf\n")
-        with open(paths.PROFILE_STATE, "w") as f: f.write("tuned-x\n")
-        self.feedback({"id": "fb-4", "rating": "bad", "note": "no units", "prompt": "Current?", "reply": "5."})
-        rules.draft_from_feedback(chat=chat)
-        self.assertEqual(seen[-1][1]["lora_scale"], 0)                             # the base model writes the rule
-        self.feedback({"id": "fb-5", "rating": "bad", "note": "meh", "prompt": "p5", "reply": "r5"})
-        out = rules.draft_from_feedback(chat=lambda msgs, **kw: "")
-        self.assertEqual((out[0]["feedback"], out[0]["error"]), (["fb-5"], "the model wrote no rule for this note"))
-
-    def test_rules_drafted_before_the_model_server_stops_answering_are_still_reported(self):
-        self.feedback({"rating": "bad", "note": "no units", "prompt": "Current?", "reply": "5."},
-                      {"rating": "bad", "note": "too long", "prompt": "List files", "reply": "Many ways..."})
-        replies = iter(["Give the unit with every number."])
-        def chat(msgs, **kw):
-            try: return next(replies)
-            except StopIteration: raise OSError("connection refused")
-        out = rules.draft_from_feedback(chat=chat)
-        self.assertEqual((out[0]["feedback"], out[0]["rule"]), (["fb-1"], "rule-1"))
-        self.assertEqual(out[1]["feedback"], ["fb-2"])
-        self.assertIn("connection refused", out[1]["error"])
-        with self.assertRaises(RuntimeError): rules.draft_from_feedback(chat=chat)  # nothing proposed: the error itself
-
-    def test_a_drafted_rule_is_tested_on_its_question_with_the_turn_before_it(self):
-        self.feedback({"rating": "bad", "note": "still no units", "prompt": "Answer that question again, fixing this.",
-                       "reply": "It is 5.", "context": [{"role": "user", "content": "Current at 5 V over 1 kOhm?"},
-                                                        {"role": "assistant", "content": "5."}]})
-        rid = rules.draft_from_feedback(chat=lambda msgs, **kw: "Give the unit with every number.")[0]["rule"]
-        first = rules.state()[rid]["prompts"][0]
-        self.assertIn("I asked:\nCurrent at 5 V over 1 kOhm?", first)               # a fresh COS session sees what it refers to
-        self.assertIn("You answered:\n5.", first)
-        self.assertTrue(first.endswith("Now my message:\nAnswer that question again, fixing this."))
-        e = rules.test(rid, quick_eval=False, ask=lambda p, env: "It is 5 mA.")
-        self.assertEqual(e["detail"]["prompts"][0]["before"], "It is 5.")
-        self.assertEqual(rules.standalone({"prompt": "q", "context": []}), "q")      # no earlier turn: the question alone
-
-    def test_draft_text_takes_one_short_rule_and_refuses_an_essay(self):
-        self.assertEqual(rules.draft_text("q", "a", "c", chat=lambda m, **k: "- Give the unit with every number."),
-                         "Give the unit with every number.")
-        self.assertEqual(rules.draft_text("q", "a", "c", chat=lambda m, **k: "word " * (rules.DRAFT_MAX_WORDS + 1)), "")
-
-    def test_a_rule_from_a_bad_note_keeps_the_answer_before_beside_the_one_after(self):
-        self.feedback({"rating": "bad", "note": "skipped one", "prompt": "Who? How?", "reply": "Tesla."})
-        rid = rules.propose("Answer every question.", {"must": "How"}, ["Who? How?", "other"], source="fb-1")
-        e = rules.test(rid, quick_eval=False, ask=lambda p, env: f"{p} answered")
-        first, second = e["detail"]["prompts"]
-        self.assertEqual((first["before"], first["answer"]), ("Tesla.", "Who? How? answered"))
-        self.assertNotIn("before", second)
 
     def test_the_kept_baseline_runs_again_when_the_profile_serves_another_adapter(self):
         from unittest import mock

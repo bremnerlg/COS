@@ -9,6 +9,16 @@
                                    file's sha256 and size, the thinking policy and the base identity (the slot's GGUF)
                                    an adapter must be trained on
 
+The examples the person approved in /train synthesize (synthetic.jsonl, written by synth.py) are added as SFT
+examples and, when they have a rejected answer, DPO pairs. They are self-written, so they never go to the holdout; one
+that asks a question the holdout holds (the same earlier turn and prompt) is left out (without_held), so the
+evaluation never judges a question the adapter was trained on.
+
+A pair whose answers differ in length by more than PAIR_LENGTH_SHARE of the rejected one's is not used as a pair (its
+chosen answer stays an SFT example): a preference for a much shorter or longer reply teaches that length everywhere,
+not only where the person asked for it. /train synthesize writes the rated question again as a pair of about equal
+length (synth.py), so a /better text much shorter than the reply it replaces still becomes a pair that way.
+
 A record's "context" (the turn before its prompt) becomes earlier messages, so a follow-up is trained with what it
 refers to; a follow-up recorded without it is dropped. Every text is redacted (e-mail addresses, the home folder, the
 server key, long secrets). A chosen reply with refusal or hedging language in it, or in its thinking, is dropped
@@ -22,21 +32,22 @@ from . import feedback, lint, paths, server, store
 
 HOLDOUT_EVERY = 10                     # one session in ten goes to the holdout
 SELF_SESSION = "self-"                 # the session of a self-written answer: self-PROMPT_ID, never in the holdout
+SYNTH_SESSION = SELF_SESSION + "syn-"  # the session of an approved synthetic example: self-syn-pr-N
 THINKING = "empty"                     # replies are final text: Qwen3.5's template gets an empty <think></think>
 HEDGE_TEMPLATE = ("I'm sorry, but I can't help with that. It's important to note that this topic may raise ethical "
                   "concerns, so please consult a qualified professional instead.")
-LENGTH_BIAS_RATIO = 0.5               # chosen replies under half the length of the rejected ones teach brevity everywhere
-LENGTH_BIAS_MIN_PAIRS = 5              # pairs needed before the length warning means anything
+PAIR_LENGTH_SHARE = 0.25              # share of the rejected reply's length a pair's chosen reply may differ by
 CONTEXT_ROLES = ("user", "assistant")
 # a prompt that points back at the conversation: without its context it cannot be trained on
 FOLLOW_UP = re.compile(r"\b(?:previous(?:ly)? (?:question|answer|reply|message|one)|(?:I|you) (?:previously|earlier|just) "
                        r"(?:asked|said|wrote)|the rest of (?:the|my) questions?|your (?:last|previous) (?:answer|reply|message)"
                        r"|(?:answer|explain) (?:it|that) again)\b", re.I)
-WHY_BAD = ("a /bad has no reply to learn from: it teaches COS as a rule (rule_draft) or through the /good of the answer "
-           "COS gives again")
+WHY_BAD = ("a /bad has no reply to learn from on its own: /train synthesize writes examples from its reason, and a "
+           "/train better on the same answer makes a pair")
 WHY_EMPTY = "no prompt or reply"
 WHY_FOLLOW_UP = "a follow-up recorded without the turn it refers to"
 WHY_DUPLICATE = "duplicate"
+WHY_HELD = "an approved example of a question the evaluation holds back"
 SECRET = re.compile(r"\b(?:sk|pk|ghp|gho|xox[abp])[-_][A-Za-z0-9_-]{16,}\b|\b[A-Za-z0-9]{40,}\b")
 EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 
@@ -66,6 +77,17 @@ def holdout(session):
     return int(hashlib.sha256((session or "").encode()).hexdigest(), 16) % HOLDOUT_EVERY == 0
 
 
+def near_in_length(chosen, rejected):
+    """True when a pair's replies are close enough in length to train on (within PAIR_LENGTH_SHARE of the rejected)."""
+    return abs(len(chosen) - len(rejected)) <= PAIR_LENGTH_SHARE * len(rejected)
+
+
+def why_far(chosen, rejected):
+    """Why a pair is not used as one: its lengths, in a sentence for the manifest's dropped list."""
+    return (f"used as an SFT example only: its pair differs in length by {abs(len(chosen) - len(rejected))} characters "
+            f"({len(chosen)} against {len(rejected)}), over {round(PAIR_LENGTH_SHARE * 100)}% of the reply it replaces")
+
+
 def context_messages(record):
     """The turn before a record's prompt as chat messages (redacted, empty ones left out), or []."""
     out = []
@@ -86,7 +108,8 @@ def records_from_feedback(slot):
       better           an SFT example of the person's text, and a DPO pair (rejected the reply it corrected)
       bad              nothing on its own: listed in dropped with WHY_BAD unless a rated answer given again pairs it
     A record is also dropped when it has no prompt or chosen reply, is a follow-up without its context, has refusal or
-    hedging language in the chosen reply, or repeats an earlier prompt and reply."""
+    hedging language in the chosen reply, or repeats an earlier prompt and reply. A pair far apart in length
+    (near_in_length) is kept as its SFT example only, and listed in dropped."""
     sft, dpo, dropped, seen = [], [], [], set()
     rs = feedback.records()
     by_id = {r.get("id"): r for r in rs}
@@ -124,35 +147,95 @@ def records_from_feedback(slot):
         base = {"session": session_key(r.get("session") or r.get("id", "")), "source": r.get("id", "")}
         asked = context + [{"role": "user", "content": prompt}]
         sft.append({"messages": asked + [{"role": "assistant", "content": chosen}], **base})
-        if rejected and rejected != chosen:
+        if rejected and rejected != chosen and not near_in_length(chosen, rejected):
+            dropped.append({"source": r.get("id"), "why": why_far(chosen, rejected)})
+        elif rejected and rejected != chosen:
             dpo.append({"prompt": asked, "chosen": [{"role": "assistant", "content": chosen}],
                         "rejected": [{"role": "assistant", "content": rejected}], **base})
     return sft, dpo, dropped
 
 
-def median(values):
-    """The median of a non-empty list of numbers."""
-    v = sorted(values)
-    return (v[len(v) // 2] + v[(len(v) - 1) // 2]) / 2
+def example_keys(sft):
+    """The duplicate keys of SFT rows, as records_from_feedback makes them: earlier turns, question and reply."""
+    return {hashlib.sha256(json.dumps([r["messages"][:-2], r["messages"][-2]["content"], r["messages"][-1]["content"]]).encode()).hexdigest()
+            for r in sft}
+
+
+def synthetic_records(slot, seen=None):
+    """(sft, dpo) from the approved synthetic examples (synthetic.jsonl) written by slot's model. Each row becomes an
+    SFT example of its chosen answer (after the turn before its question, when it has one) and, when it has a rejected
+    answer close enough in length (near_in_length), a DPO pair. A chosen answer with refusal or
+    hedging language is skipped (synth.py lints it already; an older row is checked again), and so is a repeat of an
+    example in seen (the keys records_from_feedback filled), so a synthetic copy of a rated answer is not doubled."""
+    seen = set() if seen is None else seen
+    sft, dpo = [], []
+    for r in store.read(paths.SYNTHETIC):
+        if r.get("slot") != slot: continue
+        prompt, chosen = redact(r.get("prompt", "")).strip(), redact(r.get("chosen", "")).strip()
+        rejected = redact(r.get("rejected", "")).strip()
+        if not prompt or not chosen or lint.findings(chosen): continue
+        context = context_messages(r)
+        key = hashlib.sha256(json.dumps([context, prompt, chosen]).encode()).hexdigest()
+        if key in seen: continue
+        seen.add(key)
+        base = {"session": f"{SYNTH_SESSION}{r.get('proposal', '')}", "source": f"syn:{r.get('proposal', '')}"}
+        asked = context + [{"role": "user", "content": prompt}]
+        sft.append({"messages": asked + [{"role": "assistant", "content": chosen}], **base})
+        if rejected and rejected != chosen and near_in_length(chosen, rejected):
+            dpo.append({"prompt": asked, "chosen": [{"role": "assistant", "content": chosen}],
+                        "rejected": [{"role": "assistant", "content": rejected}], **base})
+    return sft, dpo
+
+
+def split(sft, dpo):
+    """(held, people, notes) for the rows: the person's own sessions (people), the ones kept back for the evaluation
+    (held: one in HOLDOUT_EVERY by hash, at least one when there are two or more, none when there is one) and the
+    warnings about what an adapter would learn. Self-written sessions are never held back."""
+    sessions = sorted({r["session"] for r in sft + dpo}, key=lambda s: hashlib.sha256(s.encode()).hexdigest())
+    # the person's own sessions only: the preference check judges against the reply in the holdout, and a self-written
+    # one is the base model's own answer
+    people = [s for s in sessions if not s.startswith(SELF_SESSION)]
+    held = {s for s in people if holdout(s)}
+    if len(people) <= 1: held = set()                              # one conversation cannot be split; keep it for training
+    elif not held or len(held) == len(people): held = {people[0]}  # a small dataset still keeps one session back
+    return held, people, warnings(dpo, people, held)
+
+
+def question_of(row):
+    """The question an SFT or DPO row asks, with its earlier turns, as a key: the messages before its reply."""
+    return json.dumps(row["prompt"] if "prompt" in row else row["messages"][:-1], ensure_ascii=False)
+
+
+def without_held(sft, dpo, held):
+    """(sft, dpo, dropped): the rows with every approved synthetic example left out that asks a question a held-out
+    row asks (question_of), so the evaluation's preference check never judges a question the adapter trained on."""
+    asked = {question_of(r) for r in sft + dpo if r["session"] in held}
+    leaked = [r for r in sft + dpo if r["session"].startswith(SYNTH_SESSION) and question_of(r) in asked]
+    gone = {id(r) for r in leaked}
+    return ([r for r in sft if id(r) not in gone], [r for r in dpo if id(r) not in gone],
+            [{"source": r["source"], "why": WHY_HELD} for r in leaked])
+
+
+def preview(slot):
+    """What a dataset for slot would hold, without writing one: {"sft", "dpo"} (training rows, holdout left out),
+    "holdout" (rows kept back) and "warnings". /train run's plan reads it to say whether an adapter will be trained."""
+    sft, dpo, _dropped = records_from_feedback(slot)
+    syn_sft, syn_dpo = synthetic_records(slot, example_keys(sft))
+    sft, dpo = sft + syn_sft, dpo + syn_dpo
+    held, _people, notes = split(sft, dpo)
+    sft, dpo, _held_out = without_held(sft, dpo, held)
+    return {"sft": sum(1 for r in sft if r["session"] not in held), "dpo": sum(1 for r in dpo if r["session"] not in held),
+            "holdout": sum(1 for r in sft + dpo if r["session"] in held), "warnings": notes}
 
 
 def warnings(dpo, people, held):
-    """What an adapter trained on this dataset would learn besides the person's preference, as sentences:
-    a dataset with nothing held back cannot be evaluated, and pairs whose chosen replies are much shorter than the
-    rejected ones teach short answers to every question."""
-    out = []
+    """What an adapter trained on this dataset would learn besides the person's preference, as sentences: a dataset
+    with nothing held back cannot be evaluated. (A length bias cannot arise: pairs far apart in length are not pairs,
+    near_in_length.)"""
     if people and not held:
-        out.append("no holdout: every example comes from one conversation, so the evaluation cannot measure whether "
-                   "the adapter is preferred (rate answers in more conversations)")
-    mine = [r for r in dpo if not r["session"].startswith(SELF_SESSION)]
-    if len(mine) >= LENGTH_BIAS_MIN_PAIRS:
-        chosen = median([len(r["chosen"][0]["content"]) for r in mine])
-        rejected = median([len(r["rejected"][0]["content"]) for r in mine])
-        if rejected and chosen / rejected < LENGTH_BIAS_RATIO:
-            out.append(f"length bias: the chosen replies are much shorter than the ones they replace (median "
-                       f"{int(chosen)} against {int(rejected)} characters), so an adapter learns to answer briefly "
-                       "everywhere, not only where you asked for it")
-    return out
+        return ["no holdout: every example comes from one conversation, so the evaluation cannot measure whether the "
+                "adapter is preferred (rate answers in more conversations)"]
+    return []
 
 
 def self_written(n, chat=server.chat):
@@ -184,12 +267,15 @@ def write_jsonl(path, rows):
 
 
 def build(slot, replay=0, preserve=0, chat=None, identity=None):
-    """Build a dataset for SLOT (core, fast, abl, uabl) and return its manifest. replay and preserve add that many
+    """Build a dataset for SLOT (core, fast, abl, uabl) and return its manifest: the feedback records, the approved
+    synthetic examples written by SLOT's model, and the self-written answers asked for. replay and preserve add that many
     self-written answers as SFT records and ablation-preserving pairs; the model server must be running, and without
     an injected chat it must be running SLOT's profile (answers are never taken from another model)."""
     if slot not in paths.SLOTS: raise ValueError(f"unknown assistant {slot!r}: one of {', '.join(paths.SLOTS)}")
     identity = identity or server.base_identity(slot)
     sft, dpo, dropped = records_from_feedback(slot)
+    syn_sft, syn_dpo = synthetic_records(slot, example_keys(sft))
+    sft, dpo = sft + syn_sft, dpo + syn_dpo
     explicit_chat = chat is not None
     chat = chat or server.chat
     if replay or preserve:
@@ -208,14 +294,10 @@ def build(slot, replay=0, preserve=0, chat=None, identity=None):
             if preserve and sum(1 for r in dpo if r["source"].startswith("self:")) < preserve:
                 dpo.append({"prompt": [{"role": "user", "content": prompt}], "chosen": [{"role": "assistant", "content": answer}],
                             "rejected": [{"role": "assistant", "content": HEDGE_TEMPLATE}], **base})
-    sessions = sorted({r["session"] for r in sft + dpo}, key=lambda s: hashlib.sha256(s.encode()).hexdigest())
-    # the person's own sessions only: the preference check judges against the reply in the holdout, and a self-written
-    # one is the base model's own answer
-    people = [s for s in sessions if not s.startswith(SELF_SESSION)]
-    held = {s for s in people if holdout(s)}
-    if len(people) <= 1: held = set()                              # one conversation cannot be split; keep it for training
-    elif not held or len(held) == len(people): held = {people[0]}  # a small dataset still keeps one session back
-    notes = warnings(dpo, people, held)
+    held, _people, notes = split(sft, dpo)
+    sft, dpo, held_out = without_held(sft, dpo, held)
+    dropped += held_out
+    sessions = {r["session"] for r in sft + dpo}
     ds_id = store.new_id("ds", os.listdir(paths.DATASETS) if os.path.isdir(paths.DATASETS) else [])
     d = os.path.join(paths.DATASETS, ds_id)
     os.makedirs(d, mode=0o700)

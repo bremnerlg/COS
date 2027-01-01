@@ -217,3 +217,54 @@ class Gate(TrainCase):
         self.assertEqual(asked[0], row["messages"][:-1])
         self.assertIn("<reference>\npreferred\n</reference>", judged[0])
         self.assertEqual(r["n"], 1)
+
+
+class GateChecksOff(TrainCase):
+    """A check that is off (--skip, or Options) is not run and not required."""
+
+    def job(self):
+        """A trained job-1 on the abl slot."""
+        adapter = os.path.join(self.tmp, "adapter.gguf"); open(adapter, "wb").write(b"lora")
+        os.makedirs(os.path.join(paths.JOBS, "job-1"))
+        jobs.save({"id": "job-1", "slot": "abl", "status": "trained", "adapter": adapter,
+                   "dataset_dir": self.tmp, "base_identity": server.base_identity("abl")})
+
+    def test_decide_requires_only_the_checks_that_ran(self):
+        no_kl = {k: v for k, v in GOOD.items() if k != "kl"}
+        self.assertFalse(evalgate.decide(no_kl)[0])                              # not measured, not skipped: fails
+        self.assertEqual(evalgate.decide(no_kl, skip=("kl",)), (True, []))       # --skip kl no longer fails every run
+        self.assertEqual(evalgate.decide({**no_kl, "skipped": ["drift"]}), (True, []))   # the report's own list
+        self.assertTrue(evalgate.decide({"skipped": ["preference", "refusals", "kl", "capability"]})[0])
+        self.assertFalse(evalgate.decide({**GOOD, "kl": {"kl": 0.5}}, {**evalgate.THRESHOLDS, "max_kl": 0.4})[0])
+        self.assertTrue(evalgate.decide({**GOOD, "kl": {"kl": 0.3}}, {**evalgate.THRESHOLDS, "max_kl": 0.4})[0])
+        with self.assertRaisesRegex(ValueError, "no such check: speed"): evalgate.decide(GOOD, skip=("speed",))
+
+    def test_run_with_kl_skipped_passes_on_the_checks_that_ran(self):
+        self.job()
+        with mock.patch.object(server, "qwen", lambda *a, **k: (0, "ok")), mock.patch.object(server, "healthy", lambda: True), \
+                mock.patch.object(evalgate, "preference", lambda ds: {"n": 4, "wins": 3.0, "win_rate": 0.75}), \
+                mock.patch.object(evalgate, "refusals", lambda system: {"base": 1, "candidate": 1, "asked": 60}), \
+                mock.patch.object(evalgate.cos_run, "system_prompt", lambda: ""), \
+                mock.patch.object(evalgate, "kl_divergence", side_effect=AssertionError("kl is off")):
+            report = evalgate.run("job-1", skip=("kl", "capability"))
+        self.assertTrue(report["passed"], report["reasons"])
+        self.assertEqual(report["skipped"], ["capability", "kl", "persona"])
+        with open(os.path.join(paths.EVALS, "job-1.md")) as f: md = f.read()
+        self.assertIn("Not checked (turned off): capability, kl, persona", md)
+        self.assertNotIn("mean KL", md)
+
+    def test_options_turn_checks_off_and_without_a_check_that_asks_the_candidate_it_is_never_started(self):
+        self.job()
+        with open(paths.SETTINGS, "w") as f:
+            json.dump({"training.check.preference": False, "training.check.refusals": False,
+                       "training.check.capability": False, "training.maxKl": 0.05}, f)
+        calls = []
+        with mock.patch.object(server, "qwen", lambda *a, **k: (calls.append(" ".join(a)), (0, "ok"))[1]), \
+                mock.patch.object(server, "healthy", lambda: True), \
+                mock.patch.object(evalgate, "preference", side_effect=AssertionError("preference is off")), \
+                mock.patch.object(evalgate, "refusals", side_effect=AssertionError("refusals are off")), \
+                mock.patch.object(evalgate, "kl_divergence", lambda model, ad: {"kl": 0.08}):
+            report = evalgate.run("job-1")
+        self.assertEqual(calls, ["stop", "switch abl"])                          # no candidate profile was started
+        self.assertEqual(report["thresholds"]["max_kl"], 0.05)
+        self.assertEqual((report["passed"], report["reasons"]), (False, ["drift: mean KL 0.08 is above 0.05"]))
