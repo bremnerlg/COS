@@ -124,6 +124,7 @@ t_step_lookup_build_failure_is_fatal() { setup_cfg; local d="$HOME/.local/share/
   printf 'all:\n\t@true\n' >"$d/src/Makefile"; fails step_lookup; touch "$d/bin"/{lkbuild,lkdump,lookupd,lkbooks}; chmod +x "$d/bin"/*
   step_lookup 2>/dev/null; }
 t_install_all_resumes() { setup_cfg; lookup_tools_ok() { :; }; for s in $STEPS; do eval "step_$s() { echo $s >>\"\$TMP/ran\"; }"; done; step_kiwix() { return 1; }
+  step_probe() { echo probe >>"$TMP/ran"; kv_set "$ENCY_STATE" probe_cpu_tps 30; }   # measured, so its stamp holds no time
   fails install_all; has "$(cat "$TMP/ran")" python; fails step_done kiwix; step_kiwix() { echo kiwix >>"$TMP/ran2"; }; : >"$TMP/ran"; install_all 2>/dev/null
   eq "$(cat "$TMP/ran" | tr '\n' ' ')" "indexes lookup voice verify "; eq "$(cat "$TMP/ran2")" kiwix; }
 t_install_all_honors_errexit_inside_a_step() { setup_cfg; lookup_tools_ok() { :; }; for st in $STEPS; do eval "step_$st() { :; }"; done
