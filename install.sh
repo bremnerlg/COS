@@ -200,7 +200,8 @@ ask_voice() {
   kv_set "$ENCY_CONFIG" VOICE_STT "$stt"
 }
 
-# ask_options: building the search indexes now, and desktop control (ticked by default on an Omarchy desktop)
+# ask_options: building now the search indexes that do not come prebuilt, and desktop control (ticked by default on an
+# Omarchy desktop)
 ask_options() {
   local o idx=off desk dev
   local prev_desk; prev_desk=$(kv_get "$ENCY_CONFIG" DESKTOP)
@@ -208,7 +209,7 @@ ask_options() {
   [ "$(kv_get "$ENCY_CONFIG" LOOKUP_BUILD)" = yes ] && idx=on
   dev=$([ "$(cfg DEVTOOLS)" = yes ] && echo on || echo off)
   o=$(ui_checklist "Options" \
-    index "Build the search indexes now (Wikipedia can take hours; can run later)" "$idx" \
+    index "Build now the search indexes that do not come prebuilt (a Wikipedia without one takes hours; can run later)" "$idx" \
     desktop "Desktop control on Omarchy: open apps, media, volume, brightness, reminders, video and web searches" "$desk" \
     devtools "Developer tools: ESP-IDF v$IDF_VERSION for ESP32 boards, QEMU, ngspice, nasm, cppcheck, RISC-V tools (~4 GB; adds you to the serial-port group)" "$dev") || return 1
   kv_set "$ENCY_CONFIG" LOOKUP_BUILD "$(ticked "$o" index && echo yes || echo no)"

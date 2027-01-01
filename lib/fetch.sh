@@ -39,9 +39,27 @@ fetch() {
   return 0
 }
 
-# kiwix_latest DIR_URL PREFIX: newest "PREFIX_YYYY-MM.zim" in a download.kiwix.org listing (stdin = HTML if no URL)
+# kiwix_listing DIR_URL: the HTML of a download.kiwix.org folder listing (empty when it cannot be read)
+kiwix_listing() { curl -fsL --max-time 60 "$1" 2>/dev/null || wget -qO- "$1" 2>/dev/null || true; }
+
+# kiwix_latest DIR_URL PREFIX: newest "PREFIX_YYYY-MM.zim" in a download.kiwix.org listing (DIR_URL "-" = HTML on stdin)
 kiwix_latest() {
   local html
-  if [ "$1" = - ]; then html=$(cat); else html=$(curl -fsL --max-time 60 "$1" 2>/dev/null || wget -qO- "$1" 2>/dev/null); fi
+  if [ "$1" = - ]; then html=$(cat); else html=$(kiwix_listing "$1"); fi
   printf '%s\n' "$html" | grep -oE "\"$2_[0-9]{4}-[0-9]{2}\.zim\"" | tr -d '"' | sort -u | tail -n1
+}
+
+# kiwix_pick DIR_URL PREFIX: the dump to download: the one manifests/indexes.tsv has a prebuilt lookup index for,
+# while the listing still offers it (Kiwix keeps the last few dumps of each archive), otherwise the newest
+kiwix_pick() {
+  local html f
+  html=$(kiwix_listing "$1")
+  f=$(indexed_archive "$2")
+  if [ -n "$f" ] && printf '%s\n' "$html" | grep -qF "\"$f\""; then echo "$f"; else printf '%s\n' "$html" | kiwix_latest - "$2"; fi
+}
+
+# indexed_archive PREFIX: the newest "PREFIX_YYYY-MM.zim" that manifests/indexes.tsv has a prebuilt index for
+indexed_archive() {
+  awk -F'\t' -v p="$1_" '$1 !~ /^#/ && substr($2, 1, length(p)) == p && substr($2, length(p) + 1) ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]\.zim$/ { print $2 }' \
+    "$ENCY_REPO/manifests/indexes.tsv" 2>/dev/null | LC_ALL=C sort | tail -n1
 }

@@ -86,8 +86,8 @@ It asks, in order:
    archives to download (Wikipedia, Wiktionary, 50 Stack Exchange sites and more), and a folder of your own books
    (PDF, EPUB or Markdown) if you have one.
 4. **Voice (optional):** talk to the assistant and hear its replies, and pick its voice.
-5. **Options:** whether to build the search indexes for the archives now (Wikipedia's takes hours, so it is off
-   by default; the library can only be searched once you have run `cos-index`, see below), and whether to add the
+5. **Options:** most archives come with their search index ready-made; whether to build now the ones that do not
+   (a Wikipedia without one takes hours, so it is off by default; see `cos-index` below), and whether to add the
    **Developer tools** (off by default, about 4 GB): ESP-IDF for ESP32 boards with its emulators, circuit simulation,
    NASM and the RISC-V tools, so COS can build and check embedded code and flash a board. Then a summary of your
    answers, before anything is installed.

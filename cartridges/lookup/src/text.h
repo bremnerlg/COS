@@ -614,6 +614,74 @@ inline uint64_t hash64(sv s) {
     return h;
 }
 
+// ---------------------------------------------------------------- JSON input
+
+// The string value of the first "key" in a JSON text, unescaped ("" when there is none). Enough for the one value read
+// this way: the htmlBody of a LibreTexts page (mindtouch2zim stores each page's text as {"htmlBody": "...", ...}).
+inline std::string json_string(sv j, sv key) {
+    auto space = [&](size_t& p) { while (p < j.size() && (j[p] == ' ' || j[p] == '\t' || j[p] == '\n' || j[p] == '\r')) p++; };
+    auto hex4 = [&](size_t at, uint32_t& v) {
+        if (at + 4 > j.size()) return false;
+        v = 0;
+        for (size_t k = at; k < at + 4; k++) {
+            char c = j[k];
+            v <<= 4;
+            if (c >= '0' && c <= '9') v |= uint32_t(c - '0');
+            else if (c >= 'a' && c <= 'f') v |= uint32_t(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') v |= uint32_t(c - 'A' + 10);
+            else return false;
+        }
+        return true;
+    };
+    std::string q = "\"";
+    q += key; q += '"';
+    size_t p = j.find(q);
+    if (p == sv::npos) return {};
+    p += q.size(); space(p);
+    if (p >= j.size() || j[p] != ':') return {};
+    p++; space(p);
+    if (p >= j.size() || j[p] != '"') return {};
+    std::string o;
+    for (size_t i = p + 1; i < j.size(); i++) {
+        char c = j[i];
+        if (c == '"') return o;
+        if (c != '\\') { o += c; continue; }
+        if (++i >= j.size()) break;
+        switch (j[i]) {
+            case 'n': o += '\n'; break;
+            case 't': o += '\t'; break;
+            case 'r': o += '\r'; break;
+            case 'b': o += '\b'; break;
+            case 'f': o += '\f'; break;
+            case 'u': {                                  // \uXXXX, a surrogate pair read as one character
+                uint32_t u, lo;
+                if (!hex4(i + 1, u)) return o;
+                i += 4;
+                if (u >= 0xD800 && u < 0xDC00 && i + 6 < j.size() && j[i + 1] == '\\' && j[i + 2] == 'u' && hex4(i + 3, lo) &&
+                    lo >= 0xDC00 && lo < 0xE000) {
+                    u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
+                    i += 6;
+                }
+                put_utf8(o, u);
+                break;
+            }
+            default: o += j[i];                          // \" \\ \/
+        }
+    }
+    return o;                                            // not terminated: what was read
+}
+
+// The text of a LibreTexts page (mindtouch2zim's content/page_content_N.json) as a body: its htmlBody, without the
+// MathJax macro definitions LibreTexts hides before the text (<div class="hiddentext">...</div>).
+inline std::string mindtouch_html(sv json) {
+    std::string h = json_string(json, "htmlBody");
+    for (size_t a; (a = h.find("<div class=\"hiddentext\">")) != std::string::npos;) {
+        size_t b = h.find("</div>", a);
+        h.erase(a, b == std::string::npos ? std::string::npos : b + 6 - a);
+    }
+    return "<body>" + h + "</body>";
+}
+
 // ---------------------------------------------------------------- JSON output
 
 inline void js(std::string& o, sv s) {

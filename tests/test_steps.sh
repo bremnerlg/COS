@@ -100,7 +100,7 @@ echo "$*" >"%s/npm.args"
 t_requirements_are_pinned_with_hashes() {
   eq "$(grep -cE '^[A-Za-z0-9_.-]+==[^ ]+ \\$' "$ENCY_REPO/manifests/requirements.txt")" "$(grep -cE '^[A-Za-z0-9_.-]+' "$ENCY_REPO/manifests/requirements.txt")"
   eq "$(awk '/^[A-Za-z0-9_.-]+==/ { if (p && !h) bad++; p = 1; h = 0 } /--hash=sha256:[0-9a-f]{64}/ { h = 1 } END { if (p && !h) bad++; print bad + 0 }' "$ENCY_REPO/manifests/requirements.txt")" 0; }
-t_step_kiwix() { setup_cfg; ENCY_DRY_RUN=1; kiwix_latest() { echo "${2}_2026-10.zim"; }; kiwix_sha() { echo "sha-of-$1"; }
+t_step_kiwix() { setup_cfg; ENCY_DRY_RUN=1; kiwix_listing() { :; }; kiwix_latest() { echo "${2}_2026-10.zim"; }; kiwix_sha() { echo "sha-of-$1"; }
   fetch() { echo "fetch $*"; }; out=$(step_kiwix 2>&1); has "$out" "electronics.stackexchange.com_en_all_2026-10.zim"
   has "$out" "sha-of-https://download.kiwix.org/zim/stack_exchange/electronics.stackexchange.com_en_all_2026-10.zim"
   case "$out" in *"no Kiwix archives"*) echo "warned with archives chosen"; return 1 ;; esac
@@ -111,8 +111,8 @@ t_step_kiwix() { setup_cfg; ENCY_DRY_RUN=1; kiwix_latest() { echo "${2}_2026-10.
 t_kiwix_sha_reads_the_published_checksum() {
   stub curl 'case "$*" in *.sha256*) echo "$(printf %064d 7)  x.zim";; esac'; eq "$(kiwix_sha https://h/x.zim)" "$(printf %064d 7)"
   stub curl 'echo "<html>not found</html>"'; eq "$(kiwix_sha https://h/x.zim)" ""; }
-t_step_lookup_and_verify() { setup_cfg; ENCY_DRY_RUN=1; lookup_libs_ok() { :; }; out=$(step_lookup 2>&1); has "$out" "make -C"; has "$out" "run 'cos-index' later"
-  kv_set "$ENCY_CONFIG" LOOKUP_BUILD yes; has "$(step_lookup 2>&1)" lookup-build; has "$(step_verify 2>&1)" "qwen-server start"; }
+t_step_lookup_and_verify() { setup_cfg; ENCY_DRY_RUN=1; lookup_libs_ok() { :; }; out=$(step_lookup 2>&1); has "$out" "make -C"
+  kv_set "$ENCY_CONFIG" LOOKUP_BUILD yes; has "$(step_lookup 2>&1)" "lookup-build all"; has "$(step_verify 2>&1)" "qwen-server start"; }
 t_step_verify_fails_when_the_server_or_health_check_fails() { setup_cfg; ENCY_DRY_RUN=0; mkdir -p "$HOME/.local/bin"
   printf '#!/bin/sh\necho "server exited; see log"\nexit 1\n' >"$HOME/.local/bin/qwen-server"; chmod +x "$HOME/.local/bin/qwen-server"
   local code=0 out; out=$(step_verify 2>&1) || code=$?; eq "$code" 1; has "$out" "server exited; see log"
@@ -125,7 +125,7 @@ t_step_lookup_build_failure_is_fatal() { setup_cfg; local d="$HOME/.local/share/
   step_lookup 2>/dev/null; }
 t_install_all_resumes() { setup_cfg; lookup_tools_ok() { :; }; for s in $STEPS; do eval "step_$s() { echo $s >>\"\$TMP/ran\"; }"; done; step_kiwix() { return 1; }
   fails install_all; has "$(cat "$TMP/ran")" python; fails step_done kiwix; step_kiwix() { echo kiwix >>"$TMP/ran2"; }; : >"$TMP/ran"; install_all 2>/dev/null
-  eq "$(cat "$TMP/ran" | tr '\n' ' ')" "lookup voice verify "; eq "$(cat "$TMP/ran2")" kiwix; }
+  eq "$(cat "$TMP/ran" | tr '\n' ' ')" "indexes lookup voice verify "; eq "$(cat "$TMP/ran2")" kiwix; }
 t_install_all_honors_errexit_inside_a_step() { setup_cfg; lookup_tools_ok() { :; }; for st in $STEPS; do eval "step_$st() { :; }"; done
   step_kiwix() { false; echo continued >"$TMP/continued"; }
   local code=0 out; set +e; out=$(install_all 2>&1); code=$?; set -e

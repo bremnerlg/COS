@@ -1,9 +1,10 @@
 # CI and releases.
 # Every push to main and every pull request runs the test suite on each distro family the installer supports
 # (tests/containers.sh, one job per image) and the extension and Python tests on the host. A pushed tag v* also
-# builds the release: cos-<version>.tar.gz (the tagged tree from git archive) and SHA256SUMS, checks that the
-# unpacked tarball installs without git, and publishes both on a GitHub Release. Tags with a "-" (v1.2.0-rc1) are
-# marked as pre-releases. docs/INSTALL.md ("Releases") describes the process.
+# builds the release: it checks that every prebuilt lookup index manifests/indexes.tsv names is on its own release
+# (tests/check_indexes.sh), builds cos-<version>.tar.gz (the tagged tree from git archive) and SHA256SUMS, checks that
+# the unpacked tarball installs without git, and publishes both on a GitHub Release. Tags with a "-" (v1.2.0-rc1) are
+# marked as pre-releases. docs/INSTALL.md ("CI and releases", "Prebuilt lookup indexes") describes the process.
 name: ci
 
 on:
@@ -86,6 +87,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+      # every prebuilt lookup index the installer downloads (manifests/indexes.tsv) is on its release, at its size
+      - name: Check the prebuilt lookup indexes
+        run: bash tests/check_indexes.sh
       - name: Build the tarball
         id: build
         run: |

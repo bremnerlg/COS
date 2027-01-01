@@ -159,6 +159,17 @@ runs keyword-only and says so on every card. Nothing is written inside the MEGA-
 
 Full passes are cheap: decompressing sampled clusters ran at about 3-4 GB/s of HTML, so 3-4 minutes of decompression per large archive; parsing is extra.
 
+The article pass (`lkbuild wp`) reads an archive by the scraper that made it (its `Scraper` metadata). MediaWiki
+archives (mwoffliner) give the pages marked `ns-0`, with the lead from `mw-content-text`. LibreTexts (mindtouch2zim)
+stores each page `index/page_N` as an empty shell and its text as the `htmlBody` of `content/page_content_N.json`: the
+pass indexes the shell with that text, without the MathJax macros hidden before it, and lookupd reads the same text when
+it opens the page. Any other scraper (DevDocs, iFixit) gives every HTML page, with the lead from its body.
+
+The sidecar files hold no paths and are little-endian, and `zim.uuid` ties them to one archive file, so an index built
+on one machine serves every machine with the same archive. `lookup-build pack` makes a release asset of each, the
+installer downloads the dump an asset exists for and puts the asset in place, and `cos-index` builds only the rest
+(docs/INSTALL.md, "Prebuilt lookup indexes").
+
 ### 4.2 Models
 
 | Role | Model | Licence | Size | Where |

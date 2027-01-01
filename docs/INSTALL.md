@@ -59,14 +59,16 @@ after the final confirmation, so cancelling or failing leaves the original file 
    4. **Kiwix downloads:** 82 archives (`manifests/kiwix.tsv`): Wikipedia maxi, nopic or mini and its topic
       selections (medicine, physics, chemistry, mathematics, computing, history, geography); Wiktionary, Wikibooks,
       Wikiversity, Wikisource, Wikiquote and Wikivoyage; 50 Stack Exchange sites; and, marked experimental in the
-      lookup, DevDocs, LibreTexts and iFixit. The lookup searches whichever are installed. The newest dump is found
-      automatically, and anything already in the Kiwix folder is not offered.
+      lookup, DevDocs, LibreTexts and iFixit. The lookup searches whichever are installed. Of each archive the dump
+      COS has a prebuilt search index for is downloaded while Kiwix still offers it, otherwise the newest (see
+      [Prebuilt lookup indexes](#prebuilt-lookup-indexes)), and anything already in the Kiwix folder is not offered.
       Each download is checked against the sha256 that Kiwix publishes next to it. Wikipedia nopic holds the same
       article text as maxi, which is all the lookup reads, in less than half the space.
 4. **Voice:** on or off (off by default; on gives dictation, spoken replies and the wake word, all on from the start),
    then the default voice.
    Superwhisper is offered for dictation when it is installed. See [VOICE.md](VOICE.md).
-5. **Options:** build the search indexes now (Wikipedia takes hours, so this is off by default), and desktop control
+5. **Options:** build now the search indexes that do not come prebuilt (a Wikipedia without one takes hours, so this
+   is off by default), and desktop control
    on Omarchy (opening apps, media, volume, brightness, reminders, video and web searches; see
    [DESKTOP.md](DESKTOP.md)). Desktop control is ticked on an Omarchy desktop and off elsewhere; `DESKTOP=yes|no` in
    the answers file sets it, and an answers file without it gets the default for the machine. Turning it off removes
@@ -187,7 +189,8 @@ mv /tmp/requirements.txt manifests/requirements.txt
 A changed lock or list makes the next `./install.sh` reinstall Pi or the Python packages.
 
 ## Steps (resumable)
-The steps run in this order: `packages files llama models node_pi python devtools books kiwix lookup voice verify`.
+The steps run in this order: `packages files llama models node_pi python devtools books kiwix indexes lookup voice
+verify`.
 - `devtools` installs ESP-IDF to `~/.espressif` and its QEMU emulators when Developer tools were chosen, then indexes
   the ESP-IDF documentation for kb. It runs again when `IDF_VERSION` or `EIM_VERSION` changes; unticking Developer
   tools removes nothing.
@@ -199,8 +202,14 @@ The steps run in this order: `packages files llama models node_pi python devtool
   presets, models or vocabulary in `manifests/` change.
 - `files` runs again when anything under `bin/`, `pi-agent/` or `cartridges/` changes.
 - `packages` runs again when the package lists in `manifests/` change.
+- `indexes` puts the prebuilt lookup index of each archive in the Kiwix folder in place (see
+  [Prebuilt lookup indexes](#prebuilt-lookup-indexes)). It runs again while an index it could install is missing, and
+  when `manifests/indexes.tsv` changes.
 - `lookup` checks first that its tools compile against libzim and Xapian, and installs those libraries when they
-  are missing. It runs again until all of its tools are built, and whenever their sources change.
+  are missing. It runs again until all of its tools are built, and whenever their sources change. With the option to
+  build the search indexes, it then runs `lookup-build all`: the index of each archive that has none (no prebuilt one
+  fitted it) and the lookup's index of your books; a build that fails is a warning, and `cos-index` finishes it.
+  Without the option it names the archives that have no index yet.
 - `verify` starts the model server and checks its health endpoint; if either fails, the step fails and is not marked
   done. When voice is on, `verify` also runs `cos-voice selftest`. `cos --version` and `cos --help` do not start the
   model server, and a startup failure is printed instead of hidden.
@@ -370,6 +379,39 @@ Pi's own limit subtracts an estimate of the prompt that runs high, while llama-s
 - `tests/voice_models_live.sh` needs the installed setup and the GPU. It asks every picker model for one sentence and
   checks that exactly that sentence would be spoken.
 
+## Prebuilt lookup indexes
+The lookup's index of a Kiwix archive (titles and redirects, vote metadata, 1-bit vectors; see
+[PLAN.md](../cartridges/lookup/PLAN.md)) takes minutes to build for a small archive and hours on a GPU for Wikipedia
+or Stack Overflow. So COS publishes prebuilt ones, each built from one exact dump: each is an asset
+`KEY-ARCHIVE.tar.gz` on the GitHub release that `INDEX_URL` in `manifests/versions.env` names, and
+`manifests/indexes.tsv` lists them with the archive file, the archive's UUID, the asset's sha256 and its size. The
+index of your books is never published.
+- `kiwix` downloads, of each chosen archive, the dump an index is listed for while Kiwix still offers it (Kiwix keeps
+  the last few dumps of each), otherwise the newest.
+- `indexes` takes, for each archive the lookup will search, the asset listed for that exact file. It checks the
+  sha256 and that the archive's UUID is the one the index was made for, then puts the index in `INDEX_DIR/KEY` whole,
+  in place of an index of another dump. An archive with no listed index, or another file under the same name, keeps
+  what it has, and `cos-index` builds what is missing. A download that fails is only a warning: the lookup searches
+  that archive with the archive's own full-text index, and the next installer run tries again.
+
+An index's files hold no paths and are little-endian, and `zim.uuid` ties them to one archive file, so an index built
+on one machine serves any other with the same archive. A rebuild of the same archive is close to the published one
+but not byte-identical (the GPU's arithmetic flips about 0.6 % of the vector bits, and `dups.tsv` lists its pairs in
+the order the build's threads found them), so the sha256 names the published file.
+
+To publish a new set, on a machine that has the archives and their built indexes (`cos-index archives`), with a tag
+`indexes-YYYY-MM` and release notes that credit each archive's source and licence:
+```bash
+~/.local/share/cartridges/lookup/bin/lookup-build pack ~/index-assets   # one asset per current index, and indexes.tsv
+gh release create indexes-YYYY-MM ~/index-assets/*.tar.gz --title "COS lookup indexes YYYY-MM" --notes-file NOTES.md
+cp ~/index-assets/indexes.tsv manifests/indexes.tsv
+# INDEX_URL in manifests/versions.env: https://github.com/OWNER/COS/releases/download/indexes-YYYY-MM
+bash tests/check_indexes.sh    # every listed asset downloads, at its size
+```
+`lookup-build pack DIR KEY...` packs only those keys. The same index always packs to the same bytes, and an asset must
+be under 2 GiB, the limit of a GitHub release asset: `pack` refuses a larger one. Each asset belongs to one archive
+file, so two dumps of a site, or a Wikipedia without pictures and one with them, each need their own.
+
 ## CI and releases
 `.github/workflows/ci.yml` runs on GitHub Actions.
 - **Every push to main and every pull request:**
@@ -378,6 +420,8 @@ Pi's own limit subtracts an estimate of the prompt that runs high, while llama-s
     installed from `manifests/pi/package-lock.json`, so the tests that load Pi's packages run;
   - the lookup and desktop Python unit tests.
 - **A pushed tag `v<version>`** runs the same tests, then builds the release:
+  - `tests/check_indexes.sh` checks first that every asset in `manifests/indexes.tsv` is on its release at its size,
+    so a release never sends the installer to a missing index.
   - `cos-<version>.tar.gz` is `git archive` of the tagged commit under a `cos-<version>/` folder. It holds only
     tracked files, without the paths marked `export-ignore` in `.gitattributes` (the CI configuration). Every file
     carries the commit's time and gzip stores no name or time, so the same tag always gives the same bytes.
