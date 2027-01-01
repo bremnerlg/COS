@@ -197,6 +197,7 @@ bash tests/run.sh cos_train          # filter by test name substring
 cd cartridges/train && python3 -B -m unittest discover -s tests -t .
 cd cartridges/lookup && python3 -B -m unittest discover -s tests -t .
 cd cartridges/desktop && python3 -B -m unittest discover -s tests -t .
+cd cartridges/lib && python3 -B -m unittest discover -s tests -t .
 
 # TypeScript extensions (Node strips types)
 node --test tests/*.test.ts

@@ -76,6 +76,12 @@ jobs:
       - name: Desktop tests
         working-directory: cartridges/desktop
         run: python3 -m unittest discover -s tests -t .
+      - name: Training tests
+        working-directory: cartridges/train
+        run: python3 -m unittest discover -s tests -t .
+      - name: Shared library tests (settings, Hugging Face downloads, platform)
+        working-directory: cartridges/lib
+        run: python3 -m unittest discover -s tests -t .
 
   release:
     name: release
