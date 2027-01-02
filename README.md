@@ -3,13 +3,69 @@
 </p>
 
 # Central Operating System
+COS is a self-hosted AI assistant that answers from an offline library on your own machine. It quotes its sources word for word, and says NOT FOUND when they do not hold the answer.
+
+## Results
+**Answers.** The baselines are the simpler approach each part of COS replaces.
+
+| Test | Baseline | COS |
+|---|---|---|
+| Right Wikipedia page in the top 10, 30 questions | 20, Kiwix's built-in search | **29** |
+| Right Stack Overflow page in the top 10, 22 paraphrased questions | 7, Kiwix's built-in search | **22** |
+| Recognises that a source holds the answer, 30 questions | 0, asking the model | **29**, reading its token probabilities |
+| Repeats a false fact planted in the best source, 7 questions | 3, reading all sources together | **0**, judging each source alone |
+| Wikipedia questions answered, full pipeline, 30 questions | | **29 right, 0 wrong**, 1 NOT FOUND |
+| Questions with a false premise, full pipeline, 20 questions | | **20 NOT FOUND** |
+| Repeats a false fact planted in the best source, full pipeline, 10 questions | | **0** |
+
+**Speed.** Qwen3.5-4B on a laptop RTX 3050 with 4 GB of memory.
+
+| Measure | Before | After | What changed |
+|---|---|---|---|
+| Writing out an edited file | 46 tokens/s | **229 tokens/s** | n-gram speculative decoding, with no extra GPU memory |
+| Next reply after four lookups in a 30K-token conversation | 32.0 s | **7.8 s** | the conversation's state is saved before a lookup and restored after it |
+| Context length of COS and Skynet | 24K tokens | **48K tokens** | 4-bit KV cache (0.2% higher perplexity) and smaller batches |
+
+These test sets are small: 29 of 30 has a 95% interval of 83 to 99%, and some of the questions were written for this project. A checked answer takes about 15 to 30 seconds. The rows with a baseline were measured on the prototype. The method and its limits are in [the lookup plan](cartridges/lookup/PLAN.md#3-evidence), the speed runs are in [the benchmark summary](cartridges/bench/SUMMARY.md), and [the lookup guide](cartridges/lookup/README.md) has the commands that run the question sets.
+
+## How it works
+```mermaid
+flowchart LR
+    user["You<br/>typed or spoken"] <--> pi["Pi agent harness<br/>with COS's extensions"]
+    pi <--> model["Local model<br/>llama.cpp"]
+    pi <--> lookup["Lookup<br/>checked answers"]
+    pi <--> tools["Sandboxed tools<br/>C, assembly, circuits"]
+    library[("Offline library")] --> lookup
+    user -->|"feedback"| train["Train an adapter<br/>on your own GPU"]
+    train --> gate["Evaluate it<br/>against the model"]
+    gate -->|"only if it passes"| model
+```
+
+A lookup runs these steps:
+
+```mermaid
+flowchart LR
+    plan["Plan<br/>search terms<br/>from the model"] --> search["Search<br/>keywords, titles,<br/>embeddings"]
+    search --> rerank["Rerank<br/>pages, then<br/>passages"]
+    rerank --> judge["Judge<br/>each source<br/>on its own"]
+    judge -->|"stated"| vote["Vote<br/>compare the<br/>answers"]
+    vote --> card["Answer card<br/>quotes inserted<br/>by code"]
+    judge -->|"not stated"| none["NOT FOUND<br/>nearest pages<br/>listed"]
+```
+
+- **The model never types a quote on an answer card.** Code copies each one from the source, so it cannot be invented.
+- **The model's own "found" or "not found" is not trusted.** COS reads the probability it gives to "yes" instead.
+- **Each source is judged on its own.** One wrong page cannot sway how the others are read.
+- **A trained adapter has to earn its place.** One that fails its evaluation is not used unless you force it.
+
+## The idea
 Imagine a personal assistant that addresses your every verbal or written request without argument, complaint, or personal reservations against what it is you're asking. The "cans and cannots," are set by you and you alone, not a board of directors.
 
 COS is a large RAG system for self-hosted AI (despite what the name entails, it's actually a reference to [this](https://youtu.be/bChktIGvVAE)). It is composed of a model+modified harness+indexer that runs on your own machine, takes dictation of your speech, responds verbally, and carries out tasks without any friction, only bound by your locally downloaded information bank.
 The ideal default is an abliterated model such that you never must feel it is trying to fight you. I find this the only way to truly own your "Central Operating System." However, by default you're given four model tiers:
 - WALL-E (Clean, fast, a little dumb)
 - C3P0 (Most accurate, but sanitized)
-- COS (Most guardrails removed, slight accuracy hit: 13 refusals in 100 against C3P0's 99)
+- COS (Most guardrails removed, slight accuracy hit: 13 refusals in 100 against C3P0's 99, by its model card)
 - Skynet (Absolute least guardrails, similar accuracy to COS, but less stable)
 
 I've included various selections of Qwen 3.5 models tweaked to these ideals, but you may change them to any model you choose.
