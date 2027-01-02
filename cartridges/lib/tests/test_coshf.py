@@ -1,11 +1,12 @@
 """Tests for coshf and bin/cos-hf against a fake Hugging Face on this machine (no network): search and files as COS
 shows them, names that could leave the models folder refused, the token sent to Hugging Face only (not to the host a
 download redirects to), a pull in its detached worker, resuming a .part, a sha256 that does not match, too little
-disk, cancelling, and the command line.
+disk, cancelling (also a worker ended without a word, as on Windows), and the command line.
 
 Run from cartridges/lib: python3 -m unittest tests.test_coshf
 """
-import hashlib, http.server, importlib, json, os, shutil, subprocess, sys, tempfile, threading, time, unittest
+import contextlib, hashlib, http.server, importlib, json, os, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB = os.path.dirname(HERE)
@@ -198,6 +199,25 @@ class CosHfTest(unittest.TestCase):
             time.sleep(0.05)
         out = self.hf.cancel(s["id"])
         self.assertEqual(out["state"], "cancelled")
+        self.assertFalse(os.path.exists(part))
+        self.assertEqual([p["state"] for p in self.hf.pulls()], ["cancelled"])
+
+    @unittest.skipIf(os.name == "nt", "ends the worker with SIGKILL, as Windows's terminate ends it")
+    def test_a_worker_ended_without_a_word_is_cancelled_by_cancel(self):
+        Fake.slow = True
+        s = self.hf.start_pull("org/model-GGUF", "model-Q4.gguf")
+        part = os.path.join(self.hf.dest_dir("org/model-GGUF"), "model-Q4.gguf.part")
+        end = time.time() + 10
+        while not os.path.exists(part) and time.time() < end:
+            time.sleep(0.05)
+
+        def kill(pid, force=False):
+            """Windows's terminate: the worker ends at once, writing nothing (reaped here, so it is gone)."""
+            with contextlib.suppress(ProcessLookupError): os.kill(pid, signal.SIGKILL)
+            with contextlib.suppress(ChildProcessError): os.waitpid(pid, 0)
+        with mock.patch.object(self.hf.cosplat, "terminate", kill):
+            out = self.hf.cancel(s["id"], wait=5.0)
+        self.assertEqual(out["state"], "cancelled")                         # not "failed": it was asked for
         self.assertFalse(os.path.exists(part))
         self.assertEqual([p["state"] for p in self.hf.pulls()], ["cancelled"])
 

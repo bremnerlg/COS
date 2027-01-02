@@ -179,15 +179,20 @@ def _write_state(state):
     os.replace(path + ".tmp", path)
 
 
-def read_state(pull_id):
-    """A pull's progress, or None; a pull whose worker died while running reads as "failed"."""
+def _recorded(pull_id):
+    """A pull's progress file as its worker last wrote it, or None."""
     path = _state_file(pull_id)                          # a bad id is an error, not a missing pull
     try:
         with open(path, encoding="utf-8") as f:
-            s = json.load(f)
+            return json.load(f)
     except (OSError, ValueError):
         return None
-    if s.get("state") == "running" and s.get("pid") and not cosplat.pid_alive(s["pid"]):
+
+
+def read_state(pull_id):
+    """A pull's progress, or None; a pull whose worker died while running reads as "failed"."""
+    s = _recorded(pull_id)
+    if s and s.get("state") == "running" and s.get("pid") and not cosplat.pid_alive(s["pid"]):
         s = dict(s, state="failed", error=s.get("error") or "the download stopped (COS or the computer was closed?); pull it again to resume")
     return s
 
@@ -331,18 +336,22 @@ def work(pull_id):
 
 
 def cancel(pull_id, wait=5.0):
-    """Stop a running pull (its .part files are removed); returns its progress afterwards, or None."""
+    """Stop a running pull (its .part files are removed); returns its progress afterwards, or None. On Linux the
+    worker stops itself on SIGTERM and records it; a worker ended at once (Windows), or one that does not stop within
+    WAIT seconds, is cancelled here."""
     s = read_state(pull_id)
     if not s or s["state"] != "running":
         return s
     cosplat.terminate(s["pid"])
     end = time.time() + wait
     while time.time() < end:
-        s = read_state(pull_id)
-        if s and s["state"] != "running":
-            return s
+        recorded = _recorded(pull_id)
+        if recorded and recorded["state"] != "running":
+            return recorded                              # the worker stopped itself and said so
+        if not cosplat.pid_alive(s["pid"]):
+            break                                        # ended without a word (Windows)
         time.sleep(0.1)
-    cosplat.terminate(s["pid"], force=True)              # Windows, or a worker that did not stop
+    cosplat.terminate(s["pid"], force=True)              # a worker that did not stop
     _remove_parts(s)
     s = dict(s, state="cancelled", finished=time.time())
     _write_state(s)

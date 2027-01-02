@@ -221,10 +221,11 @@ class Pipeline(TrainCase):
         self.assertIsNone(pipeline.active())
 
     def test_stopping_the_worker_signals_its_group_on_linux_and_ends_its_process_tree_on_windows(self):
-        with mock.patch.object(cosplat, "WINDOWS", False), mock.patch.object(pipeline.os, "killpg", create=True) as killpg:
+        with mock.patch.object(cosplat, "WINDOWS", False), mock.patch.object(pipeline.os, "killpg", create=True) as killpg, \
+                mock.patch.object(pipeline.signal, "SIGKILL", 9, create=True):     # Windows's signal module has none
             pipeline.stop_worker(4321)
             pipeline.stop_worker(4321, force=True)
-        self.assertEqual(killpg.call_args_list, [mock.call(4321, signal.SIGTERM), mock.call(4321, signal.SIGKILL)])
+        self.assertEqual(killpg.call_args_list, [mock.call(4321, signal.SIGTERM), mock.call(4321, 9)])
         with mock.patch.object(cosplat, "WINDOWS", True), mock.patch.object(pipeline.subprocess, "run") as run, \
                 mock.patch.object(cosplat, "terminate") as terminate:
             pipeline.stop_worker(4321)                                   # the worker and the trainer it started
