@@ -298,8 +298,9 @@ cos-train job list | show job-1
 
 **Recipe** (`ct/jobs.py` `recipe`):
 - LoRA rank 8, alpha equal to the rank.
-- Learning rate 1e-4 for SFT, 5e-6 for DPO (beta 0.1).
-- 2 epochs, batch 1 with 4 gradient-accumulation steps, sequences up to 1,024 tokens.
+- Learning rate 1e-4 for SFT and DPO (beta 0.1). DPO adds the SFT loss on the chosen reply (`loss_type` sigmoid and
+  sft): DPO alone shifts many tokens a little and leaves the answers the model writes unchanged.
+- 3 epochs, batch 1 with 4 gradient-accumulation steps, sequences up to 1,024 tokens.
 - For COS and Skynet the adapter leaves out the layers that write into the residual stream (`o_proj`, `down_proj`, and
   the gated delta net's `out_proj`). These layers could write the removed refusal direction back. They are trained
   only when a refusal direction is given to protect them (`--direction`, see below).

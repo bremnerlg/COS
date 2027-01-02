@@ -157,6 +157,15 @@ class CosplatTest(unittest.TestCase):
         """Empty entries are left out."""
         self.assertEqual(cosplat.path_list("a", "", "b"), "a" + os.pathsep + "b")
 
+    def test_low_priority_runs_the_same_program_more_gently(self):
+        """nice -n 10 on Linux; the below-normal priority class on Windows; the program still runs and exits 0."""
+        argv, extra = cosplat.low_priority([sys.executable, "-c", "pass"])
+        if cosplat.WINDOWS:
+            self.assertEqual(extra, {"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS})
+        else:
+            self.assertEqual((argv[:3], extra), (["nice", "-n", "10"], {}))
+        self.assertEqual(subprocess.run(argv, **extra).returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,7 @@
 | Sandbox | bubblewrap (Linux only) | Without bwrap, the Pi tools that run code fail closed |
 | Models | Every row in `manifests/models.tsv` is pinned by sha256 | The installer checks each downloaded model file against its manifest hash |
 | Kiwix | Newest dump picked from download.kiwix.org listings | Old dumps disappear, so installs are "same sources", not byte-identical |
+| Windows | Native, with `install.ps1` (see [WINDOWS.md](WINDOWS.md)) | Chat, the model server and the training command; the library, voice, sandbox and desktop tools are Linux only |
 | Personal data | Never in the repo | auth.json, sessions, casebooks, eval runs, books and books-text are git-ignored |
 
 ## Not installed by the wizard

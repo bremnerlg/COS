@@ -186,12 +186,13 @@ npm install --package-lock-only --ignore-scripts
 ```
 
 To change a Python package, edit its version in a copy of the list, then let uv look up the hashes of every file
-PyPI has for each version (the comment at the top of the file is kept):
+PyPI has for each version (the comment at the top of the file is kept). `--universal` resolves for Linux and Windows
+together, so a package one system needs (colorama for IPython on Windows) is pinned too:
 
 ```bash
 grep -o '^[^ #]*==[^ ]*' manifests/requirements.txt > /tmp/requirements.in   # edit the versions in this file
 { grep '^#' manifests/requirements.txt
-  uv pip compile --quiet --generate-hashes --python-platform linux --python-version 3.12 \
+  uv pip compile --quiet --generate-hashes --universal --python-version 3.12 \
     --no-header --no-annotate /tmp/requirements.in; } > /tmp/requirements.txt
 mv /tmp/requirements.txt manifests/requirements.txt
 ```
@@ -428,16 +429,20 @@ file, so two dumps of a site, or a Wikipedia without pictures and one with them,
   - `tests/containers.sh`, one job per distro image (the list in the workflow matches the script's default list);
   - the extension tests (`tests/*.test.ts`) with the Node version pinned in `manifests/versions.env` and COS's Pi
     installed from `manifests/pi/package-lock.json`, so the tests that load Pi's packages run;
-  - the lookup and desktop Python unit tests.
+  - the Python unit tests: the platform layer, the Windows installer, lookup, desktop and training;
+  - on Windows (`windows-latest`): the platform layer, installer and training tests, an install with `install.ps1`
+    (the CPU build and the 2B model) that must answer a question through `qwen-server` and `cos`, and the MSI
+    (`packaging/windows/cos.wxs`, built with WiX 5), installed silently, checked and uninstalled.
 - **A pushed tag `v<version>`** runs the same tests, then builds the release:
   - `tests/check_indexes.sh` checks first that every asset in `manifests/indexes.tsv` is on its release at its size,
     so a release never sends the installer to a missing index.
   - `cos-<version>.tar.gz` is `git archive` of the tagged commit under a `cos-<version>/` folder. It holds only
     tracked files, without the paths marked `export-ignore` in `.gitattributes` (the CI configuration). Every file
     carries the commit's time and gzip stores no name or time, so the same tag always gives the same bytes.
-  - `SHA256SUMS` holds the tarball's sha256.
+  - `cos-<version>-x64.msi` is the Windows installer package of the same tree (see [WINDOWS.md](WINDOWS.md)).
+  - `SHA256SUMS` holds the sha256 of both.
   - The tarball is unpacked and must pass `install.sh check` and `install.sh --yes --dry-run` without git.
-  - Both files are published on a GitHub Release with GitHub's generated notes: the pull requests merged since the
+  - The three files are published on a GitHub Release with GitHub's generated notes: the pull requests merged since the
     previous tag and a link comparing the two tags. A tag with a `-` (`v1.2.0-rc1`) makes a pre-release.
 
 To release, tag a commit on main that passed CI and push the tag:
@@ -445,5 +450,5 @@ To release, tag a commit on main that passed CI and push the tag:
 git tag -a v1.2.0 -m "COS 1.2.0"
 git push origin v1.2.0
 ```
-The tarball does not contain models, llama.cpp, Node, Pi or archives: `install.sh` downloads them and checks each
+The tarball and the MSI do not contain models, llama.cpp, Node, Pi or archives: the installers download them and checks each
 against the sha256 pinned in `manifests/`, exactly as from a clone.

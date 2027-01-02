@@ -1,12 +1,14 @@
 """server: profile rendering, running-profile state, model identity hashing, chat/judge requests and llama_dir."""
-import hashlib, json, os
+import hashlib, json, os, unittest
 from unittest import mock
 
-from ct import paths, server
+from ct import paths, server                     # ct puts cartridges/lib, and so cosplat, on the path
+import cosplat
 from tests.base import TrainCase
 
 
 class Server(TrainCase):
+    @unittest.skipIf(cosplat.WINDOWS, "sessions and process groups are Linux's (the fake asks ps for its session)")
     def test_qwen_server_runs_in_a_session_of_its_own(self):
         # a run's worker calls qwen-server; the llama-server it starts must outlive a kill of the worker's group
         with open(paths.QWEN_SERVER, "w") as f: f.write("#!/bin/sh\nps -o sid= -p $$\n")
@@ -94,14 +96,14 @@ class Server(TrainCase):
     def test_llama_dir_reads_the_env_file_and_falls_back(self):
         with open(paths.ENV_FILE, "w") as f:
             f.write('export LLAMA_DIR="~/custom/llama"\n')
-        self.assertEqual(server.llama_dir(), os.path.join(paths.HOME, "custom/llama"))
+        self.assertEqual(server.llama_dir(), os.path.join(paths.HOME, "custom", "llama"))
         with open(paths.ENV_FILE, "w") as f:
             f.write(f"LLAMA_DIR={paths.HOME}/other/llama\n")
-        self.assertEqual(server.llama_dir(), os.path.join(paths.HOME, "other/llama"))
+        self.assertEqual(server.llama_dir(), os.path.join(paths.HOME, "other", "llama"))
         os.remove(paths.ENV_FILE)
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("LLAMA_DIR", None)
-            self.assertTrue(server.llama_dir().endswith("llama.cpp-b12580/cuda/llama-b12580"))
+            self.assertTrue(server.llama_dir().endswith(os.path.join("llama.cpp-b12580", "cuda", "llama-b12580")))
 
     def test_chat_posts_the_messages_and_reads_the_reply(self):
         class Response:

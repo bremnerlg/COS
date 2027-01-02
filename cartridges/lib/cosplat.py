@@ -320,6 +320,22 @@ def spawn_detached(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, st
         return subprocess.Popen(argv, stdin=stdin, stdout=stdout, stderr=stderr, creationflags=flags, **kw)
 
 
+def script_argv(path):
+    """How to run one of COS's commands by its path: the path itself on Linux (its #! line picks the interpreter); on
+    Windows its .exe launcher when there is one, else the Python script through this Python (Windows has no #!)."""
+    if not WINDOWS: return [path]
+    if os.path.isfile(exe(path)): return [exe(path)]
+    return [sys.executable, path]
+
+
+def low_priority(argv):
+    """ARGV run at low CPU priority, so a long job leaves the desktop responsive: (argv, extra subprocess.Popen
+    arguments). Linux: under nice -n 10. Windows: the below-normal priority class."""
+    if WINDOWS:
+        return list(argv), {"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS}
+    return ["nice", "-n", "10", *argv], {}
+
+
 def _kernel32():
     """kernel32 with the argument and result types the functions below need (HANDLEs are pointers on x64)."""
     import ctypes

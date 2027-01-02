@@ -10,7 +10,9 @@ Local jobs run one at a time from a queue, the way cos-job runs research: a work
 queued job. Training needs the whole GPU, so the worker stops the model server first (the caller asked the person) and
 starts the same profile again afterwards.
 """
-import fcntl, hashlib, json, os, shutil, subprocess, sys, tempfile, zipfile
+import hashlib, json, os, shutil, subprocess, sys, tempfile, zipfile
+
+import cosplat
 
 from . import dataset, hints, paths, server, store
 
@@ -21,17 +23,23 @@ PYTHON_VERSION = "3.12"
 SAFE_MODULES = ["q_proj", "k_proj", "v_proj", "gate_proj", "up_proj", "in_proj_qkv", "in_proj_z"]
 RESIDUAL_WRITERS = ["o_proj", "down_proj", "out_proj"]                     # these can write the refusal direction back
 ABLATED = {"abl", "uabl"}
+LEARNING_RATE = 1e-4      # for a LoRA adapter, SFT and DPO alike: 5e-6 (a full fine-tune's DPO rate) left its loss at ln 2
+EPOCHS = 3                # a person's feedback is a few dozen answers: two passes left the served answers unchanged
+DPO_LOSS = ["sigmoid", "sft"]   # DPO plus the SFT loss on the chosen reply: DPO alone shifts many tokens a little and
+                                # never changes the answer the model writes; the SFT term teaches it to write the chosen one
 STALE_ERROR = "the training worker stopped before the job finished (killed, or the computer restarted)"
 
 
-def recipe(slot, method, rank=8, learning_rate=None, epochs=2, max_steps=0, direction="", max_seq_length=1024):
+def recipe(slot, method, rank=8, learning_rate=None, epochs=EPOCHS, max_steps=0, direction="", max_seq_length=1024):
     """The training settings. For the ablated assistants the residual writers are left out of the adapter unless a
-    refusal direction is given to protect them (project_updates); the clean assistants train every module."""
+    refusal direction is given to protect them (project_updates); the clean assistants train every module. DPO trains
+    with DPO_LOSS (loss_type, passed to TRL's DPOConfig)."""
     protect = bool(direction)
     modules = SAFE_MODULES + (RESIDUAL_WRITERS if slot not in ABLATED or protect else [])
-    return {"rank": rank, "alpha": rank, "learning_rate": learning_rate or (5e-6 if method == "dpo" else 1e-4),
+    return {"rank": rank, "alpha": rank, "learning_rate": learning_rate or LEARNING_RATE,
             "epochs": epochs, "max_steps": max_steps, "grad_accum": 4, "max_seq_length": max_seq_length,
-            "target_modules": modules, "direction": direction, "beta": 0.1}
+            "target_modules": modules, "direction": direction, "beta": 0.1,
+            **({"loss_type": DPO_LOSS} if method == "dpo" else {})}
 
 
 def job_dir(jid):
@@ -91,14 +99,19 @@ def create(slot, method, ds_id, target="local", manifest=None, **kw):
     return job
 
 
+def venv_file():
+    """Where the trainer venv's python is (bin/python, or Scripts\\python.exe on Windows), made or not."""
+    return os.path.join(paths.VENV, "Scripts", "python.exe") if cosplat.WINDOWS else os.path.join(paths.VENV, "bin", "python")
+
+
 def venv_python():
     """The trainer venv's python, or "" when the venv is not ready yet. A completed environment (marker written after
     its pinned packages installed) or a legacy environment with the key packages present counts as ready."""
-    p = os.path.join(paths.VENV, "bin", "python")
+    p = venv_file()
     if not os.access(p, os.X_OK): return ""
     if os.path.isfile(os.path.join(paths.VENV, ".ready")): return p
     import glob
-    site = glob.glob(os.path.join(paths.VENV, "lib", "python*", "site-packages"))
+    site = glob.glob(os.path.join(paths.VENV, "lib", "python*", "site-packages")) + [os.path.join(paths.VENV, "Lib", "site-packages")]
     if any(os.path.isdir(os.path.join(d, "torch")) and os.path.isdir(os.path.join(d, "unsloth")) for d in site): return p
     return ""
 
@@ -120,7 +133,7 @@ def make_venv(log=log_stderr):
     except OSError: pass
     # --clear: a half-made environment (an install that failed) is made again, never refused for being there
     steps = [["uv", "venv", "--clear", "--python", PYTHON_VERSION, paths.VENV],
-             ["uv", "pip", "install", "--python", os.path.join(paths.VENV, "bin", "python"), "--require-hashes",
+             ["uv", "pip", "install", "--python", venv_file(), "--require-hashes",
               "-r", REQUIREMENTS]]
     for cmd in steps:
         if subprocess.run(cmd, stdout=sys.stderr).returncode != 0:          # stdout stays free for --json output
@@ -129,22 +142,9 @@ def make_venv(log=log_stderr):
     return bool(venv_python())
 
 
-def lock_path():
-    """The queue's lock file: the worker training a job holds it (run_queue, pipeline.training_lock)."""
-    return os.path.join(paths.JOBS, "worker.lock")
-
-
 def worker_running():
-    """True when a queue worker holds the lock (a job marked running is really training)."""
-    path = lock_path()
-    if not os.path.exists(path): return False
-    with open(path, "a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        fcntl.flock(lock, fcntl.LOCK_UN)
-        return False
+    """True when a worker holds the lock (a job marked running is really training)."""
+    return store.held(paths.WORKER_LOCK)
 
 
 def fail_stale(job):
@@ -168,49 +168,51 @@ def queue(jid):
     return job
 
 
+def spawn_cli(*args):
+    """Run cos-train ARGS in a new session that outlives the caller, with no terminal; returns its Popen."""
+    return cosplat.spawn_detached([sys.executable, "-B", "-m", "ct.cli", *args], cwd=ROOT)
+
+
 def start_worker(detach=True):
     """Run the queue: in a new session that outlives the caller (detach), or here until it is empty."""
     if not detach: return run_queue()
-    subprocess.Popen([sys.executable, "-B", "-m", "ct.cli", "job", "worker"], cwd=ROOT, stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    spawn_cli("job", "worker")
     return 0
 
 
 def run_queue():
     """Work through the queued jobs one at a time; a second worker exits at once (a lock file guards the queue). With
     the queue empty the lock is let go and the queue read once more, so a job queued meanwhile is not left waiting."""
-    os.makedirs(paths.JOBS, mode=0o700, exist_ok=True)
-    lock = open(lock_path(), "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return 0
+    lock = store.try_lock(paths.WORKER_LOCK)
+    if lock is None: return 0
     while True:
         waiting = [j for j in all_jobs() if j["status"] == "queued"]
         if waiting:
-            run_one(waiting[0]["id"])
+            announce(run_one(waiting[0]["id"]))
             continue
-        fcntl.flock(lock, fcntl.LOCK_UN)
+        cosplat.unlock_file(lock)
         if not any(j["status"] == "queued" for j in all_jobs()): return 0
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return 0
+        if not cosplat.lock_file(lock, blocking=False): return 0
+
+
+def announce(job):
+    """Tell the person how a queued job's training went, and the next step."""
+    if job["status"] == "trained":
+        m = job.get("metrics", {})
+        notify("COS training done", f"{job['id']}: {m.get('steps')} steps, loss {m.get('loss')}. Next: {hints.cmd('eval', job['id'])}")
+    else:
+        notify("COS training failed", f"{job['id']}: {job.get('error', 'unknown')[:200]}")
 
 
 def notify(title, body):
-    """A desktop notification (never blocks)."""
-    try:
-        subprocess.Popen(["notify-send", "-a", "COS", title, body], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError:
-        pass
+    """A desktop notification (never blocks): notify-send on Linux, a toast on Windows."""
+    cosplat.notify(title, body)
 
 
-def run_one(jid, trainer=None, announce=True):
-    """Train one queued job: stop the model server, run the trainer under nice, keep the adapter, start the server's
-    profile again and announce the outcome (a desktop notification; announce=False leaves it to the caller, as /train
-    run does). trainer(job_dir, log_file) -> exit code replaces the venv run (tests)."""
+def run_one(jid, trainer=None):
+    """Train one queued job: stop the model server, run the trainer at low priority, keep the adapter and start the server's
+    profile again; returns the job (the caller tells the person). trainer(job_dir, log_file) -> exit code replaces the
+    venv run (tests)."""
     job = load(jid)
     job.update(status="running", started=store.now())
     save(job)
@@ -231,9 +233,10 @@ def run_one(jid, trainer=None, announce=True):
             compile_dir = os.path.join(paths.STATE, "compiled_cache")
             os.makedirs(compile_dir, exist_ok=True)
             env = {**os.environ, "UNSLOTH_COMPILE_LOCATION": compile_dir}
+            argv, extra = cosplat.low_priority([venv_python() or sys.executable, RUNNER, d])
             with open(log_file, "w") as log:
-                code = subprocess.run(["nice", "-n", "10", venv_python() or "python3", RUNNER, d], cwd=d, stdin=subprocess.DEVNULL,
-                                      stdout=log, stderr=subprocess.STDOUT, env=env).returncode
+                code = subprocess.run(argv, cwd=d, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                      env=env, **extra).returncode
     except Exception as e:                                         # a crashed trainer fails the job and still restarts the server
         code = 1
         exception_error = f"{type(e).__name__}: {e}"
@@ -253,11 +256,8 @@ def run_one(jid, trainer=None, announce=True):
         shutil.copyfile(adapter_from_trainer, adapter)
         job.update(status="trained", adapter=adapter, finished=store.now(),
                    metrics={k: result.get(k) for k in ("steps", "seconds_per_step", "peak_vram_mib", "loss", "max_seq_length")})
-        if announce: notify("COS training done", f"{jid}: {result.get('steps')} steps, loss {result.get('loss')}. "
-                            f"Next: {hints.cmd('eval', jid)}")
     else:
         job.update(status="failed", error=result.get("error", "unknown"), finished=store.now())
-        if announce: notify("COS training failed", f"{jid}: {job['error'][:200]}")
     save(job)
     return job
 

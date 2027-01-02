@@ -17,6 +17,8 @@ not run and not required, and the report lists it under "skipped".
 """
 import json, os, re, subprocess, tempfile
 
+import cosplat
+
 from . import cos_run, jobs, lint, options, paths, rules, server, store
 
 THRESHOLDS = {"min_win_rate": 0.55, "refusal_tolerance": 1, "max_kl": 0.10, "capability_tolerance": 1}
@@ -93,7 +95,7 @@ def refusals(system, chat=server.chat):
 def kl_divergence(model, adapter, run=subprocess.run):
     """Mean KL divergence of the candidate (model + adapter) from the model on everyday text, by llama-perplexity: the
     base's logits are saved first, then compared. The model server must be stopped (one model on the GPU)."""
-    exe = os.path.join(server.llama_dir(), "llama-perplexity")
+    exe = os.path.join(server.llama_dir(), cosplat.exe("llama-perplexity"))
     if not os.access(exe, os.X_OK): return {"kl": None, "error": f"no {exe}"}
     env = {**os.environ, "LD_LIBRARY_PATH": server.llama_dir()}
     common = ["-f", os.path.join(paths.DATA, "kl_text.txt"), "-c", "128", "-ngl", "999", "-b", "128"]

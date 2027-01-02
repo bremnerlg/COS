@@ -1,6 +1,8 @@
 """Append-only JSON-lines files: training's state is a log of records, never rewritten in place except to forget one."""
 import json, os, time
 
+import cosplat
+
 
 def read(path):
     """The records in a JSON-lines file, oldest first; a line that is not JSON is skipped, a missing file is empty."""
@@ -32,6 +34,25 @@ def rewrite(path, records):
     with open(tmp, "w", encoding="utf8") as f:
         for r in records: f.write(json.dumps(r, ensure_ascii=False) + "\n")
     os.replace(tmp, path)
+
+
+def try_lock(path):
+    """Take the exclusive lock file PATH without waiting: the open file holding it (the lock is let go when it closes,
+    also when the process dies), or None when another process holds it."""
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    f = open(path, "a")
+    if cosplat.lock_file(f, blocking=False): return f
+    f.close()
+    return None
+
+
+def held(path):
+    """True while another process holds the lock file PATH (try_lock)."""
+    if not os.path.exists(path): return False
+    f = try_lock(path)
+    if f is None: return True
+    f.close()
+    return False
 
 
 def now():

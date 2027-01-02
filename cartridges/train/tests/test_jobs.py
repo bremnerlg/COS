@@ -17,7 +17,9 @@ class Jobs(TrainCase):
         self.assertTrue(set(jobs.RESIDUAL_WRITERS) <= set(jobs.recipe("abl", "sft", direction="r.pt")["target_modules"]))
         self.assertTrue(set(jobs.RESIDUAL_WRITERS) <= set(jobs.recipe("core", "sft")["target_modules"]))
         r = jobs.recipe("abl", "dpo", rank=16)
-        self.assertEqual((r["rank"], r["alpha"], r["learning_rate"]), (16, 16, 5e-6))
+        self.assertEqual((r["rank"], r["alpha"], r["learning_rate"], r["epochs"]), (16, 16, jobs.LEARNING_RATE, jobs.EPOCHS))
+        self.assertEqual(r["loss_type"], ["sigmoid", "sft"])                 # DPO also learns to write the chosen reply
+        self.assertNotIn("loss_type", jobs.recipe("abl", "sft"))
 
     def test_a_job_needs_its_datasets_slot_records_and_base_model(self):
         ds = self.make_dataset()
@@ -34,9 +36,13 @@ class Jobs(TrainCase):
         self.assertFalse(os.path.exists(os.path.join(paths.JOBS, "job-1")))
         direction = os.path.join(self.tmp, "direction.pt")
         with open(direction, "wb") as f: f.write(b"direction")
-        rel = os.path.relpath(direction)
-        j = jobs.create("abl", "sft", ds, direction=rel)
-        self.assertEqual(j["recipe"]["direction"], os.path.abspath(rel))
+        cwd = os.getcwd()
+        os.chdir(self.tmp)                                                   # a relative path (on the temp folder's drive)
+        try:
+            j = jobs.create("abl", "sft", ds, direction="direction.pt")
+        finally:
+            os.chdir(cwd)
+        self.assertTrue(os.path.samefile(j["recipe"]["direction"], direction))
         self.assertTrue(os.path.isabs(j["recipe"]["direction"]))
 
     def test_create_rejects_invalid_methods_targets_rows_and_recipe_values(self):
@@ -226,7 +232,7 @@ class Jobs(TrainCase):
         self.assertEqual((entry["bytes"], entry["sha256"]), (len(data["dataset/dpo.jsonl"]), hashlib.sha256(data["dataset/dpo.jsonl"]).hexdigest()))
 
     def test_venv_python_requires_a_ready_marker_or_legacy_packages_and_make_venv_marks_it(self):
-        py = os.path.join(paths.VENV, "bin", "python")
+        py = jobs.venv_file()
         os.makedirs(os.path.dirname(py)); open(py, "w").close(); os.chmod(py, 0o755)
         self.assertEqual(jobs.venv_python(), "")                            # python exists but packages are unfinished
         site = os.path.join(paths.VENV, "lib", "python3.12", "site-packages")
@@ -248,10 +254,10 @@ class Jobs(TrainCase):
         self.assertTrue(os.path.exists(marker))
 
     def test_a_second_worker_leaves_the_queue_to_the_first(self):
-        import fcntl
+        import cosplat
         os.makedirs(paths.JOBS, exist_ok=True)
-        lock = open(os.path.join(paths.JOBS, "worker.lock"), "w")
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock = open(paths.WORKER_LOCK, "w")
+        cosplat.lock_file(lock, blocking=False)
         ds = self.make_dataset()
         j = jobs.create("abl", "sft", ds); jobs.queue(j["id"])
         self.assertEqual(jobs.run_queue(), 0)
@@ -259,11 +265,11 @@ class Jobs(TrainCase):
         lock.close()
 
     def test_a_job_left_running_by_a_dead_worker_runs_again_but_not_while_a_worker_trains(self):
-        import fcntl
+        import cosplat
         ds = self.make_dataset()
         j = jobs.create("abl", "sft", ds); j["status"] = "running"; jobs.save(j)
-        lock = open(os.path.join(paths.JOBS, "worker.lock"), "w")
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock = open(paths.WORKER_LOCK, "w")
+        cosplat.lock_file(lock, blocking=False)
         with self.assertRaises(ValueError): jobs.queue(j["id"])                  # a live worker: it is training
         self.assertEqual(jobs.load(j["id"])["status"], "running")
         lock.close()

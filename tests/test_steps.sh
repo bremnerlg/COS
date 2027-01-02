@@ -80,8 +80,9 @@ t_release_pi_agent_leaves_the_users_pi_without_cos() { setup_cfg; local a="$HOME
   release_pi_agent 2>/dev/null; eq "$(cat "$a/AGENTS.md")" "Address me as Sir."
   printf '<!-- encyclopidia:begin -->\nold\n<!-- encyclopidia:end -->\n' >"$a/AGENTS.md"; release_pi_agent 2>/dev/null; [ ! -e "$a/AGENTS.md" ]
   ENCY_DRY_RUN=1; old_pi_agent; has "$(release_pi_agent 2>&1)" "[dry-run] take COS out"; [ -e "$a/extensions/cartridges.ts" ]; }
-t_step_python() { setup_cfg; ENCY_DRY_RUN=1; out=$(step_python 2>&1); has "$out" "python3 -m venv"; has "$out" "--require-hashes -r"
-  python_ok python3; PYTHON_MIN=99.0; fails python_ok python3; has "$(step_python 2>&1)" "Python 99.0 or newer"; }
+t_step_python() { setup_cfg; ENCY_DRY_RUN=1; local py; py=$(venv_python_cmd); python_ok "$py"
+  out=$(step_python 2>&1); has "$out" "$py -m venv"; has "$out" "--require-hashes -r"
+  PYTHON_MIN=99.0; fails python_ok python3; fails venv_python_cmd; has "$(step_python 2>&1)" "Python 99.0 or newer"; }
 
 # the lock pins the Pi that versions.env names, and installs into DIR with DIR/bin/pi starting it; a Pi from before
 # the lock (DIR/lib) goes

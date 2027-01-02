@@ -17,9 +17,12 @@ run made: its dataset, job, adapter and evaluation are deleted (a SIGTERM while 
 until run.json names it, cancel_deferred, and a worker that finds its run cancelled before it began exits). The approved
 examples and proposals stay, so the next run does not ask again. A worker that does not stop in time, or is gone, is
 killed and cancel cleans up after it from run.json. The model server is never in the worker's process group
-(server.qwen starts it in a session of its own), so killing the worker leaves a server it restarted running.
+(server.qwen starts it in a session of its own), so killing the worker leaves a server it restarted running. Windows
+has no signal to send another process: there cancel ends the worker at once and cleans up after it from run.json.
 """
-import contextlib, fcntl, json, os, shutil, signal, subprocess, sys, time
+import contextlib, json, os, shutil, signal, subprocess, sys, time
+
+import cosplat
 
 from . import dataset, deploy, evalgate, feedback, hints, jobs, options, paths, server, store, synth
 
@@ -85,13 +88,7 @@ def alive(run):
     """True when the run's worker is still running: its process exists and, where /proc shows it, runs this run (a
     process id reused by another program, or a finished worker left as a zombie, is not the worker)."""
     pid = worker_pid(run)
-    if pid <= 0: return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+    if not cosplat.pid_alive(pid): return False
     try:
         with open(f"/proc/{pid}/cmdline", "rb") as f:
             cmdline = f.read().decode("utf8", "replace").split("\0")
@@ -161,8 +158,8 @@ def start(slot, worker=None):
         return load(rid)
     try:
         with open(os.path.join(run_dir(rid), LOG_FILE), "a") as log:
-            p = subprocess.Popen([sys.executable, "-B", "-m", WORKER_MODULE, "run", "worker", rid], cwd=jobs.ROOT,
-                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            p = cosplat.spawn_detached([sys.executable, "-B", "-m", WORKER_MODULE, "run", "worker", rid], cwd=jobs.ROOT,
+                                       stdout=log, stderr=subprocess.STDOUT)
     except OSError as e:                                             # no worker: the run must not look as if it were starting
         run.update(stage=FAILED, outcome=f"Failed to start: {e}", finished=store.now())
         save(run)
@@ -176,22 +173,20 @@ def start(slot, worker=None):
 def training_lock():
     """Hold the training queue's lock while the run trains, so a job started from a terminal waits its turn and a job
     left running is known to be stale (jobs.fail_stale). RuntimeError when another worker trains now."""
-    os.makedirs(paths.JOBS, mode=0o700, exist_ok=True)
-    with open(jobs.lock_path(), "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RuntimeError("another training job is running (cos-train job list)")
-        try:
-            yield
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+    lock = store.try_lock(paths.WORKER_LOCK)
+    if lock is None: raise RuntimeError("another training job is running (cos-train job list)")
+    with lock:
+        yield
 
 
 @contextlib.contextmanager
 def cancel_deferred():
     """Hold back a SIGTERM while a step makes a dataset or a job and the run records it: a cancel then arrives after
-    run.json names what the step made, so cleanup removes it."""
+    run.json names what the step made, so cleanup removes it. Windows has no signal mask: there cancel ends the worker at
+    once (stop_worker) and cleans up from run.json itself."""
+    if cosplat.WINDOWS:
+        yield
+        return
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     try:
         yield
@@ -243,7 +238,7 @@ def worker(rid, trainer=None, evaluate=None):
             save(run)
         update(detail=f"{job['id']}, {method} on {counts[method]} {'pairs' if method == 'dpo' else 'examples'}")
         with training_lock():
-            job = jobs.run_one(job["id"], trainer=trainer, announce=False)
+            job = jobs.run_one(job["id"], trainer=trainer)
         if job["status"] != "trained": raise RuntimeError(f"training {job['id']} failed: {job.get('error', 'unknown')}")
         update(done=run["done"] + ["train"])
 
@@ -300,6 +295,15 @@ def cleanup(run):
     restore_server(run)
 
 
+def stop_worker(pid, force=False):
+    """Ask the run's worker to stop (SIGTERM to its process group, so the trainer it runs stops too), or kill the group
+    (force). Windows: the worker process is ended at once either way (cosplat.terminate), and cancel cleans up."""
+    if cosplat.WINDOWS:
+        cosplat.terminate(pid, force)
+        return
+    with contextlib.suppress(ProcessLookupError): os.killpg(pid, signal.SIGKILL if force else signal.SIGTERM)
+
+
 def cancel(wait_s=CANCEL_WAIT_S):
     """Stop the run that is going and undo what it made (see the module's docstring). Returns its final state.
     ValueError when no run is going."""
@@ -307,12 +311,12 @@ def cancel(wait_s=CANCEL_WAIT_S):
     if not run or run["stage"] not in ACTIVE: raise ValueError(f"no run is going ({hints.cmd('train')} starts one)")
     pid = worker_pid(run)
     if alive(run):
-        with contextlib.suppress(ProcessLookupError): os.killpg(pid, signal.SIGTERM)
+        stop_worker(pid)
         deadline = time.time() + wait_s
         while time.time() < deadline and alive(run) and load(run["id"])["stage"] != CANCELLED:
             time.sleep(POLL_S)
         if alive(run) and load(run["id"])["stage"] != CANCELLED:
-            with contextlib.suppress(ProcessLookupError): os.killpg(pid, signal.SIGKILL)
+            stop_worker(pid, force=True)
     run = load(run["id"])
     if run["stage"] != CANCELLED:                                    # the worker was gone or did not stop: clean up for it
         cleanup(run)

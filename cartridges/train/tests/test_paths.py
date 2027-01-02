@@ -9,7 +9,7 @@ class Paths(unittest.TestCase):
         out = subprocess.check_output([sys.executable, "-c",
                                        "from ct import paths; print(paths.PROFILE_STATE); print(paths.LIVE_PORT)"],
                                       cwd=repo, env=env, text=True)
-        self.assertEqual(out.splitlines(), ["/tmp/cos-xdg-state-test/qwen-server/profile", "12345"])
+        self.assertEqual(out.splitlines(), [os.path.join("/tmp/cos-xdg-state-test", "qwen-server", "profile"), "12345"])
 
 
 if __name__ == "__main__":

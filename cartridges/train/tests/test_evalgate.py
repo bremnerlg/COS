@@ -4,6 +4,7 @@ import json, os, subprocess, types
 from unittest import mock
 
 from ct import evalgate, jobs, paths, server
+import cosplat  # noqa: E402 (ct puts cartridges/lib on the path)
 from tests.base import TrainCase
 
 GOOD = {"preference": {"win_rate": 0.7, "n": 5}, "refusals": {"base": 2, "candidate": 2, "asked": 60},
@@ -62,7 +63,7 @@ class Gate(TrainCase):
 
     def test_kl_saves_the_base_logits_then_compares_the_candidate(self):
         d = os.path.join(self.tmp, "llama"); os.makedirs(d)
-        exe = os.path.join(d, "llama-perplexity"); open(exe, "w").write("#!/bin/sh\n"); os.chmod(exe, 0o755)
+        exe = os.path.join(d, cosplat.exe("llama-perplexity")); open(exe, "w").write("#!/bin/sh\n"); os.chmod(exe, 0o755)
         with open(paths.ENV_FILE, "w") as f: f.write(f'LLAMA_DIR="{d}"\n')
         calls = []
         def run(argv, **kw):
@@ -116,7 +117,7 @@ class Gate(TrainCase):
             with open(paths.ENV_FILE, "w") as f: f.write(f'LLAMA_DIR="{self.tmp}/none"\n')
             self.assertIn("no ", evalgate.kl_divergence(self.model, "/a.gguf", run=lambda *a, **k: None)["error"])
             d = os.path.join(self.tmp, "llama"); os.makedirs(d)
-            exe = os.path.join(d, "llama-perplexity"); open(exe, "w").write("#!/bin/sh\n"); os.chmod(exe, 0o755)
+            exe = os.path.join(d, cosplat.exe("llama-perplexity")); open(exe, "w").write("#!/bin/sh\n"); os.chmod(exe, 0o755)
             with open(paths.ENV_FILE, "w") as f: f.write(f'LLAMA_DIR="{d}"\n')
             bad = lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr="boom")
             self.assertIn("boom", evalgate.kl_divergence(self.model, "/a.gguf", run=bad)["error"])

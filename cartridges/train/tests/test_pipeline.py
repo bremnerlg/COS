@@ -1,10 +1,11 @@
 """pipeline: /train run's background run: the plan before it starts, the stages it works through with the real dataset,
 jobs and deploy code (a fake trainer and evaluation), its status, and cancelling it part-way, from a live worker and
 after a dead one. A run never tests, turns on or retires a rule (rules are /pref's)."""
-import json, os, subprocess, time
+import json, os, signal, subprocess, sys, time, unittest
 from unittest import mock
 
-from ct import deploy, jobs, paths, pipeline, rules, server, store, synth
+from ct import deploy, jobs, paths, pipeline, rules, server, store, synth   # ct puts cosplat on the path
+import cosplat
 from tests.base import TrainCase
 
 EXAMPLES = 24                 # good records in separate conversations: enough to train, with one held back
@@ -149,6 +150,7 @@ class Pipeline(TrainCase):
     def test_cancel_with_nothing_going_is_an_error(self):
         with self.assertRaises(ValueError): pipeline.cancel()
 
+    @unittest.skipIf(cosplat.WINDOWS, "the worker is forked into a session of its own (Linux); Windows ends it at once")
     def test_cancelling_a_training_run_restores_the_server_and_removes_what_it_made(self):
         self.enough_feedback()
         rules.propose("Give units.")
@@ -193,7 +195,7 @@ class Pipeline(TrainCase):
         run = pipeline.load(rid)
         run.update(stage="eval", artifacts={"activated_rules": [], "dataset": "ds-1", "job": "job-1"})
         pipeline.save(run)
-        gone = subprocess.Popen(["true"]); gone.wait()                  # a process id that no longer runs
+        gone = subprocess.Popen([sys.executable, "-c", ""]); gone.wait()  # a process id that no longer runs
         with open(os.path.join(pipeline.run_dir(rid), pipeline.PID_FILE), "w") as f: f.write(f"{gone.pid}\n")
         with open(paths.PROFILE_STATE, "w") as f: f.write("cand-job-1\n")  # the evaluation's candidate was left running
         run = pipeline.cancel(wait_s=1)
@@ -217,6 +219,33 @@ class Pipeline(TrainCase):
         run = pipeline.latest()
         self.assertEqual((run["stage"], run["outcome"]), ("failed", "Failed to start: denied"))
         self.assertIsNone(pipeline.active())
+
+    def test_stopping_the_worker_signals_its_group_on_linux_and_ends_the_process_on_windows(self):
+        with mock.patch.object(cosplat, "WINDOWS", False), mock.patch.object(pipeline.os, "killpg", create=True) as killpg:
+            pipeline.stop_worker(4321)
+            pipeline.stop_worker(4321, force=True)
+        self.assertEqual(killpg.call_args_list, [mock.call(4321, signal.SIGTERM), mock.call(4321, signal.SIGKILL)])
+        with mock.patch.object(cosplat, "WINDOWS", True), mock.patch.object(cosplat, "terminate") as terminate:
+            pipeline.stop_worker(4321)
+            pipeline.stop_worker(4321, force=True)
+        self.assertEqual(terminate.call_args_list, [mock.call(4321, False), mock.call(4321, True)])
+
+    def test_a_deferred_cancel_needs_no_signal_mask_on_windows(self):
+        with mock.patch.object(cosplat, "WINDOWS", True), \
+                mock.patch.object(pipeline.signal, "pthread_sigmask", create=True) as mask:
+            with pipeline.cancel_deferred(): ran = True
+        self.assertTrue(ran)
+        mask.assert_not_called()
+
+    def test_the_training_lock_refuses_while_another_worker_trains_and_is_let_go_after(self):
+        other = store.try_lock(paths.WORKER_LOCK)                      # a queue worker training now
+        self.addCleanup(other.close)
+        with self.assertRaisesRegex(RuntimeError, "another training job is running"):
+            with pipeline.training_lock(): pass
+        other.close()
+        with pipeline.training_lock():
+            self.assertTrue(jobs.worker_running())                    # a job marked running is really training
+        self.assertFalse(store.held(paths.WORKER_LOCK))                # let go when the run's training ends
 
     def test_a_second_run_is_refused_while_one_is_going(self):
         rid = pipeline.start("abl", worker=lambda rid: None)["id"]
