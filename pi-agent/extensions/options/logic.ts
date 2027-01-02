@@ -6,7 +6,8 @@
  * command typed while settings commands are off. Other extensions offer their pages on PAGE_EVENT at session start,
  * and their commands ask for them on OPEN_EVENT;
  * a change made anywhere is announced on SETTING_EVENT, and the bar is redrawn.
- * Outside the TUI only /options is there: it shows the same pages in Pi's select dialog.
+ * Outside the TUI only /options is there: it shows the same pages in Pi's select dialog. COS started with
+ * COS_OPTIONS_PAGE=ID (OPEN_ENV) opens Options at that page.
  */
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -27,6 +28,9 @@ export const MODE_EVENT = "cos:mode";
 export const WIDGET = "cos-options";
 /** Marks that the bar has been used once, so its first-run hint is no longer shown. */
 export const USED_FILE = process.env.COS_OPTIONS_USED_FILE || join(homedir(), ".local/state/cos/options-used");
+/** The environment variable that opens Options at a page when COS starts (the COS panel on the desktop starts COS
+ *  so for the pages only the terminal has, such as the Hugging Face browser). */
+export const OPEN_ENV = "COS_OPTIONS_PAGE";
 /** The shortcut that opens Options from anywhere. */
 export const SHORTCUT = "alt+o";
 /** The extension's words. */
@@ -163,10 +167,15 @@ export function wire(pi: Pi, options: WireOptions = {}): void {
     ctx.ui.setEditorComponent((tui: any, theme: any, keybindings: any) => {
       bindings = keybindings;
       syncPiKeys();
-      return new CosEditor(tui, theme, keybindings, { bar, keyMode, onCommand });
+      const busy = () => { try { return ctxNow?.isIdle?.() === false; } catch { return false; } };
+      return new CosEditor(tui, theme, keybindings, { bar, keyMode, onCommand, busy });
     });
     ctx.ui.addAutocompleteProvider((current: any) => hidingSettings(current, () => !get("interface.slashSettings", from)));
     showBar(ctx);
+    // asked for a page: opened once, and the variable dropped so what COS starts does not open it again
+    const page = process.env[OPEN_ENV];
+    delete process.env[OPEN_ENV];
+    if (page) void open(ctx, page);
   });
   pi.on("model_select", async () => { redrawNow(); });
 

@@ -45,8 +45,17 @@ With it off, typing one of them opens its Options page. The other slash commands
 | Mode | At the prompt | In menus (Options, Hugging Face, the review pager) |
 |---|---|---|
 | Standard | Pi's keys: arrows and the readline basics (Ctrl+A/E/B/F/K/U/W/Y, Alt+B/F/D/Y) | ↑↓ move, PgUp/PgDn, Home/End, Enter or Space open, ← or Esc back; typing searches |
-| Emacs | adds Ctrl+P/N (a line, then history; in this mode they do not cycle models), Ctrl+T, Alt+T, Alt+U/L/C, Ctrl+_ (undo), Alt+< Alt+>, Ctrl+G | adds Ctrl+N/P, Ctrl+V/Alt+V, Alt+< Alt+>, Ctrl+F open, Ctrl+B back, Ctrl+S next match, Ctrl+G |
+| Emacs | adds Ctrl+P/N (a line, then history), Ctrl+T, Alt+T, Alt+U/L/C, Ctrl+_ (undo), Alt+< Alt+>, Ctrl+G (closes the completion menu, or stops the reply being written) | adds Ctrl+N/P, Ctrl+V/Alt+V, Alt+< Alt+>, Ctrl+F open, Ctrl+B back, Ctrl+S next match, Ctrl+G |
 | Vim | starts in INSERT; Esc for NORMAL: h j k l, w b e W B E, 0 ^ $, gg G, f F t T ; ,, d c y with moves and text objects, dd cc yy, x X r ~ D C Y s S p P J, u, Ctrl+R, ., counts, i I a A o O; j on the last line reaches the Options bar | adds j/k, l open, h back, gg/G, Ctrl+D/U, / search, n/N next and previous match, q closes |
+
+On the Options bar, Emacs adds Ctrl+B/F to choose and Ctrl+P or Ctrl+G to go back; Vim adds h/l and k. While a reply is
+being written, one Esc stops it in either Vim mode (the mode stays), and Ctrl+G stops it in Emacs mode. The review
+pager takes Ctrl+V/Alt+V, Ctrl+D/U, g/G, j/k, Ctrl+G and q in every mode.
+
+The Emacs prompt keys take Ctrl+P, Ctrl+T and Ctrl+G before Pi sees them, so in Emacs mode Pi's actions on those keys
+have a second key: **Alt+M** and **Shift+Alt+M** cycle models (Ctrl+P), **Alt+H** shows or hides thinking (Ctrl+T),
+**Alt+E** opens the external editor (Ctrl+G). COS adds them to `keybindings.json` in its Pi folder, and takes them out
+again when the mode changes.
 
 ## Commands inside COS
 
@@ -149,7 +158,8 @@ See [docs/DESKTOP.md](DESKTOP.md) for the full list.
 | **Ctrl+L** | Pick an assistant (same as `/model`). |
 | **Alt+V** | Start or finish dictation. |
 | **Alt+S** | Stop speaking, cancel dictation, or leave conversation mode. |
-| **Esc** | Stop the current operation/voice. |
+| **Esc** | Stop the current operation/voice (in Vim mode too: one Esc while a reply is written). |
+| **Alt+O** | Open Options. |
 | **Ctrl+D** or **Ctrl+C** twice | Quit COS. |
 
 ### In the COS panel
@@ -161,11 +171,13 @@ See [docs/DESKTOP.md](DESKTOP.md) for the full list.
 | **SUPER+ALT+R** | Open the panel with text read from a dragged screen region. |
 | **Enter** | Send a request; on an answer, start a new question or follow-up. |
 | **Esc** | Stop the answer being written; otherwise close. |
-| **Ctrl+N** | Start a new conversation. |
+| **Alt+N** or **Ctrl+N** | Start a new conversation (Alt+N in Emacs mode). |
 | **Ctrl+C** | Copy the answer. |
-| **Ctrl+T** | Continue the conversation in a terminal (`cos --session FILE`). |
-| **Ctrl+B** | Research the typed question in the background. |
-| **Ctrl+G / Ctrl+X** | Rate COS's answer good/bad (`/train good` / `/train bad`). |
+| **Ctrl+T** | On an answer, continue the conversation in a terminal (`cos --session FILE`). |
+| **Alt+Enter** | Research the typed question in the background. |
+| **Ctrl+G / Ctrl+X** | Rate COS's answer good/bad (`/train good` / `/train bad`); **Alt+G / Alt+X** in Emacs mode, where Ctrl+G closes. |
+| **PgUp/PgDn**, **Home/End** | Move through a long answer (and each key mode's own keys: [the panel's keys](DESKTOP.md#without-a-terminal-the-cos-panel)). |
+| **↓**, **Alt+O** | The Options bar under the question, and the Options panel. |
 | **Y / N** | Answer a confirmation prompt. |
 
 ### In `cos tour`

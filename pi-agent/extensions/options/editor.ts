@@ -3,7 +3,8 @@
  *  - The Options bar: ↓ on the prompt's last line, with no completion menu open and history not being browsed, gives
  *    the keyboard to the bar (bar.ts) until it is left (↑, Esc, Enter on an entry, or a key to type).
  *  - The key mode (the interface.keys setting): Emacs' extra keys (emacs.ts) or Vim's NORMAL and INSERT modes
- *    (vim.ts), applied to Pi's editor. Vim's mode shows in the prompt's bottom border.
+ *    (vim.ts), applied to Pi's editor. Vim's mode shows in the prompt's bottom border. While a reply is being written,
+ *    Esc stops it at once in either Vim mode, and so does Emacs' Ctrl+G (keyboard-quit).
  *  - Settings commands: Enter on a slash command asks onCommand first, which opens its Options page instead while
  *    "Use / commands for settings changes?" is off (commands.ts decides which commands those are).
  * Pasted text (a bracketed paste) always goes to Pi's editor as text, in every mode.
@@ -30,6 +31,8 @@ export type EditorHooks = {
   keyMode: () => KeyMode;
   /** A slash command about to be submitted: true when COS took it (opened its Options page), false to submit it. */
   onCommand: (text: string) => boolean;
+  /** Whether a reply is being written (Esc in Vim's INSERT and Emacs' Ctrl+G then interrupt it at once). */
+  busy?: () => boolean;
 };
 
 /** Pi's editor with the Options bar, the key modes and the settings commands. */
@@ -114,7 +117,7 @@ export class CosEditor extends CustomEditor {
   handleInput(data: string): void {
     const mode = this.hooks.keyMode();
     if (this.hooks.bar.focused) {
-      const r = barKey(this.hooks.bar, data, mode === "vim");
+      const r = barKey(this.hooks.bar, data, mode);
       this.hooks.bar.redraw();
       if (r !== "type") return;
     }
@@ -137,7 +140,8 @@ export class CosEditor extends CustomEditor {
       if (step) {
         if (step.buffer) this.setBuffer(step.buffer);
         if (step.undo) this.undoOnce();
-        if (step.cancel && this.isShowingAutocomplete()) super.handleInput(ESC);
+        // Ctrl+G, Emacs' keyboard-quit: closes the completion menu, or stops the reply being written (as Esc does)
+        if (step.cancel && (this.isShowingAutocomplete() || this.hooks.busy?.())) super.handleInput(ESC);
         if (step.send) this.handleInput(step.send);
         return;
       }
@@ -153,6 +157,8 @@ export class CosEditor extends CustomEditor {
   private vimInput(data: string): void {
     // an open completion menu keeps its keys (↑ ↓ Tab Enter Esc) in INSERT
     if (this.vim.mode === "insert" && this.isShowingAutocomplete() && !matchesKey(data, "escape")) { super.handleInput(data); return; }
+    // while a reply is being written, Esc stops it at once, in INSERT too (the mode stays)
+    if (matchesKey(data, "escape") && !this.isShowingAutocomplete() && this.hooks.busy?.()) { super.handleInput(data); return; }
     if (matchesKey(data, "down") && this.downToBar()) { this.focusBar(); return; }
     const step = vimKey(this.vim, this.buffer(), data);
     this.vim = step.state;

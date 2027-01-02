@@ -171,6 +171,22 @@ head of a prompt make it reread the whole conversation:
   its SFT example), so no adapter learns a length; `ct/synth.py` writes its examples within `LENGTH_SHARE`.
 - Tuned profiles are per-name and shared across slots; `rollback` restores the previous default/profile and job status.
 
+### Editing keys, in the terminal and the panel
+
+- The prompt's Emacs and Vim keys are `options/emacs.ts` and `options/vim.ts`, pure engines over the lines and the
+  cursor. `CosEditor` (`options/editor.ts`) runs them before Pi's own handling, so a key an engine takes never reaches
+  Pi's app actions or extension shortcuts. A key Pi needs is either left alone by the engines or given a second key:
+  `options/pikeys.ts` adds Emacs mode's Alt+M, Shift+Alt+M, Alt+H and Alt+E for the Pi actions on Ctrl+P, Ctrl+T and
+  Ctrl+G, and removes only what it added (`~/.config/cos/keys-added.json`). While a reply is written (`ctx.isIdle()`),
+  Esc goes straight to Pi in Vim's INSERT and Emacs' Ctrl+G stops the reply.
+- The COS panel runs the same engines: `cartridges/desktop/panel-keys.mjs` makes `panel/EditKeys.js` from `vim.ts` and
+  `emacs.ts` (types stripped, object spread written as `Object.assign`, checked for what the shell's JavaScript lacks).
+  Run `node cartridges/desktop/panel-keys.mjs` after changing either engine; `tests/desktop_panel_keys.test.ts` fails
+  while `EditKeys.js` is out of date. `panel/PanelKeys.js` applies the engines' steps as `editor.ts` does and holds the
+  answer's keys (`resultKey`); `panel/PanelOptions.js` is the panel's `menu.ts` and `bar.ts`.
+- A key that records something (the panel's rating keys, `/train good` and `/train bad`) is never a key a mode uses to
+  cancel: Emacs mode rates with Alt+G and Alt+X, and its Ctrl+G closes.
+
 ### Extension UI and safety
 
 - Destructive/stopping operations (`rule_activate`, `job_run`, `deploy`, `rollback`, Colab bundles) ask through

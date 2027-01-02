@@ -117,7 +117,7 @@ export function settingRow(s: Setting, ctx: any, deps: Deps): Row | undefined {
     const text: string | undefined = await ctx.ui.input(WORDS.numberPrompt(s), shown);
     if (text === undefined) return;
     const t = text.trim();
-    if (!t) { save(null); return; }
+    if (!t) { save(null); return; }                                  // empty: none, or the default (settings.ts set)
     if (s.type === "number") {
       const n = Number(t);
       if (!Number.isFinite(n)) { ctx.ui.notify(WORDS.notNumber(t), "warning"); return; }

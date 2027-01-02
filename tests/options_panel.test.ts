@@ -89,6 +89,17 @@ test("a number is asked for and checked; empty gives back the mode's own", async
   assert.equal(row().value, "the mode's own");
 });
 
+test("an empty number whose default is a value puts the default back (the prompt says so)", async () => {
+  const from = fresh(), h = harness(["40", ""]);
+  const row = () => panel.settingRow(setting("models.speedTarget"), h.ctx, deps(h, from));
+  await row().run();
+  assert.deepEqual([row().value, row().changed], ["40", true]);
+  await row().run();
+  assert.deepEqual([row().value, row().changed], ["20", false]);
+  assert.equal(h.notes.length, 0);                                       // nothing refused
+  assert.deepEqual(h.emitted.map(([c, v]) => [c, v.id, v.value]).at(-1), ["cos:setting", "models.speedTarget", 20]);
+});
+
 test("a setting an environment variable decides is shown locked, naming the variable", () => {
   const from = { ...fresh(), env: { CART_DOCTRINE: "0" } }, h = harness();
   const row = panel.settingRow(setting("interface.notes"), h.ctx, deps(h, from));
@@ -194,11 +205,20 @@ test("the slash menu without settings commands: names hidden, settings words of 
   assert.equal(calls.length, 1);
 });
 
+/** What Emacs mode adds to Pi's bindings besides the dialogs' Ctrl+P/N: second keys for the Pi actions the prompt's
+ *  Emacs keys take (Ctrl+P models, Ctrl+T thinking, Ctrl+G the external editor). */
+const EMACS_APP = {
+  "app.model.cycleForward": ["ctrl+p", "alt+m"], "app.model.cycleBackward": ["shift+ctrl+p", "shift+alt+m"],
+  "app.thinking.toggle": ["ctrl+t", "alt+h"], "app.editor.external": ["ctrl+g", "alt+e"],
+};
+
 test("Pi's own dialogs get Ctrl+N/P in Emacs and Vim; Standard takes out only what COS added; the person's keys stay", async () => {
   const pikeys: any = await import(join(repo, "pi-agent/extensions/options/pikeys.ts"));
   const keys = join(dir, "keybindings.json"), added = join(dir, "keys-added.json");
   const read = (f: string) => (existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : undefined);
   assert.equal(pikeys.applyPiKeys("emacs", keys, added), true);
+  assert.deepEqual(read(keys), { "tui.select.up": ["up", "ctrl+p"], "tui.select.down": ["down", "ctrl+n"], ...EMACS_APP });
+  assert.equal(pikeys.applyPiKeys("vim", keys, added), true);              // Vim has the dialogs' keys only
   assert.deepEqual(read(keys), { "tui.select.up": ["up", "ctrl+p"], "tui.select.down": ["down", "ctrl+n"] });
   assert.equal(pikeys.applyPiKeys("vim", keys, added), false);             // the same keys: Pi has nothing to reload
   assert.equal(pikeys.applyPiKeys("standard", keys, added), true);
@@ -206,7 +226,7 @@ test("Pi's own dialogs get Ctrl+N/P in Emacs and Vim; Standard takes out only wh
   assert.equal(read(added), undefined);
   writeFileSync(keys, JSON.stringify({ "tui.select.up": ["up", "k"], "app.thinking.cycle": "ctrl+y" }));
   pikeys.applyPiKeys("emacs", keys, added);
-  assert.deepEqual(read(keys), { "tui.select.up": ["up", "k", "ctrl+p"], "app.thinking.cycle": "ctrl+y", "tui.select.down": ["down", "ctrl+n"] });
+  assert.deepEqual(read(keys), { "tui.select.up": ["up", "k", "ctrl+p"], "app.thinking.cycle": "ctrl+y", "tui.select.down": ["down", "ctrl+n"], ...EMACS_APP });
   pikeys.applyPiKeys("standard", keys, added);
   assert.deepEqual(read(keys), { "tui.select.up": ["up", "k"], "app.thinking.cycle": "ctrl+y" });
   writeFileSync(keys, JSON.stringify({ "tui.select.up": ["up", "ctrl+p"] }));   // the person's own Ctrl+P
@@ -297,4 +317,15 @@ test("outside the TUI, /options shows the same pages in Pi's select dialog", { s
   const titles: string[] = [];
   await w.cmds.get("options").handler("", { mode: "rpc", ui: { select: async (t: string, o: string[]) => { titles.push(`${t}: ${o.join(", ")}`); return undefined; }, notify: () => undefined } });
   assert.match(titles[0], /^Options: Assistant & modes, Lookup & sources, Models & server, Training & evaluation, Memory & keepsakes, Interface, Reset everything$/);
+});
+
+test("COS started with COS_OPTIONS_PAGE opens Options at that page once (the desktop panel's way to its pages)", { skip }, async () => {
+  process.env.COS_OPTIONS_PAGE = "lookup.sources";
+  const w = await wired();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.opened.length, 1);
+  assert.equal(process.env.COS_OPTIONS_PAGE, undefined);          // what COS starts does not open it again
+  const again = await wired();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(again.opened.length, 0);
 });

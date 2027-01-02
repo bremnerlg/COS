@@ -1,12 +1,13 @@
 /**
  * emacs: the prompt's Emacs keys beyond the readline ones Pi's editor has already (Ctrl+A/E/B/F/K/U/W/Y, Alt+B/F/D/Y):
- *   Ctrl+P / Ctrl+N     a line up / down, then through history (as ↑ ↓; in this mode they do not cycle models)
- *   Ctrl+T              swap the two characters at the cursor
+ *   Ctrl+P / Ctrl+N     a line up / down, then through history (as ↑ ↓; Alt+M cycles models in this mode)
+ *   Ctrl+T              swap the two characters at the cursor (Alt+H shows or hides thinking in this mode)
  *   Alt+T               swap the word before the cursor with the next one
  *   Alt+U / Alt+L / Alt+C   upper-case, lower-case or capitalize the word from the cursor
  *   Ctrl+_              undo (Pi's undo)
  *   Alt+< / Alt+>       the start / end of the whole prompt
- *   Ctrl+G              cancel: close the completion menu, if one is open
+ *   Ctrl+G              keyboard-quit: close the completion menu, or stop the reply being written (Alt+E opens the
+ *                       external editor in this mode)
  * A pure function of the prompt's lines and cursor, like vim.ts; editor.ts applies what it returns.
  */
 import { matchesKey } from "@earendil-works/pi-tui";

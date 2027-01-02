@@ -11,6 +11,10 @@
  * Esc in NORMAL, Enter, and control keys (Ctrl+C, Ctrl+D ...) go to Pi as they are. k on the first line and j on the
  * last line are "edges": editor.ts steps through history there, or moves to the Options bar.
  *
+ * The engine is also run by the COS panel on the desktop (cartridges/desktop/panel-keys.mjs makes its copy), whose
+ * JavaScript has no Array flat/flatMap/at, String trimStart/trimEnd or the regular expression flag s: this file keeps to
+ * what both run.
+ *
  * Deletes and yanks go to the engine's own register (p and P paste it), not Pi's kill ring. Pasted text never reaches
  * the engine: editor.ts gives a bracketed paste to Pi's editor in every mode.
  */
@@ -250,7 +254,7 @@ type Parsed = { count: number; op: string; key: string; ch: string; obj?: { inne
  * @returns the command, "more" when it is not finished, or "bad" for keys that make no command
  */
 function parse(keys: string): Parsed | "more" | "bad" {
-  const m = /^([1-9]\d*)?([dcy])?([1-9]\d*)?(.*)$/s.exec(keys)!;
+  const m = /^([1-9]\d*)?([dcy])?([1-9]\d*)?([\s\S]*)$/.exec(keys)!;
   const count = (Number(m[1] || 1)) * (Number(m[3] || 1));
   const counted = !!(m[1] || m[3]);
   const op = m[2] ?? "";
@@ -313,7 +317,7 @@ export function vimKey(state: VimState, b: Buffer, key: string): Step {
   const n = p.count;
 
   // . u and the inserts
-  if (p.key === "." && !p.op) return { state: s, replay: [...Array(n)].flatMap(() => s.lastChange) };
+  if (p.key === "." && !p.op) return { state: s, replay: Array.from({ length: n }, () => s.lastChange).reduce((all, keys) => all.concat(keys), [] as string[]) };
   if (p.key === "u" && !p.op) return { state: { ...s, redo: [...s.redo, b] }, undo: true };
   if (INSERTS.has(p.key) && !p.op) {
     const into = (nb: Buffer): Step => ({ state: { ...s, mode: "insert", redo: [], recording: [...keys] }, buffer: nb });
@@ -354,7 +358,7 @@ export function vimKey(state: VimState, b: Buffer, key: string): Step {
       const lines = [...b.lines];
       let col = 0;
       for (let i = 0; i < joins && b.line + 1 < lines.length; i++) {
-        const next = lines[b.line + 1].trimStart();
+        const next = lines[b.line + 1].replace(/^\s+/, "");
         col = lines[b.line].length;
         lines[b.line] = lines[b.line] + (next && lines[b.line] ? " " : "") + next;
         lines.splice(b.line + 1, 1);
@@ -368,7 +372,7 @@ export function vimKey(state: VimState, b: Buffer, key: string): Step {
       if (reg.linewise) {
         const lines = [...b.lines];
         const at = p.key === "p" ? b.line + 1 : b.line;
-        const added = Array.from({ length: n }, () => piece.split("\n")).flat();
+        const added = Array.from({ length: n }, () => piece.split("\n")).reduce((all, part) => all.concat(part), [] as string[]);
         lines.splice(at, 0, ...added);
         return edited({ lines, line: at, col: firstNonBlank(added[0]) });
       }

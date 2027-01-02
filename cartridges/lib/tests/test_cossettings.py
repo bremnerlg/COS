@@ -83,6 +83,17 @@ class ValuesTest(unittest.TestCase):
         self.assertIs(self.get("memory.requestLog", {"COS_REQUEST_LOG": "0"}), False)
         self.assertIs(self.get("interface.notes", {"CART_DOCTRINE": ""}), True)     # empty: not set
 
+    def test_none_is_none_where_the_default_is_none_and_the_default_elsewhere(self):
+        cossettings.set_value("interface.keys", "vim", self.schema, self.file)
+        cossettings.set_value("mode.math.searchCap", 12, self.schema, self.file)
+        self.assertEqual(cossettings.set_value("interface.keys", None, self.schema, self.file), "")      # back to standard
+        self.assertEqual(cossettings.set_value("mode.math.searchCap", None, self.schema, self.file), "")  # its default is none
+        self.assertEqual(self.saved(), {})
+        s = cossettings.setting_of("lookup.maxClaims", self.schema)
+        self.assertEqual([cossettings.parse_value(s, t) for t in ("", "default", " 7 ")], [None, None, 7])
+        with self.assertRaises(ValueError):
+            cossettings.parse_value(s, "none")                                      # 12 is its default, not none
+
     def test_only_changed_values_are_written_at_once_and_reset_removes_them(self):
         self.assertEqual(cossettings.set_value("interface.keys", "vim", self.schema, self.file), "")
         self.assertEqual(cossettings.set_value("mode.math.searchCap", 12, self.schema, self.file), "")

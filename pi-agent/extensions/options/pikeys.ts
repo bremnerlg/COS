@@ -1,8 +1,10 @@
 /**
  * pikeys: Pi's own dialogs (its model picker, /settings, /resume ...) in the Emacs and Vim key modes. Their lists move
  * with Pi's key bindings tui.select.up and tui.select.down, so those get Ctrl+P and Ctrl+N as well, in COS's Pi folder's
- * keybindings.json (the person's own bindings there are kept). What COS added is recorded in ADDED_FILE, so going
- * back to Standard keys removes only those. The search boxes of Pi's dialogs keep taking letters, so j and k are not
+ * keybindings.json (the person's own bindings there are kept). In Emacs mode the prompt takes Ctrl+P (a line up),
+ * Ctrl+T (transpose) and Ctrl+G (keyboard-quit) before Pi sees them, so the Pi actions on those keys get a second one:
+ * Alt+M and Shift+Alt+M cycle models, Alt+H shows or hides thinking, Alt+E opens the external editor. What COS added
+ * is recorded in ADDED_FILE, so going back to Standard keys removes only those. The search boxes of Pi's dialogs keep taking letters, so j and k are not
  * added; COS's own menus (menu.ts) have every key of each mode.
  */
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -17,10 +19,17 @@ export const ADDED_FILE = process.env.COS_KEYS_ADDED_FILE || join(homedir(), ".c
 /** The keys each mode adds to Pi's bindings, and the bindings' own defaults (Pi's TUI_KEYBINDINGS). */
 export const EXTRA: Record<KeyMode, Record<string, string[]>> = {
   standard: {},
-  emacs: { "tui.select.up": ["ctrl+p"], "tui.select.down": ["ctrl+n"] },
+  emacs: {
+    "tui.select.up": ["ctrl+p"], "tui.select.down": ["ctrl+n"],
+    "app.model.cycleForward": ["alt+m"], "app.model.cycleBackward": ["shift+alt+m"], "app.thinking.toggle": ["alt+h"],
+    "app.editor.external": ["alt+e"],
+  },
   vim: { "tui.select.up": ["ctrl+p"], "tui.select.down": ["ctrl+n"] },
 };
-const DEFAULTS: Record<string, string[]> = { "tui.select.up": ["up"], "tui.select.down": ["down"] };
+const DEFAULTS: Record<string, string[]> = {
+  "tui.select.up": ["up"], "tui.select.down": ["down"], "app.model.cycleForward": ["ctrl+p"],
+  "app.model.cycleBackward": ["shift+ctrl+p"], "app.thinking.toggle": ["ctrl+t"], "app.editor.external": ["ctrl+g"],
+};
 
 /** A JSON object file's content, or {} when it is missing or broken. */
 function readObject(file: string): Record<string, unknown> {

@@ -183,7 +183,7 @@ function writeValues(values: Record<string, unknown>, schema: Schema, file: stri
 /**
  * Save a setting's value.
  * @param id the setting's id
- * @param value the new value (null for "none" where the default is null)
+ * @param value the new value; null is "none" where the default is null, else the default (the saved value goes)
  * @param from where settings come from
  * @returns "" when saved, else why not (an unknown id, a value the setting does not allow, a page)
  */
@@ -191,6 +191,7 @@ export function set(id: string, value: unknown, from: Source = {}): string {
   const schema = loadSchema(from.schema);
   const s = settingOf(id, schema);
   if (!s) return `no setting called ${id}`;
+  if (value === null) value = s.default ?? null;
   if (!validate(s, value)) return `${s.label}: ${JSON.stringify(value)} is not allowed`;
   writeValues({ ...storedValues(from.file), [id]: value }, schema, from.file ?? SETTINGS_FILE);
   return "";
@@ -260,12 +261,12 @@ type Events = { emit(channel: string, data: unknown): void } | undefined;
  * Save a setting and tell the other extensions (SETTING_EVENT), as the Options panel does.
  * @param events Pi's event bus (pi.events)
  * @param id the setting's id
- * @param value its new value
+ * @param value its new value (null: see set)
  * @param from where settings come from
  * @returns "" when saved, else why not
  */
 export function change(events: Events, id: string, value: unknown, from: Source = {}): string {
   const why = set(id, value, from);
-  if (!why) events?.emit(SETTING_EVENT, { id, value });
+  if (!why) events?.emit(SETTING_EVENT, { id, value: get(id, from) });
   return why;
 }

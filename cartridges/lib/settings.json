@@ -112,7 +112,7 @@
      "help": "On: the settings commands (/mode, /temperature, /source, /voice, /name, /models, /options, Pi's /settings, /model and /thinking) are offered in the slash menu. Off: change settings here; typing one of those commands opens its page.", "applies": "now"},
     {"id": "interface.keys", "group": "interface", "label": "Editing keys", "type": "choice", "values": ["standard", "emacs", "vim"],
      "labels": ["Standard", "Emacs", "Vim"], "default": "standard",
-     "help": "Keys for editing the prompt and moving in menus. Emacs adds Ctrl+N/P, Ctrl+T, Alt+U/L/C and more; Vim adds NORMAL and INSERT modes.", "applies": "now"},
+     "help": "Keys for editing the prompt and moving in menus. Emacs adds Ctrl+N/P, Ctrl+T, Alt+U/L/C and more (Pi's Ctrl+P, Ctrl+T and Ctrl+G actions then have Alt+M, Alt+H and Alt+E); Vim adds NORMAL and INSERT modes.", "applies": "now"},
     {"id": "interface.bar", "group": "interface", "label": "Options bar below the prompt", "type": "toggle", "default": true,
      "help": "The row under the prompt with the Options button and the current settings. Alt+O opens Options either way.", "applies": "now"},
     {"id": "interface.chips", "group": "interface", "label": "Current settings on the bar", "type": "toggle", "default": true,

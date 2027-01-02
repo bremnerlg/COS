@@ -24,6 +24,8 @@ if (!skip) {
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 const tuiLib: any = skip ? {} : await import(join(tuiDir, "dist/index.js"));
+/** Pi's app key bindings (its editor's, and app.interrupt on Esc, as the running app has them). */
+const appKeys: any = skip ? {} : await import(join(piDir, "dist/core/keybindings.js"));
 const vim: any = skip ? {} : await import(join(ext, "options/vim.ts"));
 const emacs: any = skip ? {} : await import(join(ext, "options/emacs.ts"));
 const editorMod: any = skip ? {} : await import(join(ext, "options/editor.ts"));
@@ -147,6 +149,7 @@ test("emacs keys: transpose, case, start and end, and the ones handed to Pi", { 
 /** COS's editor on Pi's editor with a fake terminal, a bar of two entries and a key mode. */
 function makeEditor(mode: string) {
   const opened: string[] = [];
+  const reply = { busy: false, interrupted: 0 };                       // a reply being written, and Esc reaching Pi
   const settingsPages: string[] = [];
   const bar = {
     focused: false, index: 0, hint: () => "↓ to choose", redraw: () => undefined,
@@ -154,17 +157,53 @@ function makeEditor(mode: string) {
       { id: "sources", text: () => "Sources 3/4", open: () => opened.push("sources") }],
   };
   const tui = { requestRender: () => undefined, terminal: { rows: 30, columns: 80 } };
-  const kb = new tuiLib.KeybindingsManager(tuiLib.TUI_KEYBINDINGS);
+  const kb = new tuiLib.KeybindingsManager(appKeys.KEYBINDINGS);
   tuiLib.setKeybindings(kb);
   const theme = { borderColor: (s: string) => s, selectList: { selectedPrefix: (s: string) => s, selectedText: (s: string) => s, description: (s: string) => s, scrollInfo: (s: string) => s, noMatch: (s: string) => s } };
   const ed = new editorMod.CosEditor(tui, theme, kb, {
     bar, keyMode: () => mode, onCommand: (text: string) => { if (/^\/(mode|source)$/.test(text)) { settingsPages.push(text.slice(1)); return true; } return false; },
+    busy: () => reply.busy,
   });
+  ed.onEscape = () => { reply.interrupted += 1; };
   const submitted: string[] = [];
   ed.onSubmit = (t: string) => submitted.push(t);
   const type = (...ks: string[]) => { for (const k of ks) ed.handleInput(k); };
-  return { ed, bar, opened, settingsPages, submitted, type };
+  return { ed, bar, opened, settingsPages, submitted, type, reply };
 }
+
+test("while a reply is written, one Esc stops it in Vim's INSERT and Ctrl+G does in Emacs; idle, they keep their meaning", { skip }, () => {
+  const v = makeEditor("vim");
+  v.type(..."hi");
+  v.reply.busy = true;
+  v.type("\x1b");
+  assert.deepEqual([v.reply.interrupted, v.ed.vim.mode], [1, "insert"]);   // stopped at once; still typing
+  v.reply.busy = false;
+  v.type("\x1b");
+  assert.deepEqual([v.reply.interrupted, v.ed.vim.mode], [1, "normal"]);   // idle: Esc is Vim's again
+  const e = makeEditor("emacs");
+  e.type("\x07");                                                        // Ctrl+G idle: nothing to quit
+  assert.equal(e.reply.interrupted, 0);
+  e.reply.busy = true;
+  e.type("\x07");
+  assert.equal(e.reply.interrupted, 1);
+});
+
+test("in Emacs mode the bar moves with Ctrl+B/F, stays on Ctrl+N and goes back on Ctrl+P or Ctrl+G", { skip }, () => {
+  const e = makeEditor("emacs");
+  e.type(..."one");
+  e.type("\x0e");                                                        // Ctrl+N on the last line: the bar
+  assert.equal(e.bar.focused, true);
+  e.type("\x06");                                                        // Ctrl+F
+  assert.equal(e.bar.index, 1);
+  e.type("\x02", "\x0e");                                                // Ctrl+B, then Ctrl+N stays
+  assert.deepEqual([e.bar.index, e.bar.focused], [0, true]);
+  e.type("\x07");                                                        // Ctrl+G: back to the prompt
+  assert.equal(e.bar.focused, false);
+  e.type("\x0e", "\x10");                                                // Ctrl+P: back too
+  assert.equal(e.bar.focused, false);
+  assert.equal(e.ed.getText(), "one");                                    // nothing was typed or moved in the prompt
+  assert.equal(e.reply.interrupted, 0);
+});
 
 test("↓ reaches the bar from the last line only; ←→ Enter open an entry; ↑ and typing go back", { skip }, () => {
   const e = makeEditor("standard");

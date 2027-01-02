@@ -4,7 +4,7 @@ prompt, or Alt+O) changes the same settings.
 
   cos-settings list [GROUP]     every setting with its value; * marks one that differs from its default
   cos-settings get ID           one setting's value (JSON)
-  cos-settings set ID VALUE     change it (on/off, a number, a choice, or none for an override's "none")
+  cos-settings set ID VALUE     change it (on/off, a number, a choice; none for an override's "none", default or "" for the default)
   cos-settings reset [ID ...]   back to the defaults (all of them when no id is given)
   cos-settings check            the saved entries COS ignores (unknown ids, values not allowed)
 
@@ -65,7 +65,7 @@ def main(argv):
         if why:
             print(f"cos-settings: {why}", file=sys.stderr)
             return 1
-        print(f"{s['label']}: {json.dumps(value)} (applies {s.get('applies', 'now')})")
+        print(f"{s['label']}: {json.dumps(cossettings.get(args[0], schema))} (applies {s.get('applies', 'now')})")   # None: the default
         return 0
     if cmd == "reset":
         gone = cossettings.reset(args, schema)

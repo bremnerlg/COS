@@ -102,11 +102,14 @@ def _write(values, schema, path):
 
 
 def set_value(sid, value, schema=None, path=None):
-    """Save a setting's value. Returns "" when saved, else why not."""
+    """Save a setting's value; None is "none" where the default is None, else the default (the saved value goes).
+    Returns "" when saved, else why not."""
     schema = schema or load_schema()
     s = setting_of(sid, schema)
     if not s:
         return f"no setting called {sid}"
+    if value is None:
+        value = s.get("default")
     if not validate(s, value):
         return f"{s['label']}: {json.dumps(value)} is not allowed"
     _write({**stored(path), sid: value}, schema, path or SETTINGS_FILE)
@@ -137,10 +140,11 @@ def problems(schema=None, path=None):
 
 
 def parse_value(s, text):
-    """A value typed in a terminal for setting s: on/off for a toggle, a number, "none" or "" for None where allowed,
-    else the text itself. Raises ValueError when it cannot be read."""
+    """A value typed in a terminal for setting s: on/off for a toggle, a number, the text itself; "" or "default" is
+    None (the default, set_value), and so is "none" where the default is none. Raises ValueError when it cannot be
+    read."""
     t = text.strip()
-    if t.lower() in ("none", "default", "") and s.get("default") is None:
+    if t.lower() in ("default", "") or (t.lower() == "none" and s.get("default") is None):
         return None
     if s["type"] == "toggle":
         if t.lower() in ("on", "yes", "true", "1"):
