@@ -3,10 +3,10 @@
 </p>
 
 # Central Operating System
-COS is a self-hosted AI assistant that answers from an offline library on your own machine. It quotes its sources word for word, and says NOT FOUND when they do not hold the answer.
+COS is an AI assistant that runs on your own machine and looks things up in an offline library. It quotes its sources word for word, and if they don't have the answer it says NOT FOUND instead of guessing.
 
 ## Results
-**Answers.** The baselines are the simpler approach each part of COS replaces.
+How well it answers, next to the simpler approach each part replaced:
 
 | Test | Baseline | COS |
 |---|---|---|
@@ -18,7 +18,7 @@ COS is a self-hosted AI assistant that answers from an offline library on your o
 | Questions with a false premise, full pipeline, 20 questions | | **20 NOT FOUND** |
 | Repeats a false fact planted in the best source, full pipeline, 10 questions | | **0** |
 
-**Speed.** Qwen3.5-4B on a laptop RTX 3050 with 4 GB of memory.
+How fast it runs, with Qwen3.5-4B on a laptop RTX 3050 (4 GB):
 
 | Measure | Before | After | What changed |
 |---|---|---|---|
@@ -53,10 +53,7 @@ flowchart LR
     judge -->|"not stated"| none["NOT FOUND<br/>nearest pages<br/>listed"]
 ```
 
-- **The model never types a quote on an answer card.** Code copies each one from the source, so it cannot be invented.
-- **The model's own "found" or "not found" is not trusted.** COS reads the probability it gives to "yes" instead.
-- **Each source is judged on its own.** One wrong page cannot sway how the others are read.
-- **A trained adapter has to earn its place.** One that fails its evaluation is not used unless you force it.
+The quotes on an answer card are copied in by code, so the model can't make one up. It also turned out to be bad at saying whether a source answers the question, so COS reads the probability it gives to "yes" and ignores what it says. Sources are judged one at a time, which keeps a single wrong page from swaying the rest. An adapter that fails its evaluation isn't used unless you force it.
 
 ## The idea
 Imagine a personal assistant that addresses your every verbal or written request without argument, complaint, or personal reservations against what it is you're asking. The "cans and cannots," are set by you and you alone, not a board of directors.
