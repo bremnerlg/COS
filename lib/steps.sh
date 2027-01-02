@@ -12,7 +12,7 @@ ENCY_STATE=${ENCY_STATE:-$ENCY_HOME/.local/state/cos/state}
 ENCY_ENV=${ENCY_ENV:-$ENCY_HOME/.config/cos/env}
 # tokens of the fixed prompt Pi sends before any message (tool schemas, rules, AGENTS.md): compaction budgets leave room for it
 PI_PROMPT_TOKENS=8000
-STEPS="packages files llama models node_pi python devtools books kiwix lookup voice verify"
+STEPS="packages files llama probe models node_pi python devtools books kiwix indexes lookup voice verify"
 
 models_dir() { echo "$ENCY_HOME/.local/share/llm-models"; }
 llama_dir()  { echo "$ENCY_HOME/.local/opt/llama.cpp-$LLAMA_TAG/$1/llama-$LLAMA_TAG"; }
@@ -61,11 +61,18 @@ step_stamp() {
     packages) echo "done:$(cfg VOICE):$(cfg GPU_VENDOR):$(cfg BACKEND):$(cfg DEVTOOLS):$(tree_sum "$ENCY_REPO"/manifests/*packages.tsv)" ;;
     devtools) echo "done:$(cfg DEVTOOLS):$IDF_VERSION:$EIM_VERSION" ;;
     llama) echo "done:$LLAMA_TAG:$(cfg BACKEND):$(cfg GPU)" ;;
+    # new hardware: measured again; a probe that measured nothing (offline, llama-bench failed) names the time, so the
+    # next run tries again
+    probe) local r=""; [ "${ENCY_NO_PROBE:-0}" = 1 ] || [ -n "$(kv_get "$ENCY_STATE" probe_cpu_tps)" ] || r=":unmeasured $(date +%s)"
+           echo "done:${ENCY_NO_PROBE:-0}:$LLAMA_TAG:$(llama_backend):$(cfg GPU):$(cfg VRAM_MIB):$(ram_mib)$r" ;;
     models) echo "done:$(cfg VRAM_MIB):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl):$(tree_sum "$ENCY_REPO/templates")" ;;   # a changed profile template re-renders the profiles
     voice) echo "done:$(cfg VOICE):$(cfg VOICE_DICTATION):$(cfg VOICE_SPEAK):$(cfg VOICE_PRESETS):$(cfg VOICE_PRESET):$(cfg VOICE_DOMAINS):$(cfg VOICE_MODEL):$(cfg VOICE_STT):$(tree_sum \
       "$ENCY_REPO"/manifests/voice*.tsv "$ENCY_REPO/manifests/voice-vocab"):$WHISPER_TAG" ;;
     books) echo "done:$(cfg DATA_DIR):$(tree_sum "$ENCY_REPO/cartridges/bin/library-map")" ;;   # a new map format reaches AGENTS.md
     kiwix) local z; z=$(cfg ZIM_DIR); echo "done:$(cfg DATA_DIR):$(cfg KIWIX)${z:+:$z}" ;;   # ZIM_DIR only when set: old stamps stay valid
+    # done once every prebuilt index that fits an archive on disk is in place: while one is pending (its download
+    # failed), the stamp changes with the time, so the next run tries again
+    indexes) local p; p=$(indexes_pending); echo "done:$(index_dir):$(tree_sum "$ENCY_REPO/manifests/indexes.tsv")${p:+:pending $p$(date +%s)}" ;;
     node_pi) echo "done:$NODE_VERSION:$(tree_sum "$ENCY_REPO/manifests/pi"):$(cos_dir)/pi" ;;
     python) echo "done:$(tree_sum "$ENCY_REPO/manifests/requirements.txt")" ;;
     lookup) echo "done:$(cfg LOOKUP_BUILD):$(lookup_tools_ok && echo built || echo missing):$(tree_sum "$ENCY_REPO/cartridges/lookup/src")" ;;
@@ -130,9 +137,10 @@ copy_tree() {
   run cp -a --remove-destination "$1/." "$2/" || return 1
 }
 
-# retire_old_cartridges: the language and domain cartridges became packs (cartridges/packs/<id>) and the lookup
-# cartridge became quick mode; the copy never deletes, so the old installed folders go here (their cards would be
-# indexed twice). A casebook of verified solutions moves with its pack.
+# retire_old_cartridges: the language and domain cartridges became packs (cartridges/packs/<id>), the lookup
+# cartridge became quick mode and the train mode became the /train command; the copy never deletes, so the old
+# installed files go here (cards would be indexed twice, and a mode file would load). A casebook of verified solutions
+# moves with its pack.
 retire_old_cartridges() {
   local c="$ENCY_HOME/.local/share/cartridges" id
   for id in c99 asm-x86 asm-riscv asm-xtensa electronics; do
@@ -143,7 +151,7 @@ retire_old_cartridges() {
     fi
     run rm -rf "${c:?}/$id" || return 1
   done
-  run rm -f "$c/lookup/cartridge.json" "$c/lookup/PROMPT.md" || return 1
+  run rm -f "$c/lookup/cartridge.json" "$c/lookup/PROMPT.md" "$c/train/cartridge.json" "$c/train/PROMPT.md" || return 1
 }
 
 step_files() {
@@ -551,6 +559,37 @@ step_llama() {
   return 1
 }
 
+# probe_run LLAMA_DIR MODEL DEVICE: the tokens a second llama-bench generates with MODEL on DEVICE ("none": the CPU),
+# PROBE_TOKENS tokens twice; "" when it cannot run (no llama-bench, no memory left on the device)
+probe_run() {
+  local ngl=99; [ "$3" = none ] && ngl=0
+  [ -x "$1/llama-bench" ] || return 0
+  LD_LIBRARY_PATH="$1" timeout 300 "$1/llama-bench" -m "$2" -p 0 -n "$PROBE_TOKENS" -r 2 -ngl "$ngl" -dev "$3" \
+    -t "$(physical_cores)" -o jsonl 2>/dev/null | sed -n 's/.*"avg_ts": *\([0-9][0-9]*\).*/\1/p' | tail -1
+}
+
+# step_probe: measure this machine's generation speed, for the models step's defaults (default_for, est_tps): the
+# probe model (PROBE_MODEL, a small catalogue row) runs on the GPU the server will use and on the CPU. Offline, with
+# --no-probe, or when a run fails, nothing is recorded and the defaults come from the detected hardware alone.
+step_probe() {
+  local md f dev dir g="" c=""
+  [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] speed probe: llama-bench $(cat_field "$PROBE_MODEL" 7) on the GPU and the CPU"; return 0; }
+  kv_set "$ENCY_STATE" probe_gpu_tps ""; kv_set "$ENCY_STATE" probe_cpu_tps ""
+  if [ "${ENCY_NO_PROBE:-0}" = 1 ]; then log "speed probe skipped (--no-probe): models are chosen from the detected hardware"; return 0; fi
+  md=$(models_dir); f="$md/$(cat_field "$PROBE_MODEL" 7)"
+  fetch "$(cat_field "$PROBE_MODEL" 8)" "$f" "$(cat_field "$PROBE_MODEL" 9)" \
+    || { warn "speed probe: could not download its model, so models are chosen from the detected hardware"; return 0; }
+  dir=$(llama_dir "$(llama_backend)"); dev=$(kv_get "$ENCY_STATE" llama_device)
+  if [ -n "$dev" ] && [ "$(llama_backend)" != cpu ]; then
+    g=$(probe_run "$dir" "$f" "$dev")
+    [ -n "$g" ] || { warn "speed probe: llama-bench could not run on $dev (is its memory in use?), so models are chosen from the detected hardware"; return 0; }
+  fi
+  c=$(probe_run "$dir" "$f" none)
+  [ -n "$c" ] || { warn "speed probe: llama-bench could not run on the CPU, so models are chosen from the detected hardware"; return 0; }
+  kv_set "$ENCY_STATE" probe_gpu_tps "${g:-0}"; kv_set "$ENCY_STATE" probe_cpu_tps "$c"
+  log "speed probe on this machine: ${g:+$dev $g tok/s, }CPU $c tok/s ($(cat_field "$PROBE_MODEL" 3))"
+}
+
 # slot_model SLOT: model id chosen for a picker slot ("" when skipped)
 slot_model() { local m; m=$(cfg "SLOT_$1"); [ "$m" = skip ] && m=""; echo "$m"; }
 
@@ -569,7 +608,7 @@ step_models() {
 }
 
 # pi_models: Pi's /model picker lists only the assistants that have a model, each with its profile's context size, and
-# its default is the first of them. Each also gets compaction budgets sized to its window (see pi_budget). The tuned
+# its default (when the one set has no model) is Skynet, else the first of them. Each also gets compaction budgets sized to its window (see pi_budget). The tuned
 # assistants cos-train deployed (deployed.json in the training folder) are kept, each beside the assistant it was
 # trained for. Leaves Pi's files alone until a profile exists.
 pi_models() {
@@ -577,7 +616,9 @@ pi_models() {
   md=$(models_dir)
   for slot in core fast abl uabl; do
     [ -f "$md/profiles/$slot.conf" ] || continue
-    ctx=$(awk '$1 == "ctx-size" { print $2; exit }' "$md/profiles/$slot.conf"); pairs+=("$slot=${ctx:-8192}")
+    ctx=""; [ ! -f "$md/profiles/$slot.local.conf" ] \
+      || ctx=$(awk '$1 == "ctx-size" { print $2; exit }' "$md/profiles/$slot.local.conf")   # Options' change first
+    [ -n "$ctx" ] || ctx=$(awk '$1 == "ctx-size" { print $2; exit }' "$md/profiles/$slot.conf"); pairs+=("$slot=${ctx:-8192}")
   done
   [ ${#pairs[@]} -gt 0 ] || return 0
   [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] Pi models: ${pairs[*]}"; return 0; }
@@ -637,17 +678,102 @@ python_ok() {
   "$1" -c 'import sys; want = tuple(int(n) for n in sys.argv[1].split(".")); sys.exit(sys.version_info[:2] < want)' "$PYTHON_MIN" 2>/dev/null
 }
 
+# step_kiwix: each chosen archive downloaded (kiwix_pick: the dump a prebuilt lookup index exists for, else the newest)
 step_kiwix() {
   local key dir prefix f
   for key in $(cfg KIWIX); do
     dir=$(awk -F'\t' -v k="$key" '$1 == k { print $2 }' "$ENCY_REPO/manifests/kiwix.tsv")
     prefix=$(awk -F'\t' -v k="$key" '$1 == k { print $3 }' "$ENCY_REPO/manifests/kiwix.tsv")
     [ -n "$dir" ] || { warn "unknown Kiwix key $key"; continue; }
-    f=$(kiwix_latest "$dir" "$prefix"); [ -n "$f" ] || die "no $prefix dump found at $dir"
+    f=$(kiwix_pick "$dir" "$prefix"); [ -n "$f" ] || die "no $prefix dump found at $dir"
     fetch "$dir$f" "$(zim_dir)/$f" "$(kiwix_sha "$dir$f")" || return 1
   done
   [ -n "$(cfg KIWIX)" ] || [ -n "$(newest_zim "$(zim_dir)" "")" ] \
     || warn "no Kiwix archives chosen or found: the lookup can only search your books (re-run the wizard to add Wikipedia)"
+}
+
+# zim_uuid FILE: the archive's UUID, as hex (16 bytes at offset 8 of every ZIM header; lookup-build and lookupd read it too)
+zim_uuid() { od -An -v -tx1 -j8 -N16 "$1" 2>/dev/null | tr -d ' \n'; }
+
+# index_current DIR UUID: DIR holds a whole published lookup index of the archive with that UUID, vectors included
+# (lookup-build publishes an archive's keywords before it embeds them, so a published index can have no vectors yet)
+index_current() { [ -f "$1/manifest.json" ] && [ -s "$1/vec1.bin" ] && [ -s "$1/ids.u32" ] && [ "$(cat "$1/zim.uuid" 2>/dev/null)" = "$2" ]; }
+
+# lookup_archives: "KEY<TAB>ARCHIVE" for each archive the lookup will search: of each source but the books, the newest
+# file of its prefix in the Kiwix folder, as lookupd picks it
+lookup_archives() {
+  local z key kind pre f
+  z=$(zim_dir)
+  while IFS=$'\t' read -r key kind pre _; do
+    [ "$kind" != bk ] || continue
+    f=$(newest_zim "$z" "$pre"); [ -z "$f" ] || printf '%s\t%s\n' "$key" "$f"
+  done < <(grep -v '^#' "$ENCY_REPO/cartridges/lookup/sources.tsv")
+}
+
+# index_rows: "KEY<TAB>ARCHIVE<TAB>UUID<TAB>ASSET<TAB>SHA256" for each archive the lookup will search that
+# manifests/indexes.tsv has a prebuilt index for
+index_rows() {
+  local key f
+  while IFS=$'\t' read -r key f; do
+    awk -F'\t' -v k="$key" -v a="$(basename "$f")" -v p="$f" 'BEGIN { OFS = "\t" } $1 == k && $2 == a { print k, p, $3, $4, $5 }' \
+      "$ENCY_REPO/manifests/indexes.tsv"
+  done < <(lookup_archives)
+}
+
+# indexes_missing: the keys, each followed by a space, of the archives the lookup will search that have no whole index
+indexes_missing() {
+  local key f
+  while IFS=$'\t' read -r key f; do index_current "$(index_dir)/$key" "$(zim_uuid "$f")" || printf '%s ' "$key"; done < <(lookup_archives)
+}
+
+# indexes_pending: the keys whose prebuilt index fits the archive on disk but is not in the index folder yet
+indexes_pending() {
+  local key f uuid
+  while IFS=$'\t' read -r key f uuid _; do
+    index_current "$(index_dir)/$key" "$uuid" || [ "$(zim_uuid "$f")" != "$uuid" ] || printf '%s ' "$key"
+  done < <(index_rows)
+}
+
+# step_indexes: each prebuilt index of index_rows not in the index folder yet, downloaded from INDEX_URL (versions.env)
+# with its sha256 checked and put in place, so cos-index only builds what is left. An archive whose UUID differs from
+# the one its index was made for keeps what it has; an index that cannot be downloaded is left to the next run (its
+# stamp names what is pending), and the lookup searches that archive by its own full-text index meanwhile.
+step_indexes() {
+  local idx cache key f uuid asset sha
+  idx=$(index_dir); cache="$ENCY_HOME/.cache/cos/indexes"
+  while IFS=$'\t' read -r key f uuid asset sha; do
+    if index_current "$idx/$key" "$uuid"; then log "ok: lookup index for $(basename "$f")"; continue; fi
+    if [ "$ENCY_DRY_RUN" != 1 ] && [ "$(zim_uuid "$f")" != "$uuid" ]; then
+      warn "$(basename "$f") is not the file its prebuilt lookup index was made for: 'cos-index' builds one"; continue
+    fi
+    # fetch dies on a failed download or a wrong checksum: in a subshell, that stops only this index
+    if ! (fetch "$INDEX_URL/$asset" "$cache/$asset" "$sha") || ! install_index "$cache/$asset" "$idx" "$key" "$uuid"; then
+      warn "the prebuilt lookup index for $(basename "$f") is not installed: the next installer run tries again (or run 'cos-index')"
+      continue
+    fi
+    run rm -f "$cache/$asset" || return 1
+    [ "$ENCY_DRY_RUN" = 1 ] || log "lookup index for $(basename "$f") installed (prebuilt)"
+  done < <(index_rows)
+}
+
+# install_index TARBALL INDEX_DIR KEY UUID: a packed index (lookup-build pack) unpacked beside INDEX_DIR/KEY, checked
+# (only regular files under KEY/, and its zim.uuid is UUID), then put in its place whole, so an index of another archive
+# version never mixes with it. A lookupd that has the old files open is stopped; the next lookup starts it again.
+install_index() {
+  local tgz=$1 idx=$2 key=$3 uuid=$4 tmp
+  if [ "$ENCY_DRY_RUN" = 1 ]; then log "[dry-run] unpack $(basename "$tgz") into $idx/$key"; return 0; fi
+  tmp="$idx/.install-$key"
+  rm -rf "$tmp" && mkdir -p "$tmp" || return 1
+  tar -xzf "$tgz" -C "$tmp" || { rm -rf "$tmp"; warn "cannot unpack $(basename "$tgz")"; return 1; }
+  if [ -n "$(find "$tmp" -mindepth 1 ! -path "$tmp/$key" ! -path "$tmp/$key/*" | head -n1)" ] \
+    || [ -n "$(find "$tmp/$key" -mindepth 1 ! -type f 2>/dev/null | head -n1)" ] || ! index_current "$tmp/$key" "$uuid"; then
+    rm -rf "$tmp"; warn "$(basename "$tgz") is not an index of the archive $uuid"; return 1
+  fi
+  rm -rf "$idx/$key.old"
+  if [ -e "$idx/$key" ]; then mv "$idx/$key" "$idx/$key.old" || return 1; fi
+  mv "$tmp/$key" "$idx/$key" || { [ ! -e "$idx/$key.old" ] || mv "$idx/$key.old" "$idx/$key"; rm -rf "$tmp"; return 1; }
+  rm -rf "$idx/$key.old" "$tmp"
+  pkill -x lookupd 2>/dev/null || true
 }
 
 # lookup_tools_ok: the compiled lookup tools are all in place
@@ -723,8 +849,11 @@ step_books() {
   [ ! -x "$ENCY_HOME/.local/share/cartridges/bin/library-map" ] || run "$ENCY_HOME/.local/share/cartridges/bin/library-map" || true
 }
 
+# step_lookup: the lookup's tools built against libzim and Xapian (their packages installed first when missing). With
+# "Build the search indexes" (LOOKUP_BUILD=yes), lookup-build then builds every index that is missing: the archives'
+# that came without a prebuilt one, and the books'. A failed build is a warning: cos-index finishes it later.
 step_lookup() {
-  local c="$ENCY_HOME/.local/share/cartridges/lookup" libs
+  local c="$ENCY_HOME/.local/share/cartridges/lookup" libs m
   if ! lookup_libs_ok; then
     libs=$(lookup_lib_packages "$(os_family)")
     # shellcheck disable=SC2086
@@ -741,8 +870,13 @@ step_lookup() {
   # check the build result explicitly or a missing libzim/xapian goes unnoticed.
   run make -C "$c/src" || die "lookup tools failed to build (see the compiler output above)"
   [ "$ENCY_DRY_RUN" = 1 ] || lookup_tools_ok || die "lookup build incomplete: a tool is missing from $c/bin (run make -C $c/src)"
-  [ "$(cfg LOOKUP_BUILD)" = yes ] || { log "archive indexes not built yet: run 'cos-index' later (hours for Wikipedia)"; return 0; }
-  run env LOOKUP_BOOKS="$(cfg DATA_DIR)" LOOKUP_ZIMS="$(zim_dir)" LOOKUP_INDEX="$(index_dir)" "$c/bin/lookup-build"
+  if [ "$(cfg LOOKUP_BUILD)" != yes ]; then
+    m=$(indexes_missing)
+    [ -z "$m" ] || log "no lookup index yet for ${m% }: run 'cos-index' later (hours for a Wikipedia)"
+    return 0
+  fi
+  run env LOOKUP_BOOKS="$(cfg DATA_DIR)" LOOKUP_ZIMS="$(zim_dir)" LOOKUP_INDEX="$(index_dir)" "$c/bin/lookup-build" all \
+    || warn "not every lookup index was built (see above): run 'cos-index' to finish them"
 }
 
 # step_voice: voice on = the presets and vocabulary in place (step_files installs the extension and cos-voice, and

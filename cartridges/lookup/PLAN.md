@@ -134,7 +134,8 @@ lookupd (C++17: libzim, Xapian, zstd, mmap) keyword search, exact titles/aliases
 ```
 
 - **lookupd** opens everything read-only and memory-mapped, answers over a Unix socket (tab-separated request, JSON reply), never
-  calls a model, and is started on demand like `qwen-server`. C++ only because libzim and Xapian are C++ libraries.
+  calls a model, and is started on demand like `qwen-server`; a request that finds it gone (it stopped after the lookup checked that it
+  runs) starts it again and is sent once more. C++ only because libzim and Xapian are C++ libraries.
 - **Sidecars are keyed by ZIM UUID.** If an archive is replaced, stale sidecars are refused, not silently used.
 - **Install paths that survive `cart-activate`**: the extension lives in `extensions/lookup/index.ts`. A loose `extensions/lookup.ts` would be
   moved away by `cart-activate --undo`. The v2 `cartridges.ts` narrows the tool list, so `lookup` and `lookup_open` must be added to its base
@@ -158,6 +159,17 @@ Public sidecars go to `/media/tbssd/lookup-index/`. Book-derived data stays on t
 runs keyword-only and says so on every card. Nothing is written inside the MEGA-synced folder.
 
 Full passes are cheap: decompressing sampled clusters ran at about 3-4 GB/s of HTML, so 3-4 minutes of decompression per large archive; parsing is extra.
+
+The article pass (`lkbuild wp`) reads an archive by the scraper that made it (its `Scraper` metadata). MediaWiki
+archives (mwoffliner) give the pages marked `ns-0`, with the lead from `mw-content-text`. LibreTexts (mindtouch2zim)
+stores each page `index/page_N` as an empty shell and its text as the `htmlBody` of `content/page_content_N.json`: the
+pass indexes the shell with that text, without the MathJax macros hidden before it, and lookupd reads the same text when
+it opens the page. Any other scraper (DevDocs, iFixit) gives every HTML page, with the lead from its body.
+
+The sidecar files hold no paths and are little-endian, and `zim.uuid` ties them to one archive file, so an index built
+on one machine serves every machine with the same archive. `lookup-build pack` makes a release asset of each, the
+installer downloads the dump an asset exists for and puts the asset in place, and `cos-index` builds only the rest
+(docs/INSTALL.md, "Prebuilt lookup indexes").
 
 ### 4.2 Models
 

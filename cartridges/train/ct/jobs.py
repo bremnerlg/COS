@@ -2,7 +2,8 @@
 
   jobs/job-N/job.json     {"id", "time", "slot", "method", "target", "dataset", "dataset_dir", "base_identity",
                            "recipe", "status": created|queued|running|trained|failed, "error"?, "adapter"?}
-  jobs/job-N/train.log    the trainer's output; result.json its metrics (runner/train_lora.py)
+  jobs/job-N/train.log    the trainer's output; result.json its metrics and progress.json its step while it trains
+                          (runner/train_lora.py)
   adapters/job-N.gguf     the trained adapter (Q8_0 GGUF LoRA for llama-server --lora)
 
 Local jobs run one at a time from a queue, the way cos-job runs research: a worker holds a lock and takes the oldest

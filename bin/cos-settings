@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""cos-settings: COS's settings from a terminal or a script. Inside COS, the Options panel (↓ then Enter below the
+prompt, or Alt+O) changes the same settings.
+
+  cos-settings list [GROUP]     every setting with its value; * marks one that differs from its default
+  cos-settings get ID           one setting's value (JSON)
+  cos-settings set ID VALUE     change it (on/off, a number, a choice; none for an override's "none", default or "" for the default)
+  cos-settings reset [ID ...]   back to the defaults (all of them when no id is given)
+  cos-settings check            the saved entries COS ignores (unknown ids, values not allowed)
+
+The values live in ~/.config/cos/settings.json (COS_SETTINGS_FILE moves it); only those that differ from the
+defaults are written. cartridges/lib/settings.json is the schema.
+"""
+import json, os, sys
+
+USAGE = __doc__.split("\n\n")[1]
+
+
+def find_lib():
+    """cartridges/lib, which holds cossettings: beside this script in the repository, else the installed copy."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for d in (os.path.join(here, os.pardir, "cartridges", "lib"),
+              os.path.join(os.path.expanduser("~"), ".local", "share", "cartridges", "lib")):
+        if os.path.isfile(os.path.join(d, "cossettings.py")):
+            return d
+    sys.exit(f"{os.path.basename(__file__)}: cossettings.py is missing: re-run the installer")
+
+
+sys.path.insert(0, find_lib())
+import cossettings  # noqa: E402
+
+
+def main(argv):
+    """Run one cos-settings command. Returns the exit code."""
+    if not argv or argv[0] in ("-h", "--help"):
+        print(USAGE)
+        return 0 if argv else 2
+    schema = cossettings.load_schema()
+    cmd, args = argv[0], argv[1:]
+    if cmd == "list":
+        rows = [s for s in schema["settings"] if s["type"] != "page" and (not args or s["group"].split(".")[0] == args[0])]
+        for s in rows:
+            v = cossettings.get(s["id"], schema)
+            mark = "*" if v != s.get("default") else " "
+            forced = f"  (set by {s['env']['name']})" if cossettings.env_value(s) is not None else ""
+            print(f"{mark} {s['id']:32s} {json.dumps(v):18s} {s['label']}{forced}")
+        return 0
+    if cmd == "get" and len(args) == 1:
+        if not cossettings.setting_of(args[0], schema):
+            print(f"cos-settings: no setting called {args[0]}", file=sys.stderr)
+            return 1
+        print(json.dumps(cossettings.get(args[0], schema)))
+        return 0
+    if cmd == "set" and len(args) >= 2:
+        s = cossettings.setting_of(args[0], schema)
+        if not s:
+            print(f"cos-settings: no setting called {args[0]}", file=sys.stderr)
+            return 1
+        try:
+            value = cossettings.parse_value(s, " ".join(args[1:]))
+        except ValueError as e:
+            print(f"cos-settings: {e}", file=sys.stderr)
+            return 1
+        why = cossettings.set_value(args[0], value, schema)
+        if why:
+            print(f"cos-settings: {why}", file=sys.stderr)
+            return 1
+        print(f"{s['label']}: {json.dumps(cossettings.get(args[0], schema))} (applies {s.get('applies', 'now')})")   # None: the default
+        return 0
+    if cmd == "reset":
+        gone = cossettings.reset(args, schema)
+        print(f"back to the default: {', '.join(gone)}" if gone else "nothing to reset")
+        return 0
+    if cmd == "check":
+        bad = cossettings.problems(schema)
+        print("\n".join(bad) if bad else "settings: ok")
+        return 1 if bad else 0
+    print(USAGE, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

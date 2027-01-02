@@ -3,7 +3,7 @@ import io, json, os, sys
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
-from ct import cli, jobs, rules
+from ct import cli, jobs, paths, rules
 from tests.base import TrainCase
 
 
@@ -103,27 +103,32 @@ json.dump({"ok": True, "adapter": adapter, "steps": 2, "seconds_per_step": 0.5, 
         with mock.patch.object(rules, "test", fake_test):
             code, out, _ = self.call(["rules", "test", "rule-1"])
         self.assertEqual(code, 1); self.assertIn("rule-1: FAILED", out)
+        def fit_failed(rid, quick_eval=True):                              # its prompts pass, small talk does not
+            return {"rule": rid, "event": "tested", "passed": False, "score": 1.0,
+                    "detail": {"prompts": [{"prompt": "q", "pass": True, "why": "regex check"}],
+                               "fit": [{"prompt": "thanks", "answer": "Gratitude: T = e^-r.", "intrudes": True},
+                                       {"prompt": "Good night.", "answer": "Good night.", "intrudes": False}]}, "time": "t"}
+        with mock.patch.object(rules, "test", fit_failed):
+            code, out, _ = self.call(["rules", "test", "rule-1"])
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  small talk: thanks  ->  Gratitude: T = e^-r.", out)
+        self.assertIn("PASS  small talk: Good night.\n", out)
         code, out, err = self.call(["rules", "activate", "rule-1"])
         self.assertEqual(code, 1); self.assertIn("has not passed a test yet", err)
         code, out, _ = self.call(["rules", "activate", "rule-1", "--force"])
         self.assertEqual(code, 0)
 
-    def test_from_feedback_status_warnings_and_a_declined_colab_bundle_makes_no_job(self):
+    def test_status_counts_feedback_without_examples_and_a_declined_colab_bundle_makes_no_job(self):
         self.feedback({"id": "fb-1", "rating": "bad", "note": "skipped a question", "prompt": "Who? How?", "reply": "Tesla."})
         code, out, _ = self.call(["--json", "status"])
-        self.assertEqual(json.loads(out)["pending_bad"], 1)
-        with mock.patch.object(rules, "draft_text", lambda *a, **k: "Answer every question."):
-            code, out, _ = self.call(["--json", "rules", "from-feedback"])
-            self.assertEqual((code, json.loads(out)[0]["feedback"], json.loads(out)[0]["rule"]), (0, ["fb-1"], "rule-1"))
-            code, out, _ = self.call(["rules", "from-feedback"])
-            self.assertEqual(out.strip(), "no /bad notes without a rule")
-            code, out, _ = self.call(["--json", "rules", "from-feedback", "fb-1"])
-            self.assertEqual(code, 1); self.assertIn("is not a /bad note without a rule", json.loads(out)["error"])
+        self.assertEqual(json.loads(out)["waiting"], 1)
+        code, out, _ = self.call(["status"])
+        self.assertIn("feedback records: 1 (1 questions rated with your words have no examples yet)", out)
+        with self.assertRaises(SystemExit): self.call(["rules", "from-feedback"])   # no such command: rules come from /pref
         self.feedback(*[{"id": f"fb-{i + 2}", "rating": "better", "prompt": f"q{i}", "reply": "A detailed answer. " * 30,
                          "correction": f"Short {i}.", "session": "one"} for i in range(6)])
         code, out, _ = self.call(["dataset", "build", "--slot", "abl"])
-        self.assertNotIn("warning: no holdout", out); self.assertIn("warning: length bias", out)
-        self.assertIn("holdout 1 answers from 1 of 1 sessions", out)
+        self.assertIn("warning: no holdout", out); self.assertNotIn("length bias", out)
         code, out, err = self.call(["job", "create", "--slot", "abl", "--method", "sft", "--dataset", "ds-1", "--target", "colab"])
         self.assertEqual(code, 1); self.assertIn("No job created", out)
         self.assertEqual(jobs.all_jobs(), [])
@@ -133,10 +138,38 @@ json.dump({"ok": True, "adapter": adapter, "steps": 2, "seconds_per_step": 0.5, 
             code, out, _ = self.call(["rules", "propose", "Use SI units."])
             self.assertIn("Next: cos-train rules test rule-1", out)              # in a terminal
             code, out, _ = self.call(["--in-cos", "rules", "propose", "Use metres."])
-            self.assertIn("Next: /training test rule-2", out)                    # inside COS
+            self.assertIn("Next: /pref test rule-2", out)                        # inside COS: /pref tests it
             self.assertEqual(os.environ["COS_TRAIN_IN_COS"], "1")                # and the worker it starts inherits it
             code, out, _ = self.call(["--in-cos", "--json", "rules", "activate", "rule-2"])
-            self.assertEqual(code, 1); self.assertIn("/training test rule-2", json.loads(out)["error"])
+            self.assertEqual(code, 1); self.assertIn("/pref test rule-2", json.loads(out)["error"])
+            code, out, _ = self.call(["--in-cos", "--json", "deploy", "job-9", "--name", "x", "--yes"])
+            self.assertIn("no job job-9", json.loads(out)["error"])
+            os.environ["COS_TRAIN_IN_COS"] = ""
+            from ct import hints
+            self.assertEqual(hints.cmd("eval", "job-2"), "cos-train eval job-2")
+            os.environ["COS_TRAIN_IN_COS"] = "1"
+            self.assertEqual(hints.cmd("eval", "job-2"), "cos-train eval job-2")    # no /train form: the terminal's
+            self.assertEqual(hints.cmd("rollback"), "/train undo")
+
+    def test_review_run_and_cancel_commands(self):
+        code, out, _ = self.call(["--json", "review", "next", "--slot", "abl"])
+        self.assertEqual((code, json.loads(out)), (0, {"proposal": None, "text": "", "blocks": [], "waiting": 0}))
+        code, out, _ = self.call(["--json", "review", "approve", "pr-1"])
+        self.assertEqual(code, 1); self.assertIn("pr-1 is not waiting for review", json.loads(out)["error"])
+        self.feedback({"rating": "good"})
+        code, out, _ = self.call(["--json", "run", "plan", "--slot", "abl"])
+        plan = json.loads(out)
+        self.assertEqual((code, plan["will_train"], plan["examples"], plan["running"]), (0, False, 1, ""))
+        with mock.patch("sys.stdin.isatty", return_value=False):
+            code, _, err = self.call(["run", "start", "--slot", "abl"])  # not agreed: nothing starts
+        self.assertEqual(code, 1); self.assertIn("Pass --yes", err)
+        self.assertFalse(os.path.exists(paths.RUNS))
+        code, out, _ = self.call(["run", "status"])
+        self.assertIn("No run yet: cos-train run start", out)
+        code, out, _ = self.call(["--in-cos", "--json", "cancel"])
+        self.assertEqual(code, 1); self.assertIn("/train run starts one", json.loads(out)["error"])
+        code, out, _ = self.call(["--json", "run", "deploy", "--yes"])
+        self.assertEqual(code, 1); self.assertIn("no run has an adapter", json.loads(out)["error"])
 
 
 if __name__ == "__main__":

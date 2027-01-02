@@ -16,9 +16,10 @@ def key():
         return ""
 
 
-def chat(messages, max_tokens=512, temperature=0.0, lora_scale=None, thinking=False, timeout=300, port=None):
+def chat(messages, max_tokens=512, temperature=0.0, lora_scale=None, thinking=False, timeout=300, port=None, finish=False):
     """The reply text of one chat request to the model server. lora_scale sets the adapter's weight for this request
-    (0 asks the base model while a candidate adapter is loaded); thinking=False asks Qwen3.5 to answer at once."""
+    (0 asks the base model while a candidate adapter is loaded); thinking=False asks Qwen3.5 to answer at once.
+    finish=True returns (text, finish_reason) instead: "length" when the reply was cut off at max_tokens."""
     body = {"messages": messages, "max_tokens": max_tokens, "temperature": temperature, "cache_prompt": False,
             "chat_template_kwargs": {"enable_thinking": bool(thinking)}}
     if lora_scale is not None: body["lora"] = [{"id": 0, "scale": float(lora_scale)}]
@@ -27,7 +28,9 @@ def chat(messages, max_tokens=512, temperature=0.0, lora_scale=None, thinking=Fa
                                  headers={"Content-Type": "application/json", "Authorization": f"Bearer {key()}"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         doc = json.load(r)
-    return ((doc.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+    choice = (doc.get("choices") or [{}])[0]
+    text = (choice.get("message") or {}).get("content") or ""
+    return (text, choice.get("finish_reason") or "") if finish else text
 
 
 def judge(question, adapter_loaded=None, timeout=120):
@@ -50,12 +53,27 @@ def profile_path(name):
 
 
 def profile_lines(name):
-    """The lines of a profile file ([] when it does not exist)."""
+    """The lines of a profile as qwen-server serves it ([] when it does not exist): the profile file with its
+    NAME.local.conf applied (Options' changes: a "key value" line replaces the key or adds it, "!key" removes it)."""
     try:
         with open(profile_path(name), encoding="utf8") as f:
-            return f.read().splitlines()
+            lines = f.read().splitlines()
     except OSError:
         return []
+    try:
+        with open(os.path.join(paths.PROFILES, f"{name}.local.conf"), encoding="utf8") as f:
+            local = [l.strip() for l in f if l.strip() and not l.strip().startswith("#")]
+    except OSError:
+        return lines
+    drop = {l[1:] for l in local if l.startswith("!")}
+    over = dict(l.partition(" ")[::2] for l in local if not l.startswith("!"))
+    out = []
+    for line in lines:
+        key = line.strip().split(None, 1)[0] if line.strip() and not line.strip().startswith("#") else ""
+        if key in drop: continue
+        if key in over: line = f"{key} {over.pop(key)}".rstrip()
+        out.append(line)
+    return out + [f"{k} {v}".rstrip() for k, v in sorted(over.items())]
 
 
 def profile_value(name, flag):
@@ -137,9 +155,12 @@ def healthy():
 
 
 def qwen(*args, timeout=300):
-    """Run qwen-server with ARGS: (exit code, its last line of output)."""
+    """Run qwen-server with ARGS: (exit code, its last line of output). It runs in a session of its own, and so does
+    the llama-server it starts: a run's worker calls this, and cancelling a worker that does not stop kills the
+    worker's whole process group, which must not take the model server it just started again with it."""
     try:
-        p = subprocess.run([*cosplat.script_argv(paths.QWEN_SERVER), *args], capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run([*cosplat.script_argv(paths.QWEN_SERVER), *args], capture_output=True, text=True, timeout=timeout,
+                           start_new_session=True)                 # ignored on Windows
     except (OSError, subprocess.TimeoutExpired) as e:
         return 1, str(e)
     out = (p.stdout + p.stderr).strip().splitlines()

@@ -4,11 +4,15 @@
 #   lookup-build pass KEY...      full pass over the archive (text, metadata, aliases); minutes
 #   lookup-build embed KEY...     1-bit vectors on the GPU; resumable; hours for so and wp
 #   lookup-build publish KEY...   move finished files into the index folder's KEY/ (atomic, file by file) with a manifest
-#   lookup-build all [KEY...]     everything, for archives whose published index is missing or out of date
+#   lookup-build all [KEY...]     everything, for archives whose published index is missing or out of date (with no
+#                                 KEY, every source whose archive is here; a KEY given must have its archive)
 #   lookup-build status
+#   lookup-build pack DIR [KEY...]  each current index (all but the books) as DIR/KEY-ARCHIVE.tar.gz, and DIR/indexes.tsv
 #
 # Scratch files stay in ~/.local/state/lookup/build (local, never synced). Published files are immutable and portable.
 #   lookup-build clean KEY...     delete scratch text once KEY is published (frees disk space)
+# A packed index is a release asset the installer downloads instead of building it (manifests/indexes.tsv lists them;
+# docs/INSTALL.md, "Prebuilt lookup indexes").
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
@@ -144,6 +148,7 @@ current() {  # published keyword index matches the archive, vectors are complete
 do_all() {
   local k ran_pass
   for k in ${*:-$(keys)}; do
+    [[ $# -gt 0 || "$(kind_of "$k")" == bk || -n "$(zim_of "$k")" ]] || continue
     current "$k" && { echo "$k: up to date"; continue; }
     # a published keyword index with resumable scratch text can finish embedding without redoing the pass
     ran_pass=0
@@ -153,11 +158,48 @@ do_all() {
   done
 }
 
+# the files of a published index, as a packed one holds them (do_publish writes them)
+PACKED="books.xapian docs.tsv meta.bin alias.bin inlinks.u32 tags.txt dups.tsv zim.uuid mean.f32 ids.u32 bonus.u8 vec1.bin manifest.json"
+ASSET_MAX=$(( (2 << 30) - 1 ))      # a GitHub release asset must be under 2 GiB
+
+do_pack() {  # DIR KEY: KEY's current index as DIR/KEY-ARCHIVE.tar.gz, and its manifests/indexes.tsv row on stdout
+  local dir=$1 k=$2 z a asset f bytes
+  local files=()
+  [[ "$(kind_of "$k")" != bk ]] || { echo "$k: the books index is of your own books and is never packed" >&2; return 1; }
+  current "$k" || { echo "$k: no current index with vectors, not packed" >&2; return 1; }
+  z="$(zim_of "$k")"; a="$(basename "$z")"; asset="$k-${a%.zim}.tar.gz"
+  for f in $PACKED; do [[ -f "$INDEX/$k/$f" ]] && files+=("$k/$f"); done
+  # the same files always give the same bytes: PACKED's order, vectors last, and no owners, times or umask. Called as
+  # `do_pack || ...`, which turns off set -e here, so a failed tar is caught by hand.
+  if ! tar -C "$INDEX" --owner=0 --group=0 --numeric-owner --mtime=@0 --mode=u=rw,go=r --format=gnu -cf - "${files[@]}" \
+      | gzip -n > "$dir/.$asset.part"; then
+    rm -f "$dir/.$asset.part"; echo "$k: packing failed" >&2; return 1
+  fi
+  bytes=$(stat -c %s "$dir/.$asset.part")
+  if (( bytes > ASSET_MAX )); then rm -f "$dir/.$asset.part"; echo "$k: $asset is $bytes bytes, over a release asset's 2 GiB" >&2; return 1; fi
+  mv -f "$dir/.$asset.part" "$dir/$asset"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$k" "$a" "$(cat "$INDEX/$k/zim.uuid")" "$asset" "$(sha256sum "$dir/$asset" | cut -d' ' -f1)" "$bytes"
+}
+
+do_pack_all() {  # DIR [KEY...]: pack the keys given (each must be current), or every current index; DIR/indexes.tsv lists them
+  local dir=$1 k failed=0; shift
+  mkdir -p "$dir"
+  {
+    printf '# source\tarchive\tarchive_uuid\tasset\tsha256\tbytes   (prebuilt lookup indexes, one per Kiwix archive; written by lookup-build pack)\n'
+    if [[ $# -gt 0 ]]; then for k in "$@"; do do_pack "$dir" "$k" || failed=1; done
+    else for k in $(keys); do [[ "$(kind_of "$k")" != bk && -n "$(zim_of "$k")" ]] && current "$k" && { do_pack "$dir" "$k" || failed=1; }; done; fi
+  } > "$dir/indexes.tsv.new"
+  mv -f "$dir/indexes.tsv.new" "$dir/indexes.tsv"
+  echo "$(grep -vc '^#' "$dir/indexes.tsv") indexes packed in $dir"
+  return "$failed"
+}
+
 cmd="${1:-status}"; shift || true
 case "$cmd" in
   pass|embed|publish) for k in "$@"; do "do_$cmd" "$k"; done ;;
   all) do_all "$@" ;;
+  pack) [[ $# -ge 1 ]] || { sed -n '2,15p' "$0"; exit 2; }; do_pack_all "$@" ;;
   clean) for k in "$@"; do current "$k" && rm -f "$BUILD/$k"/{text.tsv,chunks.tsv,vec1.bin,books.xapian} && echo "$k: scratch removed" || echo "$k: not published yet, kept"; done ;;
   status) for k in $(keys); do z="$(zim_of "$k")"; [[ "$(kind_of "$k")" == bk ]] && z=books; if [[ -z "$z" ]]; then echo "$k: no archive"; elif current "$k"; then echo "$k: up to date ($(basename "$z"))"; else echo "$k: needs building ($(basename "$z"))"; fi; done ;;
-  *) sed -n '2,12p' "$0"; exit 2 ;;
+  *) sed -n '2,15p' "$0"; exit 2 ;;
 esac

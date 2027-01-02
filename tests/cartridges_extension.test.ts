@@ -15,12 +15,14 @@ const handlers = new Map<string, Handler[]>();
 const commands = new Map<string, any>();
 const emitted: Array<{ name: string; data: any }> = [];
 const sentPrompts: string[] = [];
+const sentNotes: Array<{ message: any; options: any }> = [];
 const execCalls: string[][] = [];
 const pi = {
   on: (e: string, h: Handler) => handlers.set(e, [...(handlers.get(e) ?? []), h]),
   registerCommand: (n: string, c: any) => commands.set(n, c),
   exec: async (cmd: string, args: string[] = []) => { execCalls.push([cmd, ...args]); return { code: 0, stdout: "", stderr: "" }; },
   sendUserMessage: (text: string) => sentPrompts.push(text),
+  sendMessage: (message: any, options: any) => sentNotes.push({ message, options }),
   events: { emit: (name: string, data: any) => emitted.push({ name, data }), on: () => {} },
 };
 let systemPrompt = "";
@@ -32,7 +34,7 @@ const ctx = (model: Record<string, unknown> | undefined) => ({
 const local = { id: "qwen3.5-4b-uabl", contextWindow: 10_000, maxTokens: 8192 };
 const emit = async (e: string, event: any = {}, model: Record<string, unknown> | undefined = local) => {
   let r: any;
-  for (const h of handlers.get(e) ?? []) r = await h({ type: e, ...event }, ctx(model));
+  for (const h of handlers.get(e) ?? []) r = (await h({ type: e, ...event }, ctx(model))) ?? r;   // Pi keeps a changed value
   return r;
 };
 const ask = (prompt: string) => emit("before_agent_start", { messageType: "user", prompt });
@@ -47,6 +49,7 @@ before(async () => {
   process.env.HOME = home;
   process.env.XDG_STATE_HOME = join(home, ".local/state");
   process.env.CART_ROOT = join(import.meta.dirname, "..", "cartridges");
+  process.env.COS_SETTINGS_FILE = join(home, "settings.json");                 // its own, as CI runs each file alone
   process.env.CART_NO_CASEBOOK = "1";
   process.env.COS_REQUEST_LOG = requestLog;
   const mod = await import("../pi-agent/extensions/cartridges.ts");
@@ -86,7 +89,7 @@ test("tuned model requests disable prompt caching and thinking, including summar
     const bareSummary = await emit("before_provider_request", { payload: { model: "qwen3.5-4b-abl-tuned-terse", max_tokens: 25 } });
     assert.equal(bareSummary.cache_prompt, false);
     assert.equal((await request()).cache_prompt, undefined);          // base profiles still use the prompt cache
-    await ask("what does cos-train do with my feedback?");            // the train mode thinks before its first step
+    await ask("Research the history of the transistor in depth");     // research mode thinks before its first step
     const base = await request();
     assert.equal(base.chat_template_kwargs.enable_thinking, true);
     const tunedTurn = await payload({});                               // an adapter learned replies without thinking
@@ -204,14 +207,13 @@ test("/mode pins a mode for every prompt until /mode auto; /code applies to one 
   assert.equal(status.get("cos-mode"), "mode: quick");
 });
 
-test("/mode train pins the train mode; /train is the training extension's, not a one-prompt mode", async () => {
+test("training is not a mode: no /train one-shot here, and /mode train is refused", async () => {
   await emit("session_start", {}, undefined);
-  const c = { isIdle: () => true, ui: { notify: () => {}, setStatus: (k: string, v: string | undefined) => status.set(k, v) } };
-  assert.equal(commands.get("train"), undefined);
+  const notes: string[] = [];
+  const c = { isIdle: () => true, ui: { notify: (m: string) => notes.push(m), setStatus: (k: string, v: string | undefined) => status.set(k, v) } };
+  assert.equal(commands.get("train"), undefined);                      // the training extension owns /train
   await commands.get("mode").handler("train", c);
-  await ask("Who was Ada Lovelace?");
-  assert.equal(status.get("cos-mode"), "mode: train (pinned)");
-  await commands.get("mode").handler("auto", c);
+  assert.equal(notes.at(-1), "mode: quick, research, design, math, code or auto");
 });
 
 test("a one-shot command while COS answers is refused, and the next prompt is routed as usual", async () => {
@@ -241,9 +243,64 @@ test("COS_MODE pins a mode for the session (cos-job's json runs); an unknown nam
 test("each prompt tells loop-guard and training the mode, its search cap and packs", async () => {
   await emit("session_start", {}, undefined);
   await ask("Who was Ada Lovelace?");
-  assert.deepEqual(emitted.at(-1), { name: "cos:mode", data: { mode: "quick", searchCap: 2, packs: [] } });
+  assert.deepEqual(emitted.at(-1), { name: "cos:mode", data: { mode: "quick", searchCap: 2, packs: [], queued: false } });
   await ask("Research the history of the transistor in depth, with sources");
-  assert.deepEqual(emitted.at(-1), { name: "cos:mode", data: { mode: "research", searchCap: 30, packs: ["electronics"] } });
+  assert.deepEqual(emitted.at(-1), { name: "cos:mode", data: { mode: "research", searchCap: 30, packs: ["electronics"], queued: false } });
+});
+
+test("a prompt typed while COS answers gets its own mode and notes, and each prompt its own notebook note", async () => {
+  const books = join(home, "books-queued");
+  mkdirSync(books, { recursive: true }); mkdirSync(join(home, ".config/cos"), { recursive: true });
+  writeFileSync(join(home, ".config/cos/env"), `LOOKUP_BOOKS="${books}"\n`);
+  let clock = 1_000;
+  const msgOf = (text: string) => ({ role: "user", content: [{ type: "text", text }], timestamp: clock++ });
+  const userMsg = (text: string) => emit("message_start", { message: msgOf(text) });
+  const answer = (text: string) => emit("message_end", { message: { role: "assistant", content: [{ type: "text", text }] } });
+  delete process.env.CART_NO_CASEBOOK;
+  try {
+    await emit("session_start", {}, undefined);
+    sentNotes.length = 0;
+    const first = await ask("Who was Ada Lovelace?");
+    assert.match(first.message.content, /\[Mode: quick/);
+    await userMsg("Who was Ada Lovelace?");                                  // the run's own prompt: nothing new
+    assert.equal(sentNotes.length, 0);
+    await emit("tool_result", { toolName: "lookup", input: {}, content: [{ type: "text", text: "card" }] });
+    await answer("A mathematician [1].\n\n[1] Ada Lovelace - https://example.org/ada");
+    // typed meanwhile: Pi delivers it in the same run, with no before_agent_start
+    const queuedMsg = msgOf("Write a C99 function that returns the larger of two ints");
+    await emit("message_start", { message: queuedMsg });
+    assert.deepEqual(emitted.at(-1), { name: "cos:mode", data: { mode: "coding", searchCap: 10, packs: ["c99"], queued: true } });
+    assert.equal(status.get("cos-mode"), "mode: coding · c99");
+    // its notes stand before it in the first request for it and every one after (no steered message: too late)
+    assert.equal(sentNotes.length, 0);
+    const history = [msgOf("Who was Ada Lovelace?"), { role: "assistant", content: [{ type: "text", text: "A mathematician." }] }, queuedMsg];
+    for (const extra of [[], [{ role: "assistant", content: [] }, { role: "toolResult", content: [{ type: "text", text: "ok" }] }]]) {
+      const r = await emit("context", { messages: [...history, ...extra] });
+      const at = r.messages.indexOf(queuedMsg);
+      assert.equal(r.messages[at - 1].customType, "cartridge-doctrine");
+      assert.match(r.messages[at - 1].content, /\[Mode: coding/);
+      assert.equal(r.messages.length, history.length + extra.length + 1);
+    }
+    // the first prompt was finished when the second one started: its note holds its own answer
+    const dir = join(books, "COS notebook");
+    const files = readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith(".md"));
+    assert.equal(files.length, 1);
+    assert.match(files[0], /who-was-ada-lovelace\.md$/);
+    await answer("int max(int a, int b) { return a > b ? a : b; }");
+    await emit("agent_settled", {});
+    const body = readFileSync(join(dir, files[0]), "utf8");
+    assert.match(body, /A mathematician/);
+    assert.ok(!body.includes("int max"), "the second prompt's answer is not filed under the first question");
+    assert.equal(readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith(".md")).length, 1);
+    // the next run starts normally: its own prompt is not taken for a queued one
+    sentNotes.length = 0;
+    await ask("Who painted the Mona Lisa?");
+    await userMsg("Who painted the Mona Lisa?");
+    assert.equal(sentNotes.length, 0);
+    assert.equal(emitted.at(-1)?.data.queued, false);
+  } finally {
+    process.env.CART_NO_CASEBOOK = "1";
+  }
 });
 
 test("every request is logged with its purpose, mode and a hash of tools and system message", async () => {
@@ -399,4 +456,29 @@ test("a note's title leaves out a panel attachment, and an explanation of one al
     "Notebook 2026-12-19 why-does-the-watchdog-fire.md");
   assert.equal(notebookNote(attached + "Explain this.", "See https://x.org", "quick", "2026-12-19"), null);
   assert.equal(notebookNote("A question?", "No link here.", "quick", "2026-12-19"), null);
+});
+
+test("the strictness note: sent with the first prompt, again after a change or compaction, and with mode notes off", async () => {
+  const file = process.env.COS_SETTINGS_FILE!;
+  const level = (l: string) => writeFileSync(file, JSON.stringify({ "lookup.strictness": l }));
+  try {
+    await emit("session_start", {}, undefined);
+    const first = await ask("What is the capital of Peru?");
+    assert.match(first.message.content, /\[Checking: medium\] Facts \(names/);
+    assert.equal(await ask("and of Chile?"), undefined);                                  // sent already
+    level("absolute");
+    const r = await ask("and of Bolivia?");
+    assert.match(r.message.content, /^\[Checking: absolute certainty\]/);
+    const cap = emitted.filter((e) => e.name === "cos:mode").pop()!.data.searchCap;
+    assert.ok(cap >= 20, `absolute searches at least 20 times, not ${cap}`);
+    level("low");
+    await ask("and of Ecuador?");
+    assert.equal(emitted.filter((e) => e.name === "cos:mode").pop()!.data.searchCap, 2);
+    await emit("session_compact", {});
+    process.env.CART_DOCTRINE = "0";                                                       // mode notes off
+    assert.equal((await ask("and of Brazil?")).message.content, readFileSync(join(process.env.CART_ROOT!, "checking/low.md"), "utf8").trim());
+  } finally {
+    delete process.env.CART_DOCTRINE;
+    rmSync(file, { force: true });
+  }
 });

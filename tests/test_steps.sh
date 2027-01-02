@@ -101,7 +101,7 @@ echo "$*" >"%s/npm.args"
 t_requirements_are_pinned_with_hashes() {
   eq "$(grep -cE '^[A-Za-z0-9_.-]+==[^ ]+ \\$' "$ENCY_REPO/manifests/requirements.txt")" "$(grep -cE '^[A-Za-z0-9_.-]+' "$ENCY_REPO/manifests/requirements.txt")"
   eq "$(awk '/^[A-Za-z0-9_.-]+==/ { if (p && !h) bad++; p = 1; h = 0 } /--hash=sha256:[0-9a-f]{64}/ { h = 1 } END { if (p && !h) bad++; print bad + 0 }' "$ENCY_REPO/manifests/requirements.txt")" 0; }
-t_step_kiwix() { setup_cfg; ENCY_DRY_RUN=1; kiwix_latest() { echo "${2}_2026-10.zim"; }; kiwix_sha() { echo "sha-of-$1"; }
+t_step_kiwix() { setup_cfg; ENCY_DRY_RUN=1; kiwix_listing() { :; }; kiwix_latest() { echo "${2}_2026-10.zim"; }; kiwix_sha() { echo "sha-of-$1"; }
   fetch() { echo "fetch $*"; }; out=$(step_kiwix 2>&1); has "$out" "electronics.stackexchange.com_en_all_2026-10.zim"
   has "$out" "sha-of-https://download.kiwix.org/zim/stack_exchange/electronics.stackexchange.com_en_all_2026-10.zim"
   case "$out" in *"no Kiwix archives"*) echo "warned with archives chosen"; return 1 ;; esac
@@ -112,8 +112,8 @@ t_step_kiwix() { setup_cfg; ENCY_DRY_RUN=1; kiwix_latest() { echo "${2}_2026-10.
 t_kiwix_sha_reads_the_published_checksum() {
   stub curl 'case "$*" in *.sha256*) echo "$(printf %064d 7)  x.zim";; esac'; eq "$(kiwix_sha https://h/x.zim)" "$(printf %064d 7)"
   stub curl 'echo "<html>not found</html>"'; eq "$(kiwix_sha https://h/x.zim)" ""; }
-t_step_lookup_and_verify() { setup_cfg; ENCY_DRY_RUN=1; lookup_libs_ok() { :; }; out=$(step_lookup 2>&1); has "$out" "make -C"; has "$out" "run 'cos-index' later"
-  kv_set "$ENCY_CONFIG" LOOKUP_BUILD yes; has "$(step_lookup 2>&1)" lookup-build; has "$(step_verify 2>&1)" "qwen-server start"; }
+t_step_lookup_and_verify() { setup_cfg; ENCY_DRY_RUN=1; lookup_libs_ok() { :; }; out=$(step_lookup 2>&1); has "$out" "make -C"
+  kv_set "$ENCY_CONFIG" LOOKUP_BUILD yes; has "$(step_lookup 2>&1)" "lookup-build all"; has "$(step_verify 2>&1)" "qwen-server start"; }
 t_step_verify_fails_when_the_server_or_health_check_fails() { setup_cfg; ENCY_DRY_RUN=0; mkdir -p "$HOME/.local/bin"
   printf '#!/bin/sh\necho "server exited; see log"\nexit 1\n' >"$HOME/.local/bin/qwen-server"; chmod +x "$HOME/.local/bin/qwen-server"
   local code=0 out; out=$(step_verify 2>&1) || code=$?; eq "$code" 1; has "$out" "server exited; see log"
@@ -125,14 +125,16 @@ t_step_lookup_build_failure_is_fatal() { setup_cfg; local d="$HOME/.local/share/
   printf 'all:\n\t@true\n' >"$d/src/Makefile"; fails step_lookup; touch "$d/bin"/{lkbuild,lkdump,lookupd,lkbooks}; chmod +x "$d/bin"/*
   step_lookup 2>/dev/null; }
 t_install_all_resumes() { setup_cfg; lookup_tools_ok() { :; }; for s in $STEPS; do eval "step_$s() { echo $s >>\"\$TMP/ran\"; }"; done; step_kiwix() { return 1; }
+  step_probe() { echo probe >>"$TMP/ran"; kv_set "$ENCY_STATE" probe_cpu_tps 30; }   # measured, so its stamp holds no time
   fails install_all; has "$(cat "$TMP/ran")" python; fails step_done kiwix; step_kiwix() { echo kiwix >>"$TMP/ran2"; }; : >"$TMP/ran"; install_all 2>/dev/null
-  eq "$(cat "$TMP/ran" | tr '\n' ' ')" "lookup voice verify "; eq "$(cat "$TMP/ran2")" kiwix; }
+  eq "$(cat "$TMP/ran" | tr '\n' ' ')" "indexes lookup voice verify "; eq "$(cat "$TMP/ran2")" kiwix; }
 t_install_all_honors_errexit_inside_a_step() { setup_cfg; lookup_tools_ok() { :; }; for st in $STEPS; do eval "step_$st() { :; }"; done
   step_kiwix() { false; echo continued >"$TMP/continued"; }
   local code=0 out; set +e; out=$(install_all 2>&1); code=$?; set -e
   eq "$code" 1; has "$out" "step kiwix failed"; [ ! -e "$TMP/continued" ]; fails step_done kiwix; }
 t_install_all_records_each_step_by_name() { setup_cfg; lookup_tools_ok() { :; }; for st in $STEPS; do eval "step_$st() { :; }"; done
-  step_models() { s=clobbered; step=clobbered; f=x; u=x; }; install_all 2>/dev/null
+  step_models() { s=clobbered; step=clobbered; f=x; u=x; }; step_probe() { kv_set "$ENCY_STATE" probe_cpu_tps 30; }   # measured
+  install_all 2>/dev/null
   for st in $STEPS; do step_done "$st" || { echo "step $st not recorded"; return 1; }; done
   ! grep -q '^step_=' "$ENCY_STATE"; ! grep -q clobbered "$ENCY_STATE"; }
 t_files_step_reruns_when_repo_files_change() { local r="$TMP/repo" a b
@@ -194,7 +196,7 @@ PY
   eq "$(grep -c 'Address the user as Sir' "$a/AGENTS.md")" 1; eq "$(ls "$a"/AGENTS.md.bak-* | wc -l)" 1
   ENCY_DRY_RUN=1; has "$(install_pi_agent 2>&1)" "keep your settings"; }
 t_install_pi_agent_keeps_the_users_persona() { setup_cfg; local a="$HOME/.local/share/cos/agent"; mkdir -p "$a"
-  install_pi_agent 2>/dev/null; has "$(cat "$a/AGENTS.md")" "You are an assistant in COS (Central Operating System)"
+  install_pi_agent 2>/dev/null; has "$(cat "$a/AGENTS.md")" "You are the assistant in COS, on this computer."
   [ "$(grep -c '<!-- library-map' "$a/AGENTS.md")" = 0 ]                                     # generated per machine, never shipped
   python3 - "$a/AGENTS.md" <<'PY'
 import sys
@@ -204,7 +206,7 @@ open(f, "w").write(t[:a] + "<!-- persona: mine -->\n# Identity\nYou are AM. Addr
 PY
   install_pi_agent 2>/dev/null
   has "$(cat "$a/AGENTS.md")" "You are AM. Address me as Sir."
-  eq "$(grep -c 'You are an assistant in COS (Central Operating System)' "$a/AGENTS.md")" 0; eq "$(grep -c '<!-- persona:' "$a/AGENTS.md")" 1
+  eq "$(grep -c 'You are the assistant in COS, on this computer.' "$a/AGENTS.md")" 0; eq "$(grep -c '<!-- persona:' "$a/AGENTS.md")" 1
   has "$(cat "$a/AGENTS.md")" "Build and calculate with tools"; }
 t_install_pi_agent_ignores_lines_of_older_repo_versions() { setup_cfg; local a="$HOME/.local/share/cos/agent" first; mkdir -p "$a"
   first=$(git -C "$ENCY_REPO" log --reverse --format=%H -- pi-agent/AGENTS.md 2>/dev/null || true); first=${first%%$'\n'*}   # no pipe: head would SIGPIPE git
@@ -295,9 +297,11 @@ t_unbind_panel_key_keeps_a_linked_file_and_lines_after_a_broken_block() { setup_
 t_retire_old_cartridges_keeps_casebooks() { setup_cfg; local c="$HOME/.local/share/cartridges"
   mkdir -p "$c/c99/casebook" "$c/c99/cards" "$c/asm-x86" "$c/lookup" "$c/packs/c99"; echo '{}' >"$c/c99/cartridge.json"; echo '{}' >"$c/asm-x86/cartridge.json"
   echo solved >"$c/c99/casebook/one.md"; echo '{}' >"$c/lookup/cartridge.json"; echo keep >"$c/lookup/sources.tsv"
+  mkdir -p "$c/train/ct"; echo '{}' >"$c/train/cartridge.json"; echo mode >"$c/train/PROMPT.md"; echo code >"$c/train/ct/cli.py"
   retire_old_cartridges
   [ ! -e "$c/c99" ]; [ ! -e "$c/asm-x86" ]; eq "$(cat "$c/packs/c99/casebook/one.md")" solved
-  [ ! -e "$c/lookup/cartridge.json" ]; [ -f "$c/lookup/sources.tsv" ]; }
+  [ ! -e "$c/lookup/cartridge.json" ]; [ -f "$c/lookup/sources.tsv" ]
+  [ ! -e "$c/train/cartridge.json" ]; [ ! -e "$c/train/PROMPT.md" ]; [ -f "$c/train/ct/cli.py" ]; }   # the mode goes, cos-train stays
 t_step_files_installs_the_short_system_prompt() { setup_cfg; local a="$HOME/.local/share/cos/agent"
   step_files 2>/dev/null; cmp -s "$ENCY_REPO/pi-agent/SYSTEM.md" "$a/SYSTEM.md"
   [ "$(wc -c <"$a/SYSTEM.md")" -le 1500 ]; }   # it replaces Pi's preamble, tool list, rules and docs (~5.2K chars)
@@ -350,3 +354,27 @@ t_step_devtools_installs_esp_idf_with_the_pinned_installer() { setup_cfg; fake_r
   case "$out" in *eim-cli*|*idf_tools.py*) echo "installed again: $out"; return 1 ;; esac
   arch() { echo riscv64; }; rm "$(idf_activate)"; fails eim_install
   fake_root alpine; has "$(step_devtools 2>&1)" "not packaged for this distribution"; }
+
+t_step_probe_measures_this_machine_with_llama_bench() { setup_cfg; local d out
+  fetch() { mkdir -p "$(dirname "$2")"; : >"$2"; }
+  d=$(llama_dir cuda13); mkdir -p "$d"; kv_set "$ENCY_STATE" llama_backend cuda13; kv_set "$ENCY_STATE" llama_device CUDA0
+  # a fake llama-bench: 250 tok/s on the GPU, 31.6 on the CPU (-dev none), one JSON line per run, as the real one prints
+  printf '#!/bin/sh\necho "$*" >>"%s/bench"\ncase "$*" in *"-dev none"*) t=31.6 ;; *) t=250.2 ;; esac\necho "{\\"n_gen\\": 64, \\"avg_ts\\": $t}"\n' "$TMP" >"$d/llama-bench"
+  chmod +x "$d/llama-bench"
+  out=$(step_probe 2>&1); has "$out" "CUDA0 250 tok/s, CPU 31 tok/s"
+  eq "$(probe_result)" "250 31"
+  has "$(sed -n 1p "$TMP/bench")" "-ngl 99 -dev CUDA0"; has "$(sed -n 2p "$TMP/bench")" "-ngl 0 -dev none"
+  has "$(cat "$TMP/bench")" "-m $(models_dir)/qwen3.5-0.8b/Qwen3.5-0.8B-IQ4_XS.gguf"
+  has "$(step_stamp probe)" "done:0:$LLAMA_TAG:cuda13:"; case "$(step_stamp probe)" in *unmeasured*) echo "measured, but retried"; return 1 ;; esac
+  # the GPU run fails (its memory in use): nothing recorded, so the defaults come from the detected hardware
+  printf '#!/bin/sh\ncase "$*" in *"-dev none"*) echo "{\\"avg_ts\\": 30}" ;; *) exit 1 ;; esac\n' >"$d/llama-bench"
+  out=$(step_probe 2>&1); has "$out" "could not run on CUDA0"; eq "$(probe_result)" ""
+  # a CPU-only machine: the CPU run alone
+  kv_set "$ENCY_STATE" llama_backend cpu; d=$(llama_dir cpu); mkdir -p "$d"; printf '#!/bin/sh\necho "{\\"avg_ts\\": 18.9}"\n' >"$d/llama-bench"; chmod +x "$d/llama-bench"
+  step_probe >/dev/null 2>&1; eq "$(probe_result)" "0 18"
+  # offline, --no-probe and a dry run: nothing measured
+  fetch() { return 1; }; has "$(step_probe 2>&1)" "could not download"; eq "$(probe_result)" ""
+  has "$(step_stamp probe)" ":unmeasured "                       # measured nothing: the next run tries again
+  ENCY_NO_PROBE=1; has "$(step_probe 2>&1)" "--no-probe"; has "$(step_stamp probe)" "done:1:"; ENCY_NO_PROBE=0
+  ENCY_DRY_RUN=1; has "$(step_probe 2>&1)" "[dry-run] speed probe"
+  rm -f "$d/llama-bench"; ENCY_DRY_RUN=0; fetch() { :; }; eq "$(probe_run "$d" /m none)" ""; }

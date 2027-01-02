@@ -13,7 +13,8 @@
  *  - replies are spoken sentence by sentence while they stream (only the answer text: never thinking or tool output;
  *    code blocks and tables are described). An interrupt (alt+s, a new prompt, starting to dictate) cuts the voice
  *    off and silences the rest of that reply; the reply to what you said or typed next is spoken.
- *  - /voice opens a menu of every setting; each change is saved as the default in ~/.config/cos/voice.json
+ *  - Options › Voice › Voice settings (or /voice alone) lists every setting; each change is saved as the default in
+ *    ~/.config/cos/voice.json
  *    (install.sh writes the first one). SUBCOMMANDS are typed shortcuts; /say TEXT speaks anything.
  *  - cos --voice speaks replies for this session only.
  * Installed as extensions/voice/index.ts only when voice is chosen in install.sh; speech-text.ts holds the text rules
@@ -29,6 +30,8 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import type { Page } from "../options/menu.ts";
+import { OPEN_EVENT, PAGE_EVENT } from "../options/panel.ts";
 import { loadIdentity, saveName, validName } from "../persona/identity.ts";
 import { ConversationContext, SentenceChunker, addressed, messageText, spokenCommand } from "./speech-text.ts";
 
@@ -116,6 +119,9 @@ function voice(args: string[], env: Record<string, string> = {}, onChild?: (c: C
     onChild?.(p);
   });
 }
+
+/** The Voice settings page's id in Options (the voice.settings setting opens it). */
+export const VOICE_PAGE = "voice.settings";
 
 export default function (pi: ExtensionAPI) {
   let settings = loadSettings();
@@ -414,37 +420,40 @@ export default function (pi: ExtensionAPI) {
   // ---------- settings (the /voice menu and its shortcuts) ----------
   const onOff = (b: boolean) => (b ? "on" : "off");
   const speedText = () => (settings.speed ? `${settings.speed} words a minute` : "the voice's own");
-  type Item = { label: () => string; run: (ctx: ExtensionContext) => Promise<void> | void };
+  // each setting: its name, its value, and what Enter does: toggle flips it in place, run asks in a dialog
+  type Item = { name: string; value: () => string; toggle?: boolean; run: (ctx: ExtensionContext) => Promise<void> | void };
   const ITEMS: Item[] = [
-    { label: () => `Spoken replies: ${onOff(speakOn())}`, run: () => setSpeak(!speakOn()) },
-    { label: () => `Voice: ${settings.preset}`, run: async (ctx) => { const v = await pickFrom(ctx, "Voice", presetInfo().map(([n, d]) => `${n}  ${d}`)); if (v) setPreset(v.split(/\s+/)[0]); } },
-    { label: () => `Speed: ${speedText()}`, run: async (ctx) => { const v = await ctx.ui.input("Words per minute (80 to 450), or default", String(settings.speed ?? "")); if (v !== undefined) setSpeed(v.trim()); } },
-    { label: () => `Long replies: ${settings.brief ? "first paragraph only" : "spoken in full"}`, run: () => setBrief(!settings.brief) },
-    { label: () => `Dictated words: ${settings.autosend ? "sent straight away" : "go into the prompt box"}`, run: () => setAutosend(!settings.autosend) },
-    { label: () => `Dictation ends: ${UNTIL[settings.stop]}`, run: async (ctx) => { const v = await pickFrom(ctx, "Dictation ends", Object.entries(UNTIL).map(([k, d]) => `${k}  ${d}`)); if (v) setUntil(v.split(/\s+/)[0]); } },
-    { label: () => `Wake word: ${settings.wake ? `on, say "${wakeName() || "?"}"` : "off"}`, run: () => setWake(!settings.wake) },
-    { label: () => `Name: ${wakeName() || "none"}`, run: async (ctx) => { const v = await ctx.ui.input("The assistant's name (its wake word)", wakeName()); if (v !== undefined) setName(v.trim()); } },
-    { label: () => "Check the voice setup (speak a sentence and recognize it)", run: () => check() },
+    { name: "Spoken replies", value: () => onOff(speakOn()), toggle: true, run: () => setSpeak(!speakOn()) },
+    { name: "Voice", value: () => settings.preset, run: async (ctx) => { const v = await pickFrom(ctx, "Voice", presetInfo().map(([n, d]) => `${n}  ${d}`)); if (v) setPreset(v.split(/\s+/)[0]); } },
+    { name: "Speed", value: speedText, run: async (ctx) => { const v = await ctx.ui.input("Words per minute (80 to 450), or default", String(settings.speed ?? "")); if (v !== undefined) setSpeed(v.trim()); } },
+    { name: "Long replies", value: () => (settings.brief ? "first paragraph only" : "spoken in full"), toggle: true, run: () => setBrief(!settings.brief) },
+    { name: "Dictated words", value: () => (settings.autosend ? "sent straight away" : "go into the prompt box"), toggle: true, run: () => setAutosend(!settings.autosend) },
+    { name: "Dictation ends", value: () => UNTIL[settings.stop], run: async (ctx) => { const v = await pickFrom(ctx, "Dictation ends", Object.entries(UNTIL).map(([k, d]) => `${k}  ${d}`)); if (v) setUntil(v.split(/\s+/)[0]); } },
+    { name: "Wake word", value: () => (settings.wake ? `on, say "${wakeName() || "?"}"` : "off"), toggle: true, run: () => setWake(!settings.wake) },
+    { name: "Name", value: () => wakeName() || "none", run: async (ctx) => { const v = await ctx.ui.input("The assistant's name (its wake word)", wakeName()); if (v !== undefined) setName(v.trim()); } },
+    { name: "Check the voice setup (speak a sentence and recognize it)", value: () => "", run: () => check() },
   ];
+
+  /** The Voice settings page of Options: a row per item (the voice.settings setting opens it). */
+  const voicePage = (ctx: ExtensionContext): Page => ({
+    id: VOICE_PAGE,
+    title: "Voice settings",
+    header: () => (engineNote ? [engineNote] : []),
+    rows: () => ITEMS.map((i, n) => ({
+      id: `voice:${n}`, label: i.name, value: i.value(), help: "Saved as the defaults · applies now",
+      ...(i.toggle ? { cycle: () => { i.run(ctx); setStatus(); } } : { run: async () => { await i.run(ctx); setStatus(); } }),
+    })),
+  });
+  let engineNote = "";                                                // what is missing for speech, shown above the rows
 
   async function pickFrom(ctx: ExtensionContext, title: string, options: string[]): Promise<string | undefined> {
     return ctx.ui.select(title, options);
   }
 
-  /** /voice alone: pick a setting to change, until Esc; each change is saved */
+  /** /voice alone: the Voice settings page of Options, with what is missing for speech above it */
   async function menu(ctx: ExtensionContext): Promise<void> {
-    const problems = await engineProblems();
-    if (problems) notify(problems, "warning");
-    for (;;) {
-      const labels = ITEMS.map((i) => i.label());
-      let choice: string | undefined;
-      try { choice = await ctx.ui.select("Voice settings (saved as the defaults; Esc to close)", labels); }
-      catch { notify(labels.join("\n")); return; }                  // no interactive UI: list them
-      const item = ITEMS[labels.indexOf(choice ?? "")];
-      if (!item) return;
-      await item.run(ctx);
-      setStatus();
-    }
+    engineNote = await engineProblems();
+    pi.events?.emit(OPEN_EVENT, { id: VOICE_PAGE, ctx });
   }
 
   function setSpeak(on: boolean): void {
@@ -513,6 +522,7 @@ export default function (pi: ExtensionAPI) {
     sessionSpeak = pi.getFlag("voice") === true;
     setStatus();
     if (settings.wake) resumeWake(1000);
+    pi.events?.emit(PAGE_EVENT, { id: VOICE_PAGE, page: voicePage });
   });
 
   pi.on("input", async (event, ctx) => {

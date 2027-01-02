@@ -79,3 +79,13 @@ function tail(text) {
   var t = String(text || "")
   return t.length > SHOWN_QUESTION ? "…" + t.slice(t.length - SHOWN_QUESTION + 1) : t
 }
+
+// What `cos-desktop options [...]` printed: { options, error, note }: the settings (null when the output was not
+// the expected JSON), why a change was not made, and what a reset did.
+function options(stdout) {
+  var r = null
+  try { r = JSON.parse(String(stdout || "").trim().split("\n").pop()) } catch (e) { r = null }
+  if (!r || typeof r !== "object") return { options: null, error: "cos-desktop options gave no answer", note: "" }
+  var o = r.options && typeof r.options === "object" && Array.isArray(r.options.settings) ? r.options : null
+  return { options: o, error: r.ok ? "" : String(r.error || "not changed").slice(0, 300), note: String(r.observation || "").slice(0, 200) }
+}

@@ -162,7 +162,7 @@ echo '{"type": "done", "text": "", "session": ""}'""")
         for rating in ("good", "bad"):
             code, r = call("feedback", rating)
             self.assertEqual((code, r["action"], r["target"], r["observation"]), (0, "feedback", rating, "noted"))
-        with open(os.path.join(self.dir, "chat.log")) as f: self.assertEqual(f.read(), "ask --stream /good\nask --stream /bad\n")
+        with open(os.path.join(self.dir, "chat.log")) as f: self.assertEqual(f.read(), "ask --stream /train good\nask --stream /train bad\n")
         code, r = call("feedback", "meh")
         self.assertEqual((code, r["action"]), (2, "usage"))
 

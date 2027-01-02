@@ -1,18 +1,41 @@
-t_default_for_picks_the_tuned_model_when_it_fits() {
+t_default_for_picks_the_tuned_model_when_it_fits() {   # no speed probe: the rule from the detected hardware alone
   eq "$(default_for core 4096 16000)" qwen35-4b; eq "$(default_for core 24576 64000)" qwen35-4b      # bigger only by hand
   eq "$(default_for fast 8192 32000)" qwen35-4b-mtp; eq "$(default_for abl 4096 16000)" qwen35-4b-heretic
-  eq "$(default_for uabl 4096 16000)" qwen35-4b-heretic-zuzett; eq "$(default_for uabl 24576 64000)" qwen35-4b-heretic-zuzett
+  eq "$(default_for uabl 4096 16000)" qwen35-4b-mtp-heretic-uabl; eq "$(default_for uabl 24576 64000)" qwen35-4b-mtp-heretic-uabl
   eq "$(default_for uabl 3000 16000)" qwen35-2b-heretic-uabl      # the tuned one does not fit: the largest that does
-  eq "$(default_for core 2048 16000)" qwen35-4b                   # nothing fits the GPU: the smallest
+  eq "$(default_for core 1024 16000)" qwen35-0.8b                 # nothing fits the GPU: the smallest
   eq "$(default_for nothing 4096 16000)" skip
-  for s in core fast abl; do eq "$(cat_rows | awk -F'\t' -v s=$s '$2 == s' | wc -l)" 3; done
-  eq "$(cat_rows | awk -F'\t' '$2 == "uabl"' | wc -l)" 5
+  for s in core fast; do eq "$(cat_rows | awk -F'\t' -v s=$s '$2 == s' | wc -l)" 5; done
+  eq "$(cat_rows | awk -F'\t' '$2 == "abl"' | wc -l)" 3; eq "$(cat_rows | awk -F'\t' '$2 == "uabl"' | wc -l)" 6
   cat_rows | awk -F'\t' '{ if (prev[$2] != "" && $4 < prev[$2]) { print "not weakest-first: " $1; exit 1 } prev[$2] = $4 }'; }
+
+t_default_for_with_a_speed_probe_picks_the_strongest_that_reaches_the_target() {   # rates: GPU and CPU tok/s of the probe
+  local s id
+  for s in core fast abl uabl; do                     # a card that holds the tuned model: never heavier than it
+    for m in "4096 16000 250 32" "24576 64000 600 60"; do set -- $m
+      id=$(default_for "$s" "$1" "$2" "$3" "$4"); eq "$id" "$(awk -F'\t' -v s="profiles/$s" '$10 == s { print $1; exit }' <(cat_rows))"; done; done
+  eq "$(default_for core 0 16000 0 32)" qwen35-0.8b               # CPU only: the 0.8B reaches 20 tok/s, the 2B does not
+  eq "$(default_for fast 0 16000 0 60)" qwen35-2b-mtp             # a faster CPU: the 2B reaches it
+  eq "$(default_for core 2048 16000 180 30)" qwen35-2b            # a 2 GB card: the 2B, partly on the GPU
+  eq "$(default_for uabl 2048 16000 180 30)" qwen35-2b-heretic-uabl
+  eq "$(default_for abl 0 8000 0 12)" qwen35-4b-heretic           # nothing reaches it: the fastest that runs
+  eq "$(default_for core 0 3000 0 5)" qwen35-0.8b                 # nothing runs here: the smallest, as without a probe
+  eq "$(default_for core 8000 16000 50 0)" qwen35-2b              # a CPU under 1 tok/s: the models all on the GPU
+  ENCY_CONFIG="$TMP/t.env"; : >"$ENCY_CONFIG"; kv_set "$ENCY_CONFIG" SPEED_TARGET 10
+  eq "$(speed_target)" 10; eq "$(default_for core 0 16000 0 32)" qwen35-2b     # a lower target: a stronger model
+  kv_set "$ENCY_CONFIG" SPEED_TARGET 5; eq "$(default_for core 0 16000 0 32)" qwen35-4b
+  kv_set "$ENCY_CONFIG" SPEED_TARGET lots; eq "$(speed_target)" 20
+  # the probe this machine measured is used when no rates are given
+  ENCY_STATE="$TMP/state"; kv_set "$ENCY_STATE" probe_gpu_tps 0; kv_set "$ENCY_STATE" probe_cpu_tps 32
+  eq "$(probe_result)" "0 32"; eq "$(default_for core 0 16000)" qwen35-0.8b
+  has "$(est_label qwen35-0.8b 0)" "~32 tok/s here"
+  kv_set "$ENCY_STATE" probe_cpu_tps ""; eq "$(probe_result)" ""; eq "$(est_label qwen35-0.8b 0)" ""; }
+
 t_wizard_auto_writes_answers() { ENCY_YES=1; ENCY_CONFIG="$TMP/a.env"; laptop
   wizard 2>/dev/null; for k in DATA_DIR VRAM_MIB BACKEND SLOT_core SLOT_fast SLOT_abl SLOT_uabl KIWIX LOOKUP_BUILD DESKTOP; do [ -n "$(kv_get "$ENCY_CONFIG" $k)" ] || { echo "missing $k"; return 1; }; done
   grep -q '^KIWIX_DIR=$' "$ENCY_CONFIG" || { echo "missing KIWIX_DIR"; return 1; }
   grep -q '^BOOKS_DIR=$' "$ENCY_CONFIG" || { echo "missing BOOKS_DIR"; return 1; }
-  eq "$(kv_get "$ENCY_CONFIG" SLOT_core)" qwen35-4b; eq "$(kv_get "$ENCY_CONFIG" KIWIX)" "wpn ee"; eq "$(kv_get "$ENCY_CONFIG" LOOKUP_BUILD)" no
+  eq "$(kv_get "$ENCY_CONFIG" SLOT_core)" auto; eq "$(cfg SLOT_core)" qwen35-4b; eq "$(kv_get "$ENCY_CONFIG" KIWIX)" "wpn ee"; eq "$(kv_get "$ENCY_CONFIG" LOOKUP_BUILD)" no
   ENCY_CONFIG="$TMP/b.env"; ENCY_DATA_DEFAULT='~/data//'; wizard 2>/dev/null; eq "$(kv_get "$ENCY_CONFIG" DATA_DIR)" "$HOME/data"; }
 t_wizard_keeps_gpu_answers_when_no_gpu_is_visible() { ENCY_YES=1; ENCY_CONFIG="$TMP/g.env"; laptop; rm -rf "$ENCY_ROOT/sys"
   printf 'BACKEND=vulkan\nVRAM_MIB=4096\n' >"$ENCY_CONFIG"

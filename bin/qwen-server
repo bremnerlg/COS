@@ -12,7 +12,9 @@ Usage: qwen-server start [PROFILE]   start (default profile: core); no-op if alr
 Profile files: one "flag value" or "flag" per line -> --flag value. Optional directives:
   # require-free-vram-mib N      # require-free-ram-mib N
 A profile with a "lora PATH" line always gets --no-cache-prompt and --cache-ram 0: llama.cpp can reuse a mismatched
-cached prefix with a LoRA adapter and repeat an earlier answer.
+cached prefix with a LoRA adapter and repeat an earlier answer. PROFILE.local.conf beside a profile holds Options'
+changes to it (Models & server › Model server), read after the profile: a "key value" line replaces the profile's key
+(or adds it), a "!key" line removes it. The installer rewrites the profiles and never this file.
 
 The server takes requests only with the key in ~/.config/cos/server.key (made on the first start, readable by this
 user only), so web pages in a browser cannot use it; /health stays open. Clients send "Authorization: Bearer KEY".
@@ -49,15 +51,21 @@ LOAD_SECONDS = 240                  # how long a model may take to load
 STOP_SECONDS = 10                   # how long a stopping server gets before it is ended at once
 CRASH = re.compile(r"CUDA error|out of memory|ErrorOutOfDeviceMemory|failed to allocate")
 LORA_CACHE_FLAGS = ("cache-prompt", "no-cache-prompt", "cache-ram")
+LOCAL_SUFFIX = ".local.conf"        # PROFILE.local.conf: Options' changes to PROFILE (profile_args)
+
+
+def profile_names():
+    """The profiles by name: every PROFILE.conf in PROFILES except the PROFILE.local.conf overrides."""
+    try:
+        return sorted(f[:-5] for f in os.listdir(PROFILES) if f.endswith(".conf") and not f.endswith(LOCAL_SUFFIX))
+    except OSError:
+        return []
 
 
 def default_profile():
     """core when it exists, else the first profile by name, else ""."""
     if os.path.isfile(os.path.join(PROFILES, "core.conf")): return "core"
-    try:
-        names = sorted(f[:-5] for f in os.listdir(PROFILES) if f.endswith(".conf"))
-    except OSError:
-        names = []
+    names = profile_names()
     return names[0] if names else ""
 
 
@@ -147,9 +155,14 @@ def profile_args(name):
     if not os.path.isfile(path):
         print(f"unknown profile '{name}' (see: qwen-server profiles)", file=sys.stderr)
         sys.exit(1)
-    lines = [l.strip().split(None, 1) for l in read(path).splitlines()]
-    lines = [l for l in lines if l and not l[0].startswith("#")]
+    entries = lambda text: [l for l in (l.strip().split(None, 1) for l in text.splitlines()) if l and not l[0].startswith("#")]
+    lines = entries(read(path))
+    local = entries(read(os.path.join(PROFILES, f"{name}{LOCAL_SUFFIX}")))
+    drop = {l[0][1:] for l in local if l[0].startswith("!")}
+    over = {l[0]: l[1:] for l in local if not l[0].startswith("!")}
     lora = any(l[0] == "lora" for l in lines)
+    lines = [[l[0], *over.pop(l[0])] if l[0] in over else l for l in lines if l[0] not in drop]
+    lines += [[k, *over[k]] for k in sorted(over)]                  # keys the profile does not have, in name order
     args = []
     for l in lines:
         if lora and l[0] in LORA_CACHE_FLAGS: continue
@@ -317,10 +330,9 @@ def main(argv):
         else: print("not running")
         return 0
     if cmd == "profiles":
-        for f in sorted(os.listdir(PROFILES)) if os.path.isdir(PROFILES) else []:
-            if f.endswith(".conf"):
-                first = (read(os.path.join(PROFILES, f)).splitlines() or [""])[0]
-                print(f"{f[:-5]:<14} {re.sub(r'^# *', '', first)}")
+        for n in profile_names():
+            first = (read(os.path.join(PROFILES, f"{n}.conf")).splitlines() or [""])[0]
+            print(f"{n:<14} {re.sub(r'^# *', '', first)}")
         return 0
     if cmd == "idle":
         return idle(int(arg) if arg.isdigit() else 300)

@@ -697,9 +697,15 @@ double overlap(const TermSet& ts, sv text, Xapian::Stem& stem) {
     return x / (1 + 0.12 * std::log(1.0 + double(n) / 25));
 }
 
+// The HTML of a page, with its real path and title. A LibreTexts page (mindtouch2zim) index/page_N is an empty shell
+// whose text is the htmlBody of content/page_content_N.json: that text is returned instead, as lkbuild reads it.
 std::string page_html(Source& s, const std::string& path, std::string& real, std::string& title) {
     auto it = s.zim->getEntryByPath(path).getItem(true);
     real = it.getPath(); title = it.getTitle();
+    if (real.compare(0, 11, "index/page_") == 0) {
+        std::string json = "content/page_content_" + real.substr(11) + ".json";
+        if (s.zim->hasEntryByPath(json)) return mindtouch_html(std::string(s.zim->getEntryByPath(json).getItem(true).getData()));
+    }
     return std::string(it.getData());
 }
 

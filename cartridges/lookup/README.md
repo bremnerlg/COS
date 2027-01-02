@@ -29,7 +29,9 @@ A lookup shares the model server with the Pi conversation. Qwen3.5 is a hybrid m
 from a saved state, so a lookup's own prompts would otherwise force the next reply to read the whole conversation
 again (about 30 s at 30K tokens). `lookup ask` and `lookup research` therefore park the conversation: they save the
 server's slot to `$XDG_RUNTIME_DIR/qwen-server-slots/` (in RAM) before they start and restore it when they finish or
-are cancelled, which takes about 0.1 s per 10K tokens. `qwen-server` starts the server with that folder.
+are cancelled, which takes about 0.1 s per 10K tokens. `qwen-server` starts the server with that folder. Each saved
+state is about 430 MB and the folder is shared with the desktop: a lookup removes its file afterwards (also after a
+failed save), and the files of lookups that were killed before their cleanup are removed by the next one.
 
 When no source answers, a second search with new terms runs only if some source came close in the first round
 (sufficiency at least `recover_suff`, 0.25). In the evals the second search never rescued a question below that, and

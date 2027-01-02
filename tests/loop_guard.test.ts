@@ -1,6 +1,6 @@
 // Integration tests for pi-agent/extensions/loop-guard.ts: the real extension and a fake Pi (events, tool calls).
 // Run: node --test tests/loop_guard.test.ts
-import { before, test } from "node:test";
+import { before, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -63,6 +63,20 @@ test("a model that keeps calling disabled tools is stopped; the next prompt brin
   assert.equal(toolListChanges, 0);
 });
 
+test("a prompt typed while COS answers (no before_agent_start) gets its own searches and its tools back", async () => {
+  listeners.get("cos:mode")!({ mode: "quick", searchCap: 2 });
+  await ask("Who was Ada Lovelace?");
+  await emit("message_start", { message: { role: "user", content: [{ type: "text", text: "Who was Ada Lovelace?" }] } });
+  assert.equal(await call("lookup", { question: "Ada Lovelace biography" }), undefined);
+  assert.equal(await call("lookup", { question: "Analytical Engine notes author" }), undefined);
+  assert.equal((await call("lookup", { question: "Charles Babbage collaborator" })).block, true);   // the cap is spent
+  // the next prompt joins the running run as a follow-up
+  await emit("message_start", { message: { role: "user", content: [{ type: "text", text: "and who was Alan Turing?" }] } });
+  assert.equal(await call("lookup", { question: "Alan Turing biography" }), undefined);
+  assert.equal(await call("kb_search", { query: "Turing machine definition" }), undefined);
+  assert.equal(toolListChanges, 0);
+});
+
 test("without a mode the default cap of 10 searches applies", async () => {
   listeners.get("cos:mode")!({ mode: "coding" });
   await ask("q2");
@@ -113,4 +127,44 @@ test("web_search asks for at most 4 results, and web output is cut to 3,000 char
   const r3 = await emit("tool_result", { toolName: "web_search", toolCallId: "w6", content: [{ type: "text", text: searchOwn }] });
   assert.match(r3.content[0].text, /the full text is in \/tmp\/results\.md /);
   assert.equal(await emit("tool_result", { toolName: "web_fetch", toolCallId: "w4", content: [{ type: "text", text: "short" }] }), undefined);
+});
+
+test("a rate-limited web search points to the local library and stays off for 15 minutes, across prompts", async () => {
+  const LIMIT = "Error: Exa free MCP rate limit hit (429): too many requests\nSet EXA_API_KEY, TAVILY_API_KEY, BRAVE_API_KEY, or SEARXNG_URL";
+  let now = Date.UTC(2026, 11, 24, 10, 0);
+  const clock = mock.method(Date, "now", () => now);
+  pi.getActiveTools = () => ["lookup", "kb_search", "web_search"];
+  await ask("who discovered Ohm's law?");
+  const other = await emit("tool_result", { toolName: "web_search", toolCallId: "wl0", isError: true,
+    content: [{ type: "text", text: "Error: timed out after 25s searching for \"ohm\"" }] });
+  assert.equal(other, undefined);                                                  // another failure: left alone
+  assert.equal(await call("web_search", { query: "ohm" }), undefined);
+
+  const r = await emit("tool_result", { toolName: "web_search", toolCallId: "wl1", isError: true,
+    content: [{ type: "text", text: LIMIT }], details: { query: "ohm", error: LIMIT.slice(7) } });
+  assert.match(r.content[0].text, /^web-guard: the web search is rate-limited, so web_search is off until \d\d:\d\d\. /);
+  assert.match(r.content[0].text, /Search the locally downloaded material instead: lookup \(.*Wikipedia.*\) or kb_search \(.*books.*\)\. Do not call web_search again\.$/);
+  assert.doesNotMatch(r.content[0].text, /EXA_API_KEY/);
+
+  const again = await call("web_search", { query: "who discovered Ohm's law" });     // the same search: blocked
+  assert.equal(again.block, true);
+  assert.equal(again.terminate, false);
+  assert.match(again.reason, /lookup \(/);
+  assert.equal(await call("web_fetch", { url: "https://example.org" }), undefined);  // reading a page still works
+  assert.equal(await call("lookup", { question: "Georg Ohm discovery" }), undefined);
+  let r2: any;
+  for (let i = 0; i < 3; i++) r2 = await call("web_search", { query: `ohm ${i}` });
+  assert.equal(r2.terminate, true);                                                // a model that keeps trying is stopped
+
+  await ask("capital of Mongolia?");                                               // the next prompt: still resting
+  pi.getActiveTools = () => ["web_search"];                                       // the local tools turned off (/source)
+  const none = await call("web_search", { query: "capital of Mongolia" });
+  assert.equal(none.block, true);
+  assert.match(none.reason, /No local search is installed: answer from what you already have/);
+
+  now += 15 * 60_000;                                                              // rested: the web is back
+  await emit("session_start");
+  assert.equal(await call("web_search", { query: "capital of Mongolia" }), undefined);
+  pi.getActiveTools = () => ["lookup", "kb_search", "read", "bash"];
+  clock.mock.restore();
 });

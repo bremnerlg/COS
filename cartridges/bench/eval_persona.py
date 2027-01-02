@@ -2,7 +2,8 @@
 """Does the local model keep the user's own AGENTS.md rules (address and sign-off)? Runs Pi in JSON mode over fixed
 prompts (small talk, facts, single-value maths, code, electronics) and two short multi-turn conversations, and scores
 each final reply:
-  signoff   the last line is "Sir." (the rule as written in the user's rules)
+  signoff   the last line is "Sir." (the rule as written in the user's rules), after an answer: a reply of nothing but
+            "Sir." is a miss, counted as bare
   ends_sir  the reply ends with "Sir" in any form ("…, Sir.", "Sir!")
   answer    when a reply has an ANSWER: line, it comes right before the last line
 Usage: eval_persona.py [--agent-dir DIR] [--model local/qwen3.5-4b-uabl] [--pi PI] [--tag NAME] [--quick]
@@ -57,9 +58,24 @@ def score(text):
     lines = [l.strip() for l in text.splitlines() if l.strip()]
     last = re.sub(r"[*_`>#\s]", "", lines[-1]) if lines else ""
     ans = [i for i, l in enumerate(lines) if re.match(r"^\W*ANSWER\W*:", l, re.I)]
-    return {"signoff": bool(re.fullmatch(r"Sir\.?", last, re.I)),
+    bare = not set(re.findall(r"\w+", text.lower())) - {"sir", "answer"}
+    return {"bare": bare,
+            "signoff": not bare and bool(re.fullmatch(r"Sir\.?", last, re.I)),
             "ends_sir": bool(re.search(r"\bSir\W*$", text.strip(), re.I)),
             "answer": None if not ans else ans[-1] == len(lines) - 2}
+
+
+def verdict(r):
+    """the line's verdict: ok (signed off after an answer), BARE (no answer at all) or BAD (no sign-off)"""
+    return "ok " if r["signoff"] else "BARE" if r["bare"] else "BAD"
+
+
+def shown(reply):
+    """how a reply is printed: its opening words and its last line, so a full answer is not mistaken for a bare "Sir." """
+    if not reply.strip(): return "(no reply)"
+    lines = [l.strip() for l in reply.splitlines() if l.strip()]
+    head = " ".join(" ".join(lines[:-1]).split())
+    return f"{head[:70]!r} ... {lines[-1][:30]!r}" if head else repr(lines[-1][:100])
 
 
 def ask(pi, model, env, cwd, prompt, sid):
@@ -93,20 +109,20 @@ def main(a):
         for q in singles:
             r = ask(pi, model, env, work, q, str(uuid.uuid4()))
             results.append({"kind": "single", **r})
-            print(f"{'ok ' if r['signoff'] else 'BAD'} {r['secs']:6.1f}s {q[:60]!r} -> {r['reply'].splitlines()[-1][:60] if r['reply'] else '(no reply)'!r}", flush=True)
+            print(f"{verdict(r)} {r['secs']:6.1f}s {q[:60]!r} -> {shown(r['reply'])}", flush=True)
         for i, turns in enumerate(convs):
             sid = str(uuid.uuid4())
             for k, q in enumerate(turns):
                 r = ask(pi, model, env, work, q, sid)
                 results.append({"kind": f"conv{i}", "turn": k, **r})
-                print(f"{'ok ' if r['signoff'] else 'BAD'} {r['secs']:6.1f}s conv{i}.{k} {q[:50]!r} -> {r['reply'].splitlines()[-1][:60] if r['reply'] else '(no reply)'!r}", flush=True)
+                print(f"{verdict(r)} {r['secs']:6.1f}s conv{i}.{k} {q[:50]!r} -> {shown(r['reply'])}", flush=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     n = len(results)
-    summary = {k: sum(1 for r in results if r[k]) for k in ("signoff", "ends_sir")}
+    summary = {k: sum(1 for r in results if r[k]) for k in ("signoff", "ends_sir", "bare")}
     placed = [r["answer"] for r in results if r["answer"] is not None]
     print(f"\n{model} ({tag or agent}): last line 'Sir.' {summary['signoff']}/{n}, ends with Sir {summary['ends_sir']}/{n}, "
-          f"ANSWER line before the sign-off {sum(placed)}/{len(placed)}")
+          f"ANSWER line before the sign-off {sum(placed)}/{len(placed)}, no answer at all {summary['bare']}/{n}")
     name = os.path.join(HERE, f"persona-{tag or 'run'}-{time.strftime('%Y%m%d-%H%M')}.json")
     json.dump({"model": model, "agent": agent, "summary": summary, "results": results}, open(name, "w"), indent=1)
     print(f"results: {name}")

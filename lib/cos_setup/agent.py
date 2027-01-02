@@ -148,8 +148,8 @@ def pi_models(src, out, settings, prompt, profiles, *pairs):
         del over[k]
     for i, c in want.items():
         over[f"local/{i}"] = budget(c)
-    if st.get("defaultProvider") == "local" and st.get("defaultModel") not in want:
-        st["defaultModel"] = local["models"][0]["id"]
+    if st.get("defaultProvider") == "local" and st.get("defaultModel") not in want:    # Skynet when installed, else the first
+        st["defaultModel"] = ids["uabl"] if ids["uabl"] in want else local["models"][0]["id"]
     json.dump(st, open(settings, "w"), indent=2); open(settings, "a").write("\n")
 
 

@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""cos-hf: Hugging Face models from a terminal or a script. Inside COS, Options › Models & server › Hugging Face
+searches, shows a model's files and pulls them.
+
+  cos-hf search [--sort downloads|trendingScore|likes|lastModified] [--all] [--limit N] WORDS...
+                                   models matching every word (GGUF repositories only unless --all)
+  cos-hf info ORG/NAME             one model's summary
+  cos-hf files ORG/NAME            its GGUF files (a split GGUF is one entry)
+  cos-hf pull ORG/NAME FILE        download FILE (every part of a split one) in the background
+  cos-hf pulls                     every download and how far it is
+  cos-hf cancel ID                 stop a download (what it fetched so far is removed)
+
+--json prints JSON instead of lines. Files go to ~/.local/share/llm-models/hf/ORG/NAME/, where COS finds them
+(Options › Models & server › Models on this computer). A token (HF_TOKEN, or Hugging Face's own token file, or
+~/.config/cos/hf.token) is sent to Hugging Face only, for gated models.
+"""
+import json, os, sys
+
+USAGE = __doc__.split("\n\n")[1]
+
+
+def find_lib():
+    """cartridges/lib, which holds coshf: beside this script in the repository, else the installed copy."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for d in (os.path.join(here, os.pardir, "cartridges", "lib"),
+              os.path.join(os.path.expanduser("~"), ".local", "share", "cartridges", "lib")):
+        if os.path.isfile(os.path.join(d, "coshf.py")):
+            return d
+    sys.exit(f"{os.path.basename(__file__)}: coshf.py is missing: re-run the installer")
+
+
+sys.path.insert(0, find_lib())
+import coshf  # noqa: E402
+
+
+def size_text(n):
+    """Bytes as GB or MB."""
+    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
+
+
+def pull_line(s):
+    """One download as a line: its id, state, progress and file."""
+    pct = 100 * s["done"] / s["total"] if s.get("total") else 0
+    extra = f"  {s['error']}" if s.get("error") else ""
+    return f"{s['id']}  {s['state']:9s} {pct:5.1f}%  {s['repo']}/{s['path']}{extra}"
+
+
+def main(argv):
+    """Run one cos-hf command. Returns the exit code."""
+    as_json = "--json" in argv
+    argv = [a for a in argv if a != "--json"]
+    if not argv or argv[0] in ("-h", "--help"):
+        print(USAGE)
+        return 0 if argv else 2
+    cmd, args = argv[0], argv[1:]
+    out = lambda value, text: print(json.dumps(value) if as_json else text)   # noqa: E731
+    try:
+        if cmd == "search":
+            sort, limit, every, words = "downloads", 20, False, []
+            it = iter(args)
+            for a in it:
+                if a == "--sort":
+                    sort = next(it, "")
+                elif a == "--limit":
+                    limit = int(next(it, "20"))
+                elif a == "--all":
+                    every = True
+                else:
+                    words.append(a)
+            found = coshf.search(" ".join(words), sort, limit, gguf_only=not every)
+            out(found, "\n".join(f"{m['id']:60s} {m['params'] / 1e9:5.1f}B {m['arch']:10s} {m['downloads']:>9d} downloads"
+                                 for m in found) or "no models found")
+            return 0
+        if cmd == "info" and len(args) == 1:
+            m = coshf.info(args[0])
+            out(m, "\n".join(f"{k}: {v}" for k, v in m.items()))
+            return 0
+        if cmd == "files" and len(args) == 1:
+            found = coshf.files(args[0])
+            out(found, "\n".join(f"{f['path']:60s} {size_text(f['size']):>9s}" + (f"  ({len(f['parts'])} parts)" if len(f["parts"]) > 1 else "")
+                                 for f in found) or "no GGUF files")
+            return 0
+        if cmd == "pull" and len(args) == 2:
+            s = coshf.start_pull(args[0], args[1], script=os.path.join(find_lib(), "coshf.py"))
+            out(s, f"downloading in the background: {pull_line(s)}\n(cos-hf pulls shows how far it is; cos-hf cancel {s['id']} stops it)")
+            return 0
+        if cmd == "pulls" and not args:
+            found = coshf.pulls()
+            out(found, "\n".join(pull_line(s) for s in found) or "no downloads")
+            return 0
+        if cmd == "cancel" and len(args) == 1:
+            s = coshf.cancel(args[0])
+            if not s:
+                print(f"cos-hf: no download {args[0]}", file=sys.stderr)
+                return 1
+            out(s, pull_line(s))
+            return 0
+    except (ValueError, OSError) as e:
+        print(f"cos-hf: {e}", file=sys.stderr)
+        return 1
+    print(USAGE, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

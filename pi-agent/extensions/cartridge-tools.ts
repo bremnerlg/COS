@@ -58,7 +58,7 @@ export default function (pi: ExtensionAPI) {
       "Ranked full-text search over the user's technical library (C99 standard, K&R, Intel SDM, RISC-V and Xtensa ISA " +
       "manuals, ESP32 TRM/datasheet, ESP-IDF v6.1 docs, electronics and maths textbooks). Returns the best pages with " +
       "citations. Put exact identifiers or phrases in double quotes inside the query." +
-      " Use kb_search to find facts in the user's books and docs before answering from memory; then use kb_page to read the hit, and cite it as (title, PDF p.N).",
+      " kb_search finds facts in the user's books and docs; kb_page reads a hit, cited as (title, PDF p.N).",
     promptSnippet: "Search the user's books and the ESP-IDF v6.1 docs (ranked, with page citations)",
     parameters: Type.Object({
       query: Type.String({ description: "keywords; quote exact identifiers, e.g. \"GPIO_FUNCx_OUT_SEL\" output enable" }),

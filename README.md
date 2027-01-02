@@ -81,13 +81,15 @@ suggested answer and press Enter: the defaults are chosen for your computer.
 
 It asks, in order:
 1. **Where the assistants run:** your graphics card is listed first when COS can use it.
-2. **Which assistants to install:** all four (C3P0, WALL-E, COS and Skynet) are ticked; untick any you do not want.
+2. **Which assistants to install:** all four (C3P0, WALL-E, COS and Skynet, the default) are ticked; untick any you do
+   not want. Each gets the strongest model that runs at a good speed on your computer: the installer measures its
+   speed (in under a minute) and picks from that ("Prefer speed: at least 20 tokens a second").
 3. **Your library:** a folder for downloads (by default `~/cos-data`, inside your home folder), which offline
    archives to download (Wikipedia, Wiktionary, 50 Stack Exchange sites and more), and a folder of your own books
    (PDF, EPUB or Markdown) if you have one.
 4. **Voice (optional):** talk to the assistant and hear its replies, and pick its voice.
-5. **Options:** whether to build the search indexes for the archives now (Wikipedia's takes hours, so it is off
-   by default; the library can only be searched once you have run `cos-index`, see below), and whether to add the
+5. **Options:** most archives come with their search index ready-made; whether to build now the ones that do not
+   (a Wikipedia without one takes hours, so it is off by default; see `cos-index` below), and whether to add the
    **Developer tools** (off by default, about 4 GB): ESP-IDF for ESP32 boards with its emulators, circuit simulation,
    NASM and the RISC-V tools, so COS can build and check embedded code and flash a board. Then a summary of your
    answers, before anything is installed.
@@ -107,6 +109,10 @@ cos
 ```
 Type a question and press Enter. COS answers from its offline library when the question needs facts.
 
+Every setting is in **Options**, on the bar below the prompt: press **↓** to reach it and **Enter** to open it (or
+**Alt+O**), then type to search. Slash commands are instructions for COS (`/research`, `/train bad WHY`, `/pref add`);
+the settings commands are there too once you turn on Options › Interface › "Use / commands for settings changes?".
+
 New here? Run the interactive tour first; it runs real prompts and commands and lets you skip or explore extra topics:
 ```bash
 cos tour
@@ -116,24 +122,32 @@ See [docs/TUTORIAL.md](docs/TUTORIAL.md) for the written walkthrough.
 | To do this | Press or type |
 |---|---|
 | Choose another assistant (C3P0, WALL-E, COS, Skynet) | **Ctrl+L**, or type `/model` |
+| Use a model pulled with Hugging Face or Ollama | `/models` lists them; pick one with `/model` |
+| Check facts harder, or answer without searching | Options › Lookup & sources › Strictness: Off, Low, Medium (the default) or Absolute certainty (every claim searched on its own, two sources) |
+| Change an assistant's context size or drafting, or see its speed | Options › Models & server › Model server |
+| Edit the prompt with Emacs or Vim keys | Options › Interface › Editing keys |
+| Find and download a model from Hugging Face | **Options › Models & server › Hugging Face**: type to search, Enter on a model shows its files and which fit this computer, Enter on a file downloads it in the background |
 | Speak instead of typing (with voice installed) | **Alt+V** to start, Alt+V again to finish |
 | Call the assistant by voice | say its name: "Skynet, what time is it?" (turn on with `/voice`, Wake word) |
 | Stop the voice speaking | **Alt+S** |
-| Change voice settings | `/voice` |
+| Change any setting (assistant, modes, sources, memory, voice, keys) | **↓** from the prompt to the Options bar, then **Enter** (or **Alt+O**) |
+| Change voice settings | Options › Voice, or `/voice` |
 | Search the library and quote it directly | `/ask your question` |
+| Stop COS using a source (Wikipedia, the web, ...) | Options › Lookup & sources › Sources, or `/source disable wikipedia` |
 | List the pages that match a search | `/find your search` |
-| Rename the assistant | `/name NewName` |
-| Make answers more focused or more varied | `/temperature 0.2` (focused) to `/temperature 1.0` (creative); `/temperature default` undoes it |
+| Rename the assistant | Options › Assistant & modes › Assistant names, or `/name NewName` |
+| Make answers more focused or more varied | Options › Assistant & modes › Temperature, or `/temperature 0.2` (focused) to `/temperature 1.0` (creative); `/temperature default` undoes it |
 | Open the COS panel without a terminal (Omarchy); it keeps one conversation going | **Super+Alt+A** |
 | Ask about the selected text, or about text on the screen (drag a region) | **Super+Alt+E**, **Super+Alt+R** |
 | Research a question in the background (a notification says when its note is ready) | `/bg your question` |
 | See the notes COS kept from its searches | `/notebook` |
 | Check that every part of COS works, with the fix for anything that does not | `/doctor`, or `cos-doctor` in a terminal |
 | Make it remember something | `/remember the fact` |
-| Say the last answer was good or not (**Ctrl+G** / **Ctrl+X** in the panel) | `/good`, `/bad why` |
-| Show the answer you wanted instead | `/better the reply you wanted` |
-| Give COS a rule for every answer | `/pref Give units with every number` |
-| Retrain COS's weights on your feedback (`/good`, `/better`, `/bad WHY`) | `/train`, or each step yourself: `/training` |
+| Say the last answer was good or not (**Ctrl+G** / **Ctrl+X** in the panel) | `/train good`, `/train bad why` |
+| Show the answer you wanted instead | `/train better the reply you wanted` |
+| Write examples from your feedback to check | `/train synthesize 5` |
+| Train COS on your feedback and examples | `/train run`, then `/train status` (`/train cancel` stops it) |
+| Give COS a rule for every answer | `/pref add Give units with every number` |
 | Quit | **Ctrl+D**, or **Ctrl+C** twice |
 | Carry on the last conversation later | `cos -c` |
 

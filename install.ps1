@@ -6,8 +6,8 @@
     Finds a Python of the version manifests/versions.env names (PYTHON_MIN) or newer, offering to install one with
     winget when there is none, reads the machine's cores and memory, and hands over to lib/cos_setup/windows.py,
     which installs llama.cpp, Node and Pi, Git Bash for Pi's bash tool, the chosen models, the cartridges' Python
-    environment, and the cos, qwen-server, cos-job and cos-train commands in ~/.local/bin (added to the user's PATH). Nothing needs
-    administrator rights. Run it again to update; the choices of the last run are kept.
+    environment, and the cos, qwen-server, cos-job, cos-hf, cos-settings and cos-train commands in ~/.local/bin (added to
+    the user's PATH). Nothing needs administrator rights. Run it again to update; the choices of the last run are kept.
 
 .PARAMETER Yes
     Answer yes to every question (installing Python, and Git for Windows for Pi's bash tool, with winget when they

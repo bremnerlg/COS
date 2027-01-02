@@ -1,7 +1,9 @@
 // lkbuild: one full pass over an archive, producing the raw material for the lookup indexes.
 //
 //   lkbuild se FILE.zim OUTDIR      Stack Exchange site: meta.bin, text.tsv (for embedding), dups.tsv, tags.txt
-//   lkbuild wp FILE.zim OUTDIR      Wikipedia: text.tsv (title + lead, for embedding), inlinks.u32, alias.bin
+//   lkbuild wp FILE.zim OUTDIR      article archives (Wikipedia and the other MediaWiki projects, DevDocs, LibreTexts,
+//                                   iFixit; style_of tells their pages apart): text.tsv (title + lead, for embedding),
+//                                   inlinks.u32, alias.bin
 //
 // OUTDIR must be a local scratch directory; the caller moves finished files into the shared index directory.
 // All binary files are little-endian and contain no paths, so they can be used on any machine.
@@ -260,9 +262,10 @@ size_t next_link(sv h, size_t& p, size_t stop) {
     }
 }
 
-// First real paragraph, references removed, at most n bytes.
-std::string lead_of(sv h, size_t n) {
-    size_t a = h.find("id=\"mw-content-text\"");
+// First real paragraph, references removed, at most n bytes: of the article text (mw-content-text) on a MediaWiki
+// page, of the body on any other.
+std::string lead_of(sv h, size_t n, bool mediawiki) {
+    size_t a = h.find(mediawiki ? "id=\"mw-content-text\"" : "<body");
     if (a == sv::npos) return {};
     size_t lim = std::min(h.size(), a + 400000);
     Walker w(h, h.find('>', a) + 1, lim, true);
@@ -273,11 +276,38 @@ std::string lead_of(sv h, size_t n) {
     return {};
 }
 
+// The archive's metadata value NAME ("" when it has none).
+std::string metadata(const ZimRaw& z, sv name) {
+    uint32_t i = z.find('M', name);
+    if (i == UINT32_MAX) return {};
+    Dirent d = z.dirent(i);
+    std::vector<char> buf;
+    std::vector<uint64_t> off;
+    if (d.redirect || !z.cluster(d.cluster, buf, off) || d.blob + 1 >= off.size() || off[d.blob + 1] < off[d.blob]) return {};
+    return std::string(buf.data() + off[d.blob], off[d.blob + 1] - off[d.blob]);
+}
+
+// How an archive's pages are written, from the scraper that made it. MediaWiki (mwoffliner, and an archive that does
+// not say): the articles are the pages marked ns-0, their text is in mw-content-text. LibreTexts (mindtouch2zim): each
+// page index/page_N is an empty shell, its text the htmlBody of content/page_content_N.json. Any other (DevDocs, iFixit):
+// every HTML page is an article, read from its body.
+enum class Style { mediawiki, mindtouch, plain };
+Style style_of(const ZimRaw& z) {
+    std::string s = metadata(z, "Scraper");
+    if (s.empty() || s.compare(0, 10, "mwoffliner") == 0) return Style::mediawiki;
+    if (s.compare(0, 13, "mindtouch2zim") == 0) return Style::mindtouch;
+    return Style::plain;
+}
+
+
 int build_wp(const std::string& file, const std::string& out) {
     ZimRaw z(file);
     auto t0 = Clock::now();
     unsigned T = n_threads();
     const uint32_t N = z.entries();
+    const Style style = style_of(z);
+    const bool mw = style == Style::mediawiki;
+    if (!mw) fprintf(stderr, "wp: %s pages\n", style == Style::mindtouch ? "LibreTexts (text from content/page_content_N.json)" : "plain HTML (every page an article)");
 
     // path hash -> entry (redirects resolved), plus the list of article pages
     std::vector<std::vector<Ref>> part(T);
@@ -297,7 +327,12 @@ int build_wp(const std::string& file, const std::string& out) {
                 if (e.redirect || !z.is_html(e.mime)) continue;
             } else {
                 if (!z.is_html(d.mime)) continue;
-                part[t].push_back({d.cluster, d.blob, i});
+                if (style == Style::mindtouch) {                 // the shell is the article; its text is read from the JSON
+                    if (d.path.compare(0, 11, "index/page_") == 0) {
+                        uint32_t j = z.find('C', "content/page_content_" + std::string(d.path.substr(11)) + ".json");
+                        if (j != UINT32_MAX) { Dirent e = z.dirent(j); if (!e.redirect) part[t].push_back({e.cluster, e.blob, i}); }
+                    }
+                } else part[t].push_back({d.cluster, d.blob, i});
             }
             hp[t].push_back({hash64(d.path), tgt});
         }
@@ -330,16 +365,19 @@ int build_wp(const std::string& file, const std::string& out) {
     std::atomic<size_t> articles{0}, disamb{0};
     std::vector<std::vector<uint32_t>> art(T);
 
-    for_pages(z, refs, [&](unsigned t, const Ref& r, sv h) {
+    for_pages(z, refs, [&](unsigned t, const Ref& r, sv blob) {
+        std::string body;
+        if (style == Style::mindtouch) body = mindtouch_html(blob);
+        sv h = style == Style::mindtouch ? sv(body) : blob;
         size_t bo = h.find("<body");
         if (bo == sv::npos) return;
         sv bt = h.substr(bo, h.find('>', bo) - bo);
-        if (bt.find(" ns-0 ") == sv::npos) return;
+        if (mw && bt.find(" ns-0 ") == sv::npos) return;
         articles++;
         art[t].push_back(r.idx);
         Dirent d = z.dirent(r.idx);
-        std::string lead = lead_of(h, 520);
-        bool dis = is_disambiguation(h.substr(0, bo), d.title, lead);
+        std::string lead = lead_of(h, 520, mw);
+        bool dis = mw && is_disambiguation(h.substr(0, bo), d.title, lead);
         if (dis) disamb++;
         text[t] += std::to_string(r.idx); text[t] += dis ? "\tD\t" : "\tA\t";
         text[t] += one_line(std::string(d.title)); text[t] += '\t'; text[t] += one_line(lead); text[t] += '\n';

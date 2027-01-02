@@ -143,11 +143,28 @@ class Installer(unittest.TestCase):
         self.assertEqual(models["providers"]["local"]["models"][0]["contextWindow"], 16384)
         settings = json.load(open(os.path.join(self.paths["agent"], "settings.json"), encoding="utf8"))
         self.assertIn("local/qwen3.5-4b-uabl", settings["compaction"]["modelOverrides"])
-        # with the VRAM the tuned model needs, its tuned profile is used
+        # Options' context size (uabl.local.conf) is the one Pi is told, as the server runs it
+        with open(os.path.join(profiles, "uabl.local.conf"), "w", encoding="utf8") as f: f.write("ctx-size 8192\n")
+        quiet(windows.install_models, self.repo, self.paths, {"core": "skip", "uabl": "small"}, 0, 16384, 6)
+        models = json.load(open(os.path.join(self.paths["agent"], "models.json"), encoding="utf8"))
+        self.assertEqual(models["providers"]["local"]["models"][0]["contextWindow"], 8192)
+        os.remove(os.path.join(profiles, "uabl.local.conf"))
+        # with the VRAM the tuned model needs, its tuned profile is used, its context grown with the VRAM beyond the
+        # card the profile was made for (at most TUNED_CTX_MAX)
         quiet(windows.install_models, self.repo, self.paths, {"core": "tuned"}, 8192, 16384, 6)
         core = open(os.path.join(profiles, "core.conf"), encoding="utf8").read()
         self.assertIn("\nn-gpu-layers 999\n", core)
-        self.assertIn("\nctx-size 32768\n", core)
+        self.assertIn(f"\nctx-size {windows.tuned_ctx(32768, 8192)}\n", core)
+        self.assertEqual(windows.tuned_ctx(32768, 8192), windows.TUNED_CTX_MAX)
+
+    def test_a_tuned_profiles_context_grows_with_the_vram_beyond_its_card_and_never_shrinks(self):
+        card = windows.TUNED_CARD_MIB
+        self.assertEqual(windows.tuned_ctx(24576, card), 24576)                          # the card it was made for
+        self.assertEqual(windows.tuned_ctx(24576, card - 1024), 24576)                   # never below its own
+        self.assertEqual(windows.tuned_ctx(24576, card + windows.TUNED_CTX_MIB), 24576 + windows.TUNED_CTX_STEP)
+        self.assertEqual(windows.tuned_ctx(24576, card + windows.TUNED_CTX_MIB - 1), 24576)  # whole steps only
+        self.assertEqual(windows.tuned_ctx(24576, 24000), windows.TUNED_CTX_MAX)
+        self.assertEqual(windows.tuned_ctx(windows.TUNED_CTX_MAX * 2, 24000), windows.TUNED_CTX_MAX * 2)
 
     def test_a_dry_run_of_the_models_writes_nothing(self):
         shutil.copy(os.path.join(REPO, "manifests", "models.tsv"), os.path.join(self.repo, "manifests"))
@@ -197,7 +214,7 @@ class Installer(unittest.TestCase):
         launcher = open(real, "rb").read() if real else b"MZ launcher stand-in\n"
         windows.write_launchers(self.paths, sys.executable, launcher)
         self.assertEqual(sorted(f for f in os.listdir(self.paths["bin"]) if f.endswith(".exe")),
-                         ["cos-job.exe", "cos-train.exe", "cos.exe", "qwen-server.exe"])
+                         ["cos-hf.exe", "cos-job.exe", "cos-settings.exe", "cos-train.exe", "cos.exe", "qwen-server.exe"])
         self.assertFalse(os.path.exists(os.path.join(self.paths["bin"], "cos.cmd")))         # the old launcher goes
         exe = os.path.join(self.paths["bin"], "cos.exe")
         data = open(exe, "rb").read()

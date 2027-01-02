@@ -25,6 +25,10 @@
  *    The pure helpers (normalize, isNearDup, pickCandidate, ...) are named exports so tests can import them.
  * 4. Large results: web_search asks for at most WEB_RESULTS results, web output is cut to WEB_MAX characters and
  *    any other result to MAX_RESULT (head and tail kept).
+ * 5. Web rate limit: when web_search fails on a rate limit (Exa's free search runs out), its error is replaced by where
+ *    to search instead, the locally downloaded material (lookup, kb_search: the ones installed), and every web_search
+ *    call is blocked with the same words for WEB_REST_MS, across prompts and sessions: the 4B model otherwise retried
+ *    the same search on web_search, which failed the same way. web_fetch reads a page without the search and stays.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { closeSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
@@ -154,6 +158,13 @@ const MODE_EVENT = "cos:mode"; // the cartridges extension's mode for each promp
 const WEB_TOOLS = ["web_search", "web_fetch"];
 const WEB_RESULTS = 4;
 const WEB_MAX = /^(cpu|igpu)$/.test(process.env.COS_TIER ?? "") ? 2000 : 3000;
+const WEB_LIMITED = /rate limit|\b429\b/i; // a web_search error that says the search backend is rate-limited
+const WEB_REST_MS = 15 * 60_000; // how long web_search rests after a rate limit
+// the local search tools, with what each searches, named instead of web_search while it rests
+const LOCAL_SEARCH: Array<[string, string]> = [
+  ["lookup", "the downloaded Wikipedia and Stack Exchange copies"],
+  ["kb_search", "your notes, books and documentation"],
+];
 const MAX_REPHRASES = 2; // auto-rephrases per prompt
 const SEARCH_TOOLS = ["lookup", "kb_search"];
 const OPEN_TOOLS = ["lookup_open", "kb_page"];
@@ -198,6 +209,7 @@ function lineCount(path: string, st: { size: number; mtimeMs: number }): number 
 
 export default function (pi: ExtensionAPI) {
   let epoch = 0; // bumps whenever the workspace may have changed
+  let webRestUntil = 0; // web_search is blocked until this time (ms) after a rate limit; kept across sessions
   let blocksInARow = 0;
   let blocksThisRun = 0;
   let callsSinceVerifyOk = -1; // -1: no passing verify yet in this prompt
@@ -246,22 +258,31 @@ export default function (pi: ExtensionAPI) {
     pending.clear();
   };
   pi.on("session_start", async () => reset());
+  /** counters and limits are per prompt: a new prompt starts them afresh and gives back the tools turned off */
+  const newPrompt = (text: string) => {
+    blocksThisRun = 0;
+    blocksInARow = 0;
+    seen.clear(); // repeat counters are per prompt
+    callsSinceVerifyOk = -1;
+    nudged = false;
+    userPrompt = text;
+    searchesThisPrompt = 0;
+    rephrasesThisPrompt = 0;
+    opensThisPrompt = 0;
+    openRepeatsThisPrompt = 0;
+    opensAfterAnswerNow = -1;
+    restoreTools();
+  };
   pi.on("before_agent_start", async (event) => {
-    if (event.messageType === "user") {
-      blocksThisRun = 0;
-      blocksInARow = 0;
-      seen.clear(); // repeat counters are per prompt
-      callsSinceVerifyOk = -1;
-      nudged = false;
-      userPrompt = String((event as { prompt?: string }).prompt ?? "");
-      searchesThisPrompt = 0;
-      rephrasesThisPrompt = 0;
-      opensThisPrompt = 0;
-      openRepeatsThisPrompt = 0;
-      opensAfterAnswerNow = -1;
-      restoreTools();
-    }
+    if (event.messageType === "user") newPrompt(String((event as { prompt?: string }).prompt ?? ""));
     return undefined;
+  });
+  // a prompt typed or dictated while COS answers joins the running run without a before_agent_start: here it starts
+  // with a search cap and tools of its own, not the previous prompt's spent ones
+  pi.on("message_start", async (event) => {
+    const m = event.message as { role?: string; content?: unknown };
+    if (m?.role !== "user") return;
+    newPrompt(typeof m.content === "string" ? m.content : Array.isArray(m.content) ? textOf(m.content) : "");
   });
 
   // "answer now": block without terminate and turn the search tools off for the rest of this prompt
@@ -299,6 +320,17 @@ export default function (pi: ExtensionAPI) {
     };
   };
 
+  // where to search while web_search rests: the local search tools the model has (installed, and not turned off with
+  // /source), or to answer without the web
+  const localInstead = () => {
+    const installed = new Set(pi.getActiveTools?.() ?? (pi.getAllTools?.() ?? []).map((t: { name: string }) => t.name));
+    const local = LOCAL_SEARCH.filter(([name]) => installed.has(name)).map(([name, what]) => `${name} (${what})`);
+    const until = new Date(webRestUntil).toTimeString().slice(0, 5);
+    return `web-guard: the web search is rate-limited, so web_search is off until ${until}. ` + (local.length
+      ? `Search the locally downloaded material instead: ${local.join(" or ")}. Do not call web_search again.`
+      : "No local search is installed: answer from what you already have, and say the web could not be searched.");
+  };
+
   pi.on("tool_call", async (event, ctx) => {
     const input = (event.input ?? {}) as Record<string, unknown>;
     if (event.toolName === "web_search" && !(Number(input.num_results) <= WEB_RESULTS)) input.num_results = WEB_RESULTS;
@@ -315,6 +347,12 @@ export default function (pi: ExtensionAPI) {
           : `search-guard: ${event.toolName} is disabled for this question. Answer now from the searches so far; ` +
             "say what could not be found.",
       };
+    }
+
+    // --- web search rate-limited: the same answer for every call until it rests no longer -------------
+    if (event.toolName === "web_search" && Date.now() < webRestUntil) {
+      disabledCalls += 1;
+      return { block: true, terminate: disabledCalls > MAX_DISABLED_CALLS, reason: localInstead() };
     }
 
     // --- wrap-up nudge: a passing verify followed by 6 more calls without any file change -------
@@ -491,6 +529,15 @@ export default function (pi: ExtensionAPI) {
   // --- cap any single tool result so one command cannot flood the 24K context ------------------
   const MAX_RESULT = 8000;
   pi.on("tool_result", async (event) => {
+    // web search rate-limited: rest it, and say where to search instead of the error
+    if (event.toolName === "web_search" && event.isError) {
+      const error = textOf(event.content as Array<{ type: string; text?: string }>) + " " +
+        String((event as { details?: { error?: unknown } }).details?.error ?? "");
+      if (WEB_LIMITED.test(error)) {
+        webRestUntil = Date.now() + WEB_REST_MS;
+        return { content: [{ type: "text", text: localInstead() }] };
+      }
+    }
     // search guard: remember result titles / opened pages, and say what was really searched after a rewrite
     const pend = pending.get(event.toolCallId);
     pending.delete(event.toolCallId);

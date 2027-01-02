@@ -21,11 +21,15 @@ type Handler = (event: any, ctx: any) => any;
 const handlers = new Map<string, Handler[]>();
 const commands = new Map<string, { handler: (args: string, ctx: any) => any }>();
 const notes: string[] = [];
+const emitted: Array<[string, any]> = [];
+const inputs: string[] = [];                                                    // the answers the input dialog gives
 const pi = {
   on: (e: string, h: Handler) => handlers.set(e, [...(handlers.get(e) ?? []), h]),
   registerCommand: (n: string, o: any) => commands.set(n, o),
+  events: { emit: (channel: string, data: any) => { emitted.push([channel, data]); } },
 };
-const ctx = { model: { id: "qwen3.5-4b-uabl" }, ui: { notify: (m: string) => notes.push(m) } };
+const ctx = { model: { id: "qwen3.5-4b-uabl" }, ui: { notify: (m: string) => notes.push(m), input: async () => inputs.shift() },
+  modelRegistry: { getAvailable: () => [{ id: "qwen3.5-4b" }, { id: "qwen3.5-4b-uabl" }, { id: "qwen3.5-4b-uabl" }] } };
 const emit = async (e: string, event: any) => {
   let r: any;
   for (const h of handlers.get(e) ?? []) r = await h({ type: e, ...event }, ctx);
@@ -80,14 +84,15 @@ test("without a Reminder: line, messages are not touched", async () => {
   assert.equal(await emit("context", { messages: [{ role: "user", content: "q" }] }), undefined);
 });
 
-test("the identity comes before the user's rules: name and formal British English by default", () => {
+test("the identity comes before the user's rules: the name it answers to, and a style only when one is set", () => {
+  assert.equal(DEFAULT_STYLE, "");
   const { prompt } = placeRules(PROMPT(RULES), { name: "Skynet", style: DEFAULT_STYLE, aliases: [] });
-  assert.ok(prompt.indexOf("<identity>\nYour name is Skynet.") < prompt.indexOf("<user_rules>"));
-  assert.match(prompt, /formal British English with British spelling/);
-  assert.match(prompt, /no slang/);
-  const unnamed = placeRules(PROMPT(""), { name: "", style: DEFAULT_STYLE, aliases: [] }).prompt;
-  assert.match(placeRules(PROMPT(""), { name: "C3P0", style: DEFAULT_STYLE, aliases: ["Seethreepeeoh", "Protocol"] }).prompt, /Your name is C3P0 \(also called Seethreepeeoh or Protocol\)\./);
-  assert.ok(!unnamed.includes("Your name is") && unnamed.endsWith(`${DEFAULT_STYLE}\n</identity>`));
+  assert.ok(prompt.includes("<identity>\nYour name is Skynet: a message addressed to Skynet is addressed to you.\n</identity>"));
+  assert.ok(prompt.indexOf("<identity>") < prompt.indexOf("<user_rules>"));
+  assert.match(placeRules(PROMPT(""), { name: "C3P0", style: DEFAULT_STYLE, aliases: ["Seethreepeeoh", "Protocol"] }).prompt, /Your name is C3P0 \(also called Seethreepeeoh or Protocol\):/);
+  assert.ok(!placeRules(PROMPT(""), { name: "", style: DEFAULT_STYLE, aliases: [] }).prompt.includes("<identity>"));
+  const styled = placeRules(PROMPT(""), { name: "", style: "Write in British English.", aliases: [] }).prompt;
+  assert.ok(styled.endsWith("<identity>\nWrite in British English.\n</identity>"));
 });
 
 test("each model has its own name; /name renames the one in use and keeps the others", async () => {
@@ -95,15 +100,34 @@ test("each model has its own name; /name renames the one in use and keeps the ot
   assert.equal(loadIdentity("qwen3.5-4b-fast").name, "WALL-E");
   assert.equal(loadIdentity("qwen3.5-4b-abl").name, "COS");
   const name = commands.get("name")!;
-  await name.handler("", ctx); assert.equal(notes.at(-1), "my name is Skynet (/name NEW to change it)");
+  await name.handler("", ctx);                                                  // alone: the Assistant names page
+  assert.deepEqual(emitted.at(-1), ["cos:options-open", { id: "assistant.names", ctx }]);
   await name.handler("Sky<net>", ctx); assert.match(notes.at(-1)!, /letters, digits/);
   await name.handler("Mother", ctx); assert.equal(notes.at(-1), "my name is now Mother");
   assert.deepEqual(JSON.parse(readFileSync(process.env.COS_AGENT_FILE!, "utf8")), { names: { "qwen3.5-4b-uabl": "Mother" } });
   assert.equal(loadIdentity("qwen3.5-4b").name, "C3P0");
   assert.deepEqual(loadIdentity("qwen3.5-4b-uabl").aliases, []);                 // a renamed model drops the old aliases
   const r = await emit("before_agent_start", { messageType: "user", prompt: "hi", systemPrompt: PROMPT("") });
-  assert.match(r.systemPrompt, /Your name is Mother\./);
+  assert.match(r.systemPrompt, /Your name is Mother:/);
   await name.handler("Skynet", ctx);
+});
+
+test("the Assistant names page lists each assistant once with its name; Enter asks for a new one, checked", async () => {
+  await emit("session_start", {});
+  const offer = emitted.find(([c]) => c === "cos:options-page")![1];
+  assert.equal(offer.id, "assistant.names");
+  const page = offer.page(ctx);
+  const rows = () => page.rows();
+  assert.deepEqual(rows().map((r: any) => [r.label, r.value]), [["qwen3.5-4b", "C3P0"], ["qwen3.5-4b-uabl", "Skynet"]]);
+  assert.match(rows()[1].help, /^in use/);
+  inputs.push("Bad<name>");
+  await rows()[0].run();
+  assert.match(notes.at(-1)!, /letters, digits/);
+  inputs.push("Robbie");
+  await rows()[0].run();
+  assert.equal(rows()[0].value, "Robbie");
+  inputs.push("C3P0");
+  await rows()[0].run();
 });
 
 test("the persona section inside the block counts as the user's own rules: it moves to the end, before the rules below", () => {

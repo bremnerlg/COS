@@ -31,7 +31,7 @@ TIMEOUT = float(os.environ.get("COS_TOUR_TIMEOUT", "180"))
 COMMAND_TIMEOUT = float(os.environ.get("COS_TOUR_COMMAND_TIMEOUT", "90"))
 COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 MODE_NAMES = {"quick": "quick", "research": "research", "math": "mathematics", "coding": "coding",
-              "design": "design", "train": "train"}
+              "design": "design"}
 
 CORE_STEPS = [
     {
@@ -75,12 +75,14 @@ CORE_STEPS = [
         "id": "prefs", "title": "Make COS yours",
         "goal": "Teach preferences, keep facts, and see your training state.",
         "run": "prefs",
-        "explain": "Rate an answer with /good, /bad WHY, or /better THE REPLY YOU WANTED (or Ctrl+G / Ctrl+X in the "
-                   "panel). /pref RULE adds a rule for every answer. /train retrains the model's weights on the feedback "
-                   "saved so far and makes the result your assistant only if it passes an evaluation. /training runs "
-                   "each step yourself, with no model involved.\n\n"
+        "explain": "Rate an answer with /train good, /train bad WHY, or /train better THE REPLY YOU WANTED (or "
+                   "Ctrl+G / Ctrl+X in the panel). /train synthesize shows what COS understood from your feedback and "
+                   "the examples it wrote from it, for you to approve or correct. /train run, with enough examples, "
+                   "trains a tuned adapter behind an evaluation gate in the background. /train status follows it, "
+                   "/train cancel stops it, and /pref add RULE adds a rule for every answer.\n\n"
                    "/remember FACT saves a fact for later conversations and /recall shows saved facts. Your feedback "
-                   "and rules stay in ~/.local/share/cos/training.",
+                   "and rules stay in ~/.local/share/cos/training. Options › Training & evaluation turns each "
+                   "check of the evaluation on or off and says what happens to a run that did not pass.",
     },
     {
         "id": "check", "title": "Check everything works",
@@ -153,9 +155,12 @@ TOPICS = [
         "id": "reference", "title": "Commands, models and keys",
         "goal": "A short map of the rest of COS.",
         "run": "reference",
-        "explain": "That is the tour. Run `cos` to start, `cos -c` to continue the last conversation, `/model` "
-                   "(Ctrl+L) to switch assistants, `/temperature 0.2` to `/temperature 1.0` to change variety, and "
-                   "`/name NAME` to rename the assistant. Quit with Ctrl+D or Ctrl+C twice. Run `cos tour --more` "
+        "explain": "That is the tour. Run `cos` to start, `cos -c` to continue the last conversation. Every "
+                   "setting is in Options: press Down at the end of the prompt to reach the Options bar below it, "
+                   "then Enter (or Alt+O from anywhere), and type to search. There you switch assistants, change "
+                   "variety (temperature), rename the assistant, set how hard facts are checked (Lookup & sources "
+                   "› Strictness), pick Emacs or Vim keys (Interface › Editing keys) and find models on Hugging "
+                   "Face. Ctrl+L switches assistants too. Quit with Ctrl+D or Ctrl+C twice. Run `cos tour --more` "
                    "any time to revisit an extra topic.",
     },
 ]

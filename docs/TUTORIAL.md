@@ -23,10 +23,12 @@ Where a step asks a question, you can type your own prompt instead of the exampl
    Use `/math QUESTION` or just ask a calculation.
 4. **Write and verify code.** Coding mode writes code to a temporary folder, tests it with `verify`, and fixes
    failures before answering. Use `/code QUESTION`; C, assembly, circuit simulation and ESP32 tools are in More topics.
-5. **Make COS yours.** Rate answers with `/good`, `/bad WHY` or `/better THE REPLY YOU WANTED` (or Ctrl+G / Ctrl+X in
-   the panel). After `/bad WHY`, COS offers to answer again with that fixed. `/pref RULE` adds a rule for every
-   answer; `/train` retrains the model's weights on the feedback saved so far, `/bad` reasons included, and makes the
-   result your assistant only if it passes its evaluation; `/training` runs each step yourself. `/remember FACT` and `/recall` keep persistent facts.
+5. **Make COS yours.** Rate answers with `/train good`, `/train bad WHY` or `/train better THE REPLY YOU WANTED` (or
+   Ctrl+G / Ctrl+X in the panel). `/train synthesize 5` has COS write five examples of what your feedback asks for,
+   for you to keep or correct. `/train run` then, with enough examples, trains an evaluated, reversible adapter in the
+   background; `/train status` follows it and `/train cancel` stops it. `/pref add RULE` adds a rule for every answer
+   (`/pref` alone lists the rest).
+   `/remember FACT` and `/recall` keep persistent facts.
 6. **Check everything works.** `cos-doctor` checks the model server, library, tools, desktop, voice and training and
    prints the command that fixes each problem. Inside COS, `/doctor` shows the same report.
 
@@ -43,8 +45,8 @@ The core tour ends with a list of optional live topics, or run `cos tour --more`
   reads a screen region. In the panel: Esc stops, Ctrl+N starts a new conversation, Ctrl+B researches in the
   background, Ctrl+T moves the conversation to a terminal, Ctrl+G / Ctrl+X rate COS's answer.
 - **Voice.** **Alt+V** starts and finishes dictation (**Alt+S** stops the voice). With the wake word on, say the
-  assistant's name while idle (“COS, what time is it?”). `/voice` opens the settings menu and `/voice check` tests
-  the microphone and speaker.
+  assistant's name while idle (“COS, what time is it?”). Options › Voice (or `/voice`) holds its settings, and
+  `/voice check` tests the microphone and speaker.
 - **Background research.** `/bg QUESTION` queues a research job and returns at once; a notification says when its
   answer is saved in `/notebook`. `cos-job list` shows the queue and `cos-job show ID` shows an answer.
 - **Maker and developer tools.** `ecalc` does electronics arithmetic; `verify` checks C, Python, assembly and ngspice
@@ -60,6 +62,7 @@ The core tour ends with a list of optional live topics, or run `cos tour --more`
 
 | To do this | Press or type |
 |---|---|
+| Change a setting | **↓** from the prompt to the Options bar, then **Enter** (or **Alt+O**); type to search |
 | Ask a question | type it, or `/quick`, `/research`, `/design`, `/math`, `/code` before a prompt |
 | Search the offline library | `/ask QUESTION`, `/find QUERY`, `/why` |
 | Research in the background | `/bg QUESTION`, `/notebook` |
@@ -67,7 +70,10 @@ The core tour ends with a list of optional live topics, or run `cos tour --more`
 | Use the panel | SUPER + ALT + A; selection SUPER + ALT + E; screen region SUPER + ALT + R |
 | Dictate or hear replies | Alt+V; Alt+S; `/voice` |
 | Remember a fact | `/remember FACT`; `/recall` |
-| Rate or teach | `/good`, `/bad WHY`, `/better REPLY`, `/pref RULE`, `/train`, `/feedback` |
+| Rate or teach | `/train good`, `/train bad WHY`, `/train better REPLY`, `/train synthesize`, `/train run`, `/train status` |
+| Give a rule for every answer | `/pref add RULE`, `/pref list`, `/pref test N`, `/pref on N`, `/pref off N` |
+| Check facts harder, or not at all | Options › Lookup & sources › Strictness |
+| Find and download a model | Options › Models & server › Hugging Face |
 | Check the installation | `/doctor` or `cos-doctor` |
 | Quit / continue later | Ctrl+D; `cos -c` |
 

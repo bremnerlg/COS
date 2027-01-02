@@ -1,5 +1,5 @@
 """Test helper: a temporary fake desktop (stub commands on PATH, fixture .desktop files) and short time limits."""
-import json, os, shutil, tempfile, unittest
+import fcntl, json, os, shutil, tempfile, unittest
 from unittest import mock
 
 from dk import conf
@@ -56,10 +56,17 @@ class FakeDesktop(unittest.TestCase):
         os.symlink(os.path.join(HERE, "stub_cmd.py"), os.path.join(self.dir, "bin", name))
 
     def set_state(self, st):
-        with open(self.state_file, "w") as f: json.dump(st, f)
+        """Replace the fake desktop's state, under the lock its commands hold (stub_cmd.py)."""
+        with open(self.state_file + ".lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with open(self.state_file + ".tmp", "w") as f: json.dump(st, f)
+            os.replace(self.state_file + ".tmp", self.state_file)
 
     def state(self):
-        with open(self.state_file) as f: return json.load(f)
+        """The fake desktop's state, read under the same lock."""
+        with open(self.state_file + ".lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with open(self.state_file) as f: return json.load(f)
 
     def calls(self):
         p = os.path.join(os.environ["DK_STUB_STATE"], "calls.log")

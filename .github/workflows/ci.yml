@@ -4,10 +4,11 @@
 # each failing suite). On Windows it runs the platform layer, installer and training tests, installs with install.ps1
 # and asks the installed model a question through qwen-server and cos; the msi job builds the Windows installer
 # package (packaging/windows/cos.wxs) and installs and uninstalls it. A push to a windows-* branch runs the same jobs,
-# so Windows work is tested before it is merged. A pushed tag v* also builds the release: cos-<version>.tar.gz (the
-# tagged tree from git archive), cos-<version>-x64.msi and SHA256SUMS, checks that the unpacked tarball installs
-# without git, and publishes them on a GitHub Release. Tags with a "-" (v1.2.0-rc1) are marked as pre-releases.
-# docs/INSTALL.md ("CI and releases") describes the process.
+# so Windows work is tested before it is merged. A pushed tag v* also builds the release: it checks that every
+# prebuilt lookup index manifests/indexes.tsv names is on its own release (tests/check_indexes.sh), builds
+# cos-<version>.tar.gz (the tagged tree from git archive), cos-<version>-x64.msi and SHA256SUMS, checks that the
+# unpacked tarball installs without git, and publishes them on a GitHub Release. Tags with a "-" (v1.2.0-rc1) are
+# marked as pre-releases. docs/INSTALL.md ("CI and releases", "Prebuilt lookup indexes") describes the process.
 name: ci
 
 on:
@@ -165,6 +166,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+      # every prebuilt lookup index the installer downloads (manifests/indexes.tsv) is on its release, at its size
+      - name: Check the prebuilt lookup indexes
+        run: bash tests/check_indexes.sh
       - name: Build the tarball
         id: build
         run: |

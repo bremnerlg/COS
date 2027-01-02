@@ -1,5 +1,5 @@
 """Start, stop and check the helper services (lookupd, reranker, query embedder) and the existing model server."""
-import json, os, subprocess, time
+import json, os, re, subprocess, time
 from contextlib import contextmanager
 
 from . import conf, net
@@ -48,6 +48,9 @@ def start_lookupd():
         if p.poll() is not None: break
         time.sleep(0.2)
     raise RuntimeError(f"lookupd did not start; see {LOG}/lookupd.log")
+
+
+net.d.revive = start_lookupd   # a request that finds lookupd gone starts it again
 
 
 def free_vram():
@@ -230,26 +233,41 @@ def cache_prompt():
     return bool(PARKED["now"] and not active_lora())
 
 
+def sweep_parked():
+    """Removes the park files of lookups that no longer run: one killed before its cleanup kept the conversation's
+    state (about 430 MB) in the save folder, a RAM folder the desktop needs too, until it was full and every later
+    save failed."""
+    try: names = os.listdir(conf.SLOT_DIR)
+    except OSError: return
+    for n in names:
+        m = re.fullmatch(r"lookup-(\d+)\.bin", n)
+        if m and int(m[1]) != os.getpid() and not cosplat.pid_alive(int(m[1])):
+            try: os.remove(os.path.join(conf.SLOT_DIR, n))
+            except OSError: pass
+
+
 @contextmanager
 def conversation_parked():
     """Parks the model server's conversation slot during a lookup and puts it back afterwards. Qwen3.5 is a hybrid
     model: it resumes a prompt only from a saved state, so without this the next reply reads the whole conversation
     again once the lookup's own prompts have passed through the slot. Lookups running together take turns: a second
-    one would otherwise save the first one's prompts instead of the conversation, and restore those over it."""
+    one would otherwise save the first one's prompts instead of the conversation, and restore those over it. The park
+    file goes afterwards, also after a failed save (an empty or partial file), and files left by lookups that were
+    killed are swept first."""
     name = f"lookup-{os.getpid()}.bin"
     os.makedirs(os.path.dirname(conf.PARK_LOCK), exist_ok=True)
     with open(conf.PARK_LOCK, "w") as lock:
         cosplat.lock_file(lock)                              # released when the file closes, also on SIGTERM's exit
+        sweep_parked()
         saved = net.healthy(conf.LLM) and _slot("save", name)
         PARKED["now"] = bool(saved)
         try:
             yield
         finally:
             PARKED["now"] = False
-            if saved:
-                _slot("restore", name)
-                try: os.remove(f"{conf.SLOT_DIR}/{name}")
-                except OSError: pass
+            if saved: _slot("restore", name)
+            try: os.remove(f"{conf.SLOT_DIR}/{name}")
+            except OSError: pass
 
 
 def ensure(llm=True, rerank=None):

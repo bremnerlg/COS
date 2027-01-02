@@ -3,6 +3,7 @@
   lookup ask  [--scope wp,so,bk] [--json] QUESTION     gated answer with verbatim quotes, or NOT FOUND
   lookup research [--scope ..] QUESTION                multi-step: each step a gated lookup, arithmetic by code
   lookup find [--scope ..] [--plan] [-n 10] QUERY      ranked pages, no generated text
+  lookup check [--scope ..] [--json] < {"reply", "evidence": [...]}   every claim of a reply checked (lk/check.py)
   lookup open REF [FROM] [COUNT]                       read a page, e.g. lookup open wp:Lake_Baikal#0
   lookup why                                           evidence trail of the last answer
   lookup stats                                         median time per result and per stage, from the traces log
@@ -65,6 +66,17 @@ def main(a):
         engine.save_trace(r)
         if as_json: print(json.dumps({k: r.get(k) for k in ("question", "tier", "answer", "why", "pages", "text")}, ensure_ascii=False))
         else: print(r["text"]); print(f"({r['trace']['total_s']:.0f} s)")
+        return 0
+    if cmd == "check":
+        from . import check
+        doc = json.load(sys.stdin)
+        reply, extra = str(doc.get("reply") or ""), [str(x) for x in doc.get("evidence") or []]
+        prog = (lambda s: print(f"... {s}", file=sys.stderr, flush=True)) if opt(a, "--progress", flag=True) or sys.stderr.isatty() else None
+        svc.ensure()
+        with svc.conversation_parked(): r = check.check(reply, scope, extra, progress=prog)
+        if as_json: print(json.dumps(r, ensure_ascii=False))
+        else:
+            for c in r["claims"]: print(f"{c['verdict']:13s} {c['claim']}" + "".join(f"\n    {s['title']} <{s['ref']}>" for s in c["support"] + c["against"]))
         return 0
     if cmd == "research":
         from . import hops

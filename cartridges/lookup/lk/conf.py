@@ -74,11 +74,47 @@ T = {
     "vote_w": 0.35, "link_w": 0.25,              # popularity added to the reranker logit (per decade)
     "agree_w": 0.8,                              # bonus for candidates found by many channels (RRF)
     "min_logit": -4.0,
+    "jurors": 5,                                 # sources that answer a fact question alone before the jury decides
 }
 try:
     T.update(json.load(open(f"{ROOT}/thresholds.json")))
 except (OSError, ValueError):
     pass
+# Lookup strictness (Options › Lookup & sources › Strictness): what each level changes in T. Medium is T itself; Off
+# answers from the model's weights and searches only when asked, and such a search runs as Medium. Low reads fewer
+# pages and passages, asks fewer jurors and never searches a second time; Absolute certainty reads more, asks more
+# jurors and searches again sooner (and its replies get the claim check, lk/check.py). Reading more pages also finds
+# more near misses ("the first American man" for a question about Mars), so both need the jury to find the evidence
+# more clearly sufficient than Medium does; correct answers in the evaluations score 0.96 or more.
+LEVELS = {
+    "off": {},
+    "low": {"pages": 5, "passages": 6, "jurors": 3, "suff": 0.6, "recover_suff": 1.01},
+    "medium": {},
+    "absolute": {"pages": 12, "passages": 10, "jurors": 7, "suff": 0.85, "supp": 0.60, "recover_suff": 0.15},
+}
+import cossettings  # noqa: E402  (cartridges/lib, put on the path above)
+def strictness():
+    """The lookup strictness: LOOKUP_STRICTNESS (evaluations), else the Options setting, else medium."""
+    level = os.environ.get("LOOKUP_STRICTNESS") or cossettings.get("lookup.strictness") or "medium"
+    return level if level in LEVELS else "medium"
+STRICTNESS = strictness()
+T.update(LEVELS[STRICTNESS])
+MAX_CLAIMS = int(cossettings.get("lookup.maxClaims") or 12)   # the most claims the claim check verifies in one reply
+
+SOURCES_FILE = setting("COS_SOURCES_FILE", os.path.join(cosplat.config_dir(), "sources.json"))   # what /source turned off
+
+
+def switched_off(path=None):
+    """The lookup sources the person turned off (/source disable, or Lookup options in /options): the keys of
+    SOURCES_FILE's "off" list that name a lookup source. Read on every call, so a change applies to the next question;
+    no file, or one that cannot be read, turns nothing off."""
+    try:
+        with open(path or SOURCES_FILE, encoding="utf8") as f:
+            off = json.load(f).get("off")
+    except (OSError, ValueError, AttributeError):
+        return set()
+    return {k for k in off if k in SOURCES} if isinstance(off, list) else set()
+
 
 SOURCES = {}
 with open(f"{ROOT}/sources.tsv") as _f:

@@ -3,8 +3,10 @@
 import { before, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 
 const logo = await import("../pi-agent/extensions/logo/index.ts");
+const art = await import("../pi-agent/extensions/logo/art.ts");
 type Handler = (event: any, ctx: any) => any;
 const handlers = new Map<string, Handler[]>();
 const pi = { on: (e: string, h: Handler) => handlers.set(e, [...(handlers.get(e) ?? []), h]) };
@@ -21,8 +23,8 @@ test("the largest variant is exactly docs/assets/cos-logo.ansi", () => {
   assert.equal(logo.VARIANTS[0].lines.join("\n") + "\n", DOCS_ANSI);
 });
 
-test("variants are half-block UTF-8 in the mark's white and red, on a transparent background", () => {
-  const allowed = new Set(["38;2;255;255;255", "38;2;255;44;44", "48;2;255;255;255", "48;2;255;44;44"]);
+test("variants are half-block UTF-8 in the mark's white and reds, on a transparent background", () => {
+  const allowed = new Set(["255;255;255", "255;44;44", "150;26;26"].flatMap((c) => [`38;2;${c}`, `48;2;${c}`]));
   assert.deepEqual(logo.VARIANTS.map((v: any) => [v.name, v.cols, v.rows]), [
     ["full", 40, 38], ["medium", 30, 28], ["compact", 22, 21], ["mini", 18, 17],
   ]);
@@ -43,6 +45,47 @@ test("variants are half-block UTF-8 in the mark's white and red, on a transparen
     assert.match(all, /[▀▄█]/);
     assert.doesNotMatch(all, /48;2;0;0;0|38;2;0;0;0/);
   }
+});
+
+/** decode: the pixel rows a terminal would show for half-block lines (W, R, D or '.' per pixel) */
+function decode(lines: string[]): string[] {
+  const name: Record<string, string> = { "255;255;255": "W", "255;44;44": "R", "150;26;26": "D" };
+  const rows: string[] = [];
+  for (const line of lines) {
+    let top = "", bottom = "", fg = ".", bg = ".";
+    for (const m of line.matchAll(/\x1b\[([0-9;]+)m|([^\x1b])/gu)) {
+      if (m[1] !== undefined) {
+        const code = m[1];
+        if (code === "0") { fg = "."; bg = "."; }
+        else if (code === "39") fg = ".";
+        else if (code === "49") bg = ".";
+        else if (code.startsWith("38;2;")) fg = name[code.slice(5)];
+        else if (code.startsWith("48;2;")) bg = name[code.slice(5)];
+        continue;
+      }
+      const ch = m[2];
+      if (ch === "█") { top += fg; bottom += fg; }
+      else if (ch === "▀") { top += fg; bottom += bg; }
+      else if (ch === "▄") { top += bg; bottom += fg; }
+      else { top += bg; bottom += bg; }
+    }
+    rows.push(top, bottom);
+  }
+  return rows;
+}
+
+test("each size shows on the terminal exactly as its pixel grid, two-colour cells included", () => {
+  const grids = [art.FULL, art.MEDIUM, art.COMPACT, art.MINI];
+  logo.VARIANTS.forEach((v: any, i: number) => assert.deepEqual(decode(v.lines), grids[i], v.name));
+  // a white pixel over a red one is one ▀ cell: white foreground, red background
+  assert.deepEqual(decode(logo.pixelsToAnsi(["W.R", "RWD"])), ["W.R", "RWD"]);
+  assert.match(logo.pixelsToAnsi(["W", "R"])[0], /38;2;255;255;255m\x1b\[48;2;255;44;44m▀/);
+});
+
+test("art.ts is what lib/logo_art.py builds from docs/assets/cos-mark.png", (t) => {
+  if (spawnSync("magick", ["-version"]).status !== 0) return t.skip("ImageMagick (magick) is not installed");
+  const r = spawnSync("python3", [new URL("../lib/logo_art.py", import.meta.url).pathname, "--check"], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
 });
 
 test("the header picks the largest size that fits the terminal, and a wordmark when none does", () => {
@@ -98,4 +141,11 @@ test("session_start installs a resizable TUI header and does nothing outside TUI
 test("settings keep the startup header but hide the loaded-resource listing so the logo has the room", () => {
   const s = JSON.parse(readFileSync(new URL("../pi-agent/settings.json", import.meta.url), "utf8"));
   assert.equal(s.quietStartup, "header");
+});
+
+test("settings skip Omarchy's backdrop, which would replace the logo with its own header", () => {
+  // Omarchy links its Pi package into extensions/omarchy; Pi loads it after logo, so its header would win
+  const s = JSON.parse(readFileSync(new URL("../pi-agent/settings.json", import.meta.url), "utf8"));
+  assert.ok(s.extensions.includes("-extensions/omarchy/extensions/backdrop.ts"));
+  assert.ok(!s.extensions.some((e: string) => /omarchy\/?$|omarchy\/extensions\/(web|footer)/.test(e)), "only the backdrop is left out");
 });

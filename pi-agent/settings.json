@@ -1,6 +1,6 @@
 {
   "defaultProvider": "local",
-  "defaultModel": "qwen3.5-4b",
+  "defaultModel": "qwen3.5-4b-uabl",
   "defaultThinkingLevel": "medium",
   "defaultTools": [
     "+grep",
@@ -9,5 +9,8 @@
   ],
   "lastChangelogVersion": "1.6.0",
   "httpIdleTimeoutMs": 600000,
-  "quietStartup": "header"
+  "quietStartup": "header",
+  "extensions": [
+    "-extensions/omarchy/extensions/backdrop.ts"
+  ]
 }

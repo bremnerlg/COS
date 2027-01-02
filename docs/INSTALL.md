@@ -36,13 +36,22 @@ after the final confirmation, so cancelling or failing leaves the original file 
    generation 12 to 18%), but it takes about 150 MiB more VRAM, which on a 4 GB card leaves room for less context
    (`cartridges/bench/SUMMARY.md`).
 2. **Assistants:** tick the entries for Pi's `/model` picker: Normal (C3P0), Normal fast (WALL-E), Abliterated (COS)
-   and Ultra-abliterated (Skynet). `manifests/models.tsv` offers three models for each, from the weakest hardware to
-   the strongest (4B, 9B, 27B), and five for Skynet (2B to 35B-A3B). Each gets its tuned 4B model when that fits the
-   GPU (the setup measured on a 4 GB card), else the largest that fits, else the smallest; the checklist shows it
-   with its size and fit ("fits GPU", "partial offload, slower", "CPU only, slow"). All four are
-   ticked by default. Answering yes to "Choose the exact model for each assistant?" opens a menu of every model that
-   can run, for each ticked entry; the larger models are chosen there. The picker lists only the ticked assistants, each with the
-   context size of its profile.
+   and Ultra-abliterated (Skynet, the default assistant). `manifests/models.tsv` offers models for each from the
+   weakest hardware to the strongest: 0.8B and 2B (C3P0 and WALL-E), 4B, 9B and 27B, and for Skynet 2B to 35B-A3B.
+   All four are ticked by default, then the wizard asks **"Prefer speed: at least how many tokens a second?"** (20).
+   Each ticked assistant gets, on this machine, the strongest model that reaches that speed, never heavier than its
+   tuned 4B model (an MTP build, which drafts tokens ahead, before one the same size without); when none reaches it,
+   the fastest. The speeds come from this machine alone: after llama.cpp is installed, the **speed probe** runs its
+   `llama-bench` with the 0.8B model (about 490 MB, downloaded once) on the graphics card and on the processor, in
+   under a minute, and estimates every model from the two rates (see [DEVELOPMENT.md](DEVELOPMENT.md#model-server-and-gpu-profiles)).
+   It runs again when the hardware changes. Offline, with `--no-probe`, or when the card's memory is in use, each
+   assistant gets its tuned model when it fits the card, else the largest that fits, else the smallest. The wizard
+   saves `auto` for these assistants, so the choice is made when the models are installed; on a later run the
+   checklist and the menu show each model's estimate ("~60 tok/s here"). A tuned profile's context grows with graphics
+   memory beyond 4 GB (to 64K tokens). Answering yes to "Choose the exact model for each assistant?" opens a menu of
+   every model that can run, for each ticked entry; the larger models are chosen there. The picker lists only the
+   ticked assistants, each with the context size of its profile. After installing, Options › Models & server ›
+   Model server shows each assistant's measured speed and changes its context, drafting and idle unloading.
 3. **Library:**
    1. **Existing Kiwix folder (optional):** a folder that already has ZIM archives (searched two levels deep). Any
       Wikipedia or Stack Exchange archive found there is reused instead of downloaded, and later downloads go into
@@ -59,14 +68,16 @@ after the final confirmation, so cancelling or failing leaves the original file 
    4. **Kiwix downloads:** 82 archives (`manifests/kiwix.tsv`): Wikipedia maxi, nopic or mini and its topic
       selections (medicine, physics, chemistry, mathematics, computing, history, geography); Wiktionary, Wikibooks,
       Wikiversity, Wikisource, Wikiquote and Wikivoyage; 50 Stack Exchange sites; and, marked experimental in the
-      lookup, DevDocs, LibreTexts and iFixit. The lookup searches whichever are installed. The newest dump is found
-      automatically, and anything already in the Kiwix folder is not offered.
+      lookup, DevDocs, LibreTexts and iFixit. The lookup searches whichever are installed. Of each archive the dump
+      COS has a prebuilt search index for is downloaded while Kiwix still offers it, otherwise the newest (see
+      [Prebuilt lookup indexes](#prebuilt-lookup-indexes)), and anything already in the Kiwix folder is not offered.
       Each download is checked against the sha256 that Kiwix publishes next to it. Wikipedia nopic holds the same
       article text as maxi, which is all the lookup reads, in less than half the space.
 4. **Voice:** on or off (off by default; on gives dictation, spoken replies and the wake word, all on from the start),
    then the default voice.
    Superwhisper is offered for dictation when it is installed. See [VOICE.md](VOICE.md).
-5. **Options:** build the search indexes now (Wikipedia takes hours, so this is off by default), and desktop control
+5. **Options:** build now the search indexes that do not come prebuilt (a Wikipedia without one takes hours, so this
+   is off by default), and desktop control
    on Omarchy (opening apps, media, volume, brightness, reminders, video and web searches; see
    [DESKTOP.md](DESKTOP.md)). Desktop control is ticked on an Omarchy desktop and off elsewhere; `DESKTOP=yes|no` in
    the answers file sets it, and an answers file without it gets the default for the machine. Turning it off removes
@@ -134,6 +145,7 @@ The prebuilt builds are pinned by sha256 in `manifests/llama-assets.tsv` for `LL
   SLOT_fast=auto
   SLOT_abl=skip
   SLOT_uabl=skip
+  SPEED_TARGET=20
   ```
 
   The other answers (folders, Kiwix, voice) carry over as they are.
@@ -188,7 +200,8 @@ mv /tmp/requirements.txt manifests/requirements.txt
 A changed lock or list makes the next `./install.sh` reinstall Pi or the Python packages.
 
 ## Steps (resumable)
-The steps run in this order: `packages files llama models node_pi python devtools books kiwix lookup voice verify`.
+The steps run in this order: `packages files llama models node_pi python devtools books kiwix indexes lookup voice
+verify`.
 - `devtools` installs ESP-IDF to `~/.espressif` and its QEMU emulators when Developer tools were chosen, then indexes
   the ESP-IDF documentation for kb. It runs again when `IDF_VERSION` or `EIM_VERSION` changes; unticking Developer
   tools removes nothing.
@@ -200,8 +213,14 @@ The steps run in this order: `packages files llama models node_pi python devtool
   presets, models or vocabulary in `manifests/` change.
 - `files` runs again when anything under `bin/`, `pi-agent/` or `cartridges/` changes.
 - `packages` runs again when the package lists in `manifests/` change.
+- `indexes` puts the prebuilt lookup index of each archive in the Kiwix folder in place (see
+  [Prebuilt lookup indexes](#prebuilt-lookup-indexes)). It runs again while an index it could install is missing, and
+  when `manifests/indexes.tsv` changes.
 - `lookup` checks first that its tools compile against libzim and Xapian, and installs those libraries when they
-  are missing. It runs again until all of its tools are built, and whenever their sources change.
+  are missing. It runs again until all of its tools are built, and whenever their sources change. With the option to
+  build the search indexes, it then runs `lookup-build all`: the index of each archive that has none (no prebuilt one
+  fitted it) and the lookup's index of your books; a build that fails is a warning, and `cos-index` finishes it.
+  Without the option it names the archives that have no index yet.
 - `verify` starts the model server and checks its health endpoint; if either fails, the step fails and is not marked
   done. When voice is on, `verify` also runs `cos-voice selftest`. `cos --version` and `cos --help` do not start the
   model server, and a startup failure is printed instead of hidden.
@@ -223,7 +242,7 @@ Everything installs into your home folder:
 - `~/.local/share/llm-models`: models and server profiles
 - `~/.local/opt/llama.cpp-<tag>`, `~/.local/opt/node-v<version>-linux-<arch>`
 - `~/.local/share/cos/training`: your feedback, rules, datasets, training jobs, adapters and evaluations. No step makes
-  it: the first `/good` or `/pref` does, and the trainer's environment (`venv`, several GB) is made there when the
+  it: the first `/train good` or `/pref add` does, and the trainer's environment (`venv`, several GB) is made there when the
   first local training job asks for it (see [TRAINING.md](TRAINING.md)).
 
 Machine-specific paths are in `~/.config/cos/env`, which `cos`, `qwen-server` and the lookup read.
@@ -350,14 +369,14 @@ Pi's own limit subtracts an estimate of the prompt that runs high, while llama-s
   `<!-- cos:end -->`; a reinstall replaces only that block. Write your own rules outside it, below the end
   marker. They are yours: no reinstall changes them. The first install over a file without the markers backs it up
   (`AGENTS.md.bak-<time>`) and keeps the lines that no version of COS's file has below the block.
-- Inside the block, the section between `<!-- persona: ... -->` and `<!-- /persona -->` is the assistant's identity
-  and response style. COS ships a neutral one; replace it with your own (who the assistant is, how it addresses you,
-  how replies end) and a reinstall keeps your version.
+- Inside the block, the section between `<!-- persona: ... -->` and `<!-- /persona -->` says how the assistant answers
+  you. COS ships a neutral one with no character: do what the user asks, the way they ask it, with no opinions,
+  warnings or commentary they did not ask for. Replace it with your own and a reinstall keeps your version.
 - The persona extension moves the persona section and your rules to the end of the system prompt, next to the
   conversation, where a small model follows them best. A line in them that starts with `Reminder:` is also added to every message you send.
-- `~/.config/cos/agent.json` holds the models' names and the language style. Every model ships named (C3P0,
-  WALL-E, COS, Skynet); `/name` in Pi renames the model in use. The style is formal British English with no slang by
-  default; add `"style": "..."` to the file to change it. `settings.json` keeps your own values across reinstalls
+- `~/.config/cos/agent.json` holds the models' names and an optional language style. Every model ships named (C3P0,
+  WALL-E, COS, Skynet): the model is told only its name, the one it answers to; `/name` in Pi renames the model in
+  use. There is no style unless you add `"style": "..."` to the file (for example "Write in British English."). `settings.json` keeps your own values across reinstalls
   too.
 
 ## Tests
@@ -371,6 +390,39 @@ Pi's own limit subtracts an estimate of the prompt that runs high, while llama-s
 - `tests/voice_models_live.sh` needs the installed setup and the GPU. It asks every picker model for one sentence and
   checks that exactly that sentence would be spoken.
 
+## Prebuilt lookup indexes
+The lookup's index of a Kiwix archive (titles and redirects, vote metadata, 1-bit vectors; see
+[PLAN.md](../cartridges/lookup/PLAN.md)) takes minutes to build for a small archive and hours on a GPU for Wikipedia
+or Stack Overflow. So COS publishes prebuilt ones, each built from one exact dump: each is an asset
+`KEY-ARCHIVE.tar.gz` on the GitHub release that `INDEX_URL` in `manifests/versions.env` names, and
+`manifests/indexes.tsv` lists them with the archive file, the archive's UUID, the asset's sha256 and its size. The
+index of your books is never published.
+- `kiwix` downloads, of each chosen archive, the dump an index is listed for while Kiwix still offers it (Kiwix keeps
+  the last few dumps of each), otherwise the newest.
+- `indexes` takes, for each archive the lookup will search, the asset listed for that exact file. It checks the
+  sha256 and that the archive's UUID is the one the index was made for, then puts the index in `INDEX_DIR/KEY` whole,
+  in place of an index of another dump. An archive with no listed index, or another file under the same name, keeps
+  what it has, and `cos-index` builds what is missing. A download that fails is only a warning: the lookup searches
+  that archive with the archive's own full-text index, and the next installer run tries again.
+
+An index's files hold no paths and are little-endian, and `zim.uuid` ties them to one archive file, so an index built
+on one machine serves any other with the same archive. A rebuild of the same archive is close to the published one
+but not byte-identical (the GPU's arithmetic flips about 0.6 % of the vector bits, and `dups.tsv` lists its pairs in
+the order the build's threads found them), so the sha256 names the published file.
+
+To publish a new set, on a machine that has the archives and their built indexes (`cos-index archives`), with a tag
+`indexes-YYYY-MM` and release notes that credit each archive's source and licence:
+```bash
+~/.local/share/cartridges/lookup/bin/lookup-build pack ~/index-assets   # one asset per current index, and indexes.tsv
+gh release create indexes-YYYY-MM ~/index-assets/*.tar.gz --title "COS lookup indexes YYYY-MM" --notes-file NOTES.md
+cp ~/index-assets/indexes.tsv manifests/indexes.tsv
+# INDEX_URL in manifests/versions.env: https://github.com/OWNER/COS/releases/download/indexes-YYYY-MM
+bash tests/check_indexes.sh    # every listed asset downloads, at its size
+```
+`lookup-build pack DIR KEY...` packs only those keys. The same index always packs to the same bytes, and an asset must
+be under 2 GiB, the limit of a GitHub release asset: `pack` refuses a larger one. Each asset belongs to one archive
+file, so two dumps of a site, or a Wikipedia without pictures and one with them, each need their own.
+
 ## CI and releases
 `.github/workflows/ci.yml` runs on GitHub Actions.
 - **Every push to main and every pull request:**
@@ -382,6 +434,8 @@ Pi's own limit subtracts an estimate of the prompt that runs high, while llama-s
     (the CPU build and the 2B model) that must answer a question through `qwen-server` and `cos`, and the MSI
     (`packaging/windows/cos.wxs`, built with WiX 5), installed silently, checked and uninstalled.
 - **A pushed tag `v<version>`** runs the same tests, then builds the release:
+  - `tests/check_indexes.sh` checks first that every asset in `manifests/indexes.tsv` is on its release at its size,
+    so a release never sends the installer to a missing index.
   - `cos-<version>.tar.gz` is `git archive` of the tagged commit under a `cos-<version>/` folder. It holds only
     tracked files, without the paths marked `export-ignore` in `.gitattributes` (the CI configuration). Every file
     carries the commit's time and gzip stores no name or time, so the same tag always gives the same bytes.

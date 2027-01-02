@@ -11,7 +11,8 @@ It lays COS out the way the Linux installer does, under the user's home folder:
   ~/.local/share/llm-models          the models and their llama-server profiles (profiles/SLOT.conf)
   ~/.local/opt/llama.cpp-TAG/FLAVOR  llama.cpp's Windows build (cpu, vulkan, cuda12 or cuda13)
   ~/.local/opt/node-vVERSION-win-ARCH  COS's own Node
-  ~/.local/bin                       cos, qwen-server, cos-job and cos-train: NAME.exe beside each script
+  ~/.local/bin                       cos, qwen-server, cos-job, cos-hf, cos-settings and cos-train: NAME.exe beside
+                                     each script
   ~/.config/cos/env                  KEY="value" settings the commands read (LLAMA_DIR, COS_NODE, ...)
   ~/.config/cos/windows-install.json the choices made, reused when the installer runs again
 
@@ -21,7 +22,7 @@ runs them like any program, Node's spawn included: the extensions start ~/.local
 qwen-server.exe.
 Every download is checked against the sha256 its manifest pins. Standard library only.
 """
-import argparse, hashlib, importlib.util, io, json, os, shutil, subprocess, sys, urllib.request, zipfile
+import argparse, hashlib, importlib.util, io, json, os, re, shutil, subprocess, sys, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -36,7 +37,7 @@ PI_PROMPT_TOKENS = 8000                                   # Pi's fixed prompt, a
 CHUNK = 1 << 20                                           # download and hashing block size
 TIER_OF_BACKEND = {"cpu": "cpu"}                          # COS_TIER: cpu, or gpu for any GPU build
 # the scripts of the repo's bin/ that run on Windows, each started by NAME.exe beside it in ~/.local/bin
-COMMANDS = ("cos", "qwen-server", "cos-job")
+COMMANDS = ("cos", "qwen-server", "cos-job", "cos-hf", "cos-settings")
 COS_TRAIN_DIR = ("cartridges", "train")                   # cos-train.exe runs python -m ct.cli from this folder
 GIT_WINGET_ID = "Git.Git"                                 # Git for Windows, which brings Git Bash for Pi's bash tool
 
@@ -194,9 +195,23 @@ def ngl_ctx(size, need, layers, vram):
     return max(0, min(layers, int(layers * (vram - 1024) / size))), 16384
 
 
+TUNED_CARD_MIB = 4096       # the graphics memory the tuned profiles' own ctx-size is made for
+TUNED_CTX_STEP = 8192       # context tokens added for each TUNED_CTX_MIB of graphics memory beyond that card
+TUNED_CTX_MIB = 256
+TUNED_CTX_MAX = 65536
+
+
+def tuned_ctx(ctx, vram):
+    """The context of a tuned profile on this GPU: the profile's own CTX plus TUNED_CTX_STEP tokens for each
+    TUNED_CTX_MIB beyond TUNED_CARD_MIB, at most TUNED_CTX_MAX and never below CTX. The same rule as lib/catalog.sh's
+    tuned_ctx (Qwen3.5 keeps a KV cache in a quarter of its layers, so a step costs well under its MiB)."""
+    grown = ctx + (vram - TUNED_CARD_MIB) // TUNED_CTX_MIB * TUNED_CTX_STEP if vram > TUNED_CARD_MIB else ctx
+    return max(ctx, min(grown, TUNED_CTX_MAX))
+
+
 def render_profile(repo, row, slot, vram, ram_mib, cores, models):
     """The llama-server profile for the model of catalogue ROW (manifests/models.tsv) in SLOT: its tuned profile when
-    the VRAM fits it, else the generic one sized for the VRAM, or the CPU one when no layer fits on a GPU. The same
+    the VRAM fits it (its context grown with the VRAM, tuned_ctx), else the generic one sized for the VRAM, or the CPU one when no layer fits on a GPU. The same
     templates and substitutions as lib/catalog.sh's render_profile, with this system's path separators."""
     _id, _slot, label, size, need, layers, file, _url, _sha, tpl = row[:10]
     size, need, layers = int(size), int(need), int(layers)
@@ -206,6 +221,8 @@ def render_profile(repo, row, slot, vram, ram_mib, cores, models):
     tuned = os.path.join(repo, "templates", tpl + ".conf.in")
     if tpl.startswith("profiles/") and os.path.isfile(tuned) and vram >= need:
         text = open(tuned, encoding="utf8").read()
+        m = re.search(r"^ctx-size (\d+)$", text, re.M)
+        if m: text = re.sub(rf"^ctx-size {m.group(1)}$", f"ctx-size {tuned_ctx(int(m.group(1)), vram)}", text, flags=re.M)
         pairs = {"@MODELS@": models, "@MODEL@": model, "@LABEL@": label, "@CHAT@": chat, "@CKPT@": str(ckpt)}
     else:
         ngl, ctx = ngl_ctx(size, need, layers, vram)
@@ -222,7 +239,9 @@ def render_profile(repo, row, slot, vram, ram_mib, cores, models):
 
 def install_models(repo, paths, slots, vram, ram_mib, cores, dry_run=False):
     """Each chosen slot's model downloaded and its profile written to profiles/SLOT.conf; a skipped slot's profile
-    is removed. Then Pi's /model picker lists the slots that have a model (agent.pi_models)."""
+    is removed. Then Pi's /model picker lists the slots that have a model (agent.pi_models), each with the context
+    the server runs it at: SLOT.local.conf's ctx-size (Options' change) first, else the profile's, as lib/steps.sh's
+    pi_models reads them."""
     catalogue = {r[0]: r for r in read_tsv(os.path.join(repo, "manifests", "models.tsv")) if len(r) >= 10}
     profiles = os.path.join(paths["models"], "profiles")
     if dry_run:
@@ -243,7 +262,13 @@ def install_models(repo, paths, slots, vram, ram_mib, cores, dry_run=False):
         text = render_profile(repo, row, slot, vram, ram_mib, cores, paths["models"])
         with open(conf, "w", encoding="utf8") as f:
             f.write(text)
-        ctx = next((l.split()[1] for l in text.splitlines() if l.startswith("ctx-size ")), "8192")
+        try:
+            with open(os.path.join(profiles, f"{slot}.local.conf"), encoding="utf8") as f:
+                local = f.read()
+        except OSError:
+            local = ""
+        ctx = next((l.split()[1] for t in (local, text) for l in t.splitlines()
+                    if l.startswith("ctx-size ") and len(l.split()) > 1), "8192")
         pairs.append(f"{slot}={ctx}")
     if pairs:
         os.environ["COS_AGENT_FILE"] = os.path.join(paths["config"], "agent.json")

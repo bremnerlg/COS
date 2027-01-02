@@ -7,6 +7,21 @@ import cosplat
 from . import paths
 
 UNFINISHED = {"error", "aborted", "toolUse"}
+CONTEXT_CHARS = 1500      # characters kept of each earlier message written in front of a question
+NOW_MARK = "\n\nNow my message:\n"   # where a standalone prompt's own question starts, after the earlier turn
+
+
+def standalone(record):
+    """A question as one prompt that stands on its own: record's "prompt" with the turn before it ("context", [user,
+    assistant] messages) written in front, so a follow-up or a request to answer again is asked with what it refers to.
+    COS answers a test prompt in a fresh session, which holds no earlier turn."""
+    prompt = record.get("prompt") or ""
+    turns = [m for m in record.get("context") or [] if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+             and (m.get("content") or "").strip()]
+    if not turns or not prompt: return prompt
+    said = {"user": "I asked", "assistant": "You answered"}
+    earlier = "\n\n".join(f"{said[m['role']]}:\n{m['content'].strip()[:CONTEXT_CHARS]}" for m in turns)
+    return f"Earlier in this conversation:\n\n{earlier}{NOW_MARK}{prompt}"
 
 
 def final_text(stream):

@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # cos-train end to end: the real CLI and its modules, with a fake COS (JSON events; its answer depends on the rule under
-# test), a fake cart-eval, a stub qwen-server and a small fake model file in the test's home folder.
+# test, and small talk gets a plain reply), a fake cart-eval, a stub qwen-server and a small fake model file in the
+# test's home folder.
 
 CT="$ENCY_REPO/cartridges/train/bin/cos-train"
 
@@ -16,7 +17,8 @@ train_setup() {
   cat >"$HOME/.local/bin/cos" <<'SH'
 #!/usr/bin/env bash
 echo "cos $* try=${COS_TRAIN_TRY:-} voice_off=${COS_VOICE_OFF:-} keep=${COS_KEEP_PROFILE:-} notebook_off=${COS_NO_NOTEBOOK:-}" >>"$TRAIN_LOG"
-if [ -n "${COS_TRAIN_TRY:-}" ]; then t="It is 5 volts."; else t="It is 5."; fi
+case "${!#}" in *thanks|"Hello, how are you today?"|"Good night.") t="You are welcome, Sir." ;;   # "thanks" follows a turn
+  *) if [ -n "${COS_TRAIN_TRY:-}" ]; then t="It is 5 volts."; else t="It is 5."; fi ;; esac
 printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%s"}],"stopReason":"stop"}}\n' "$t"
 SH
   cat >"$HOME/.local/share/cartridges/bin/cart-eval" <<'SH'
@@ -36,7 +38,7 @@ t_cos_train_tests_a_rule_through_cos_and_puts_it_in_the_note() {
   out=$("$CT" rules test rule-1 --no-eval) || { echo "the rule should pass: $out"; return 1; }
   has "$out" "rule-1: PASSED (score 1.0)"
   # each test prompt went to COS as a fresh, unsaved json run, voice off, on the profile the server runs
-  eq "$(grep -c '^cos --no-session --mode json -- ' "$TRAIN_LOG")" 2
+  eq "$(grep -c '^cos --no-session --mode json -- ' "$TRAIN_LOG")" 5      # its two prompts, then three of small talk
   has "$(cat "$TRAIN_LOG")" "try=rule-1 voice_off=1 keep=1 notebook_off=1"
   eq "$("$CT" rules note)" ""                                             # tested, not active yet
   "$CT" rules activate rule-1 >/dev/null
@@ -143,46 +145,96 @@ t_cos_train_builds_a_dataset_and_a_colab_bundle_from_feedback() {
   has "$out" "trainer environment: not made"
 }
 
-# fake_model_server: a model server on a free port that drafts one rule from a complaint and grades an answer as
-# following it when it gives a unit (volts); QWEN_PORT points cos-train at it. Its pid is in FAKE_SERVER.
+# fake_model_server: a model server on a free port that writes the review's understanding (two new questions), answers
+# a question on its own with a long answer whose value has no unit ("It is 5." and more), rewrites an answer by giving
+# the value its unit (as long as it was, give or take the unit), and grades a reply as following a rule when it gives a
+# unit (volts); QWEN_PORT points cos-train at it. Its pid is in FAKE_SERVER. It writes nothing to the test's output and
+# stops after IDLE_S seconds without a request, so a test that fails before killing it never leaves the runner waiting.
 fake_model_server() {
-  python3 - "$TMP/port" <<'PY' &
+  python3 - "$TMP/port" >/dev/null 2>&1 <<'PY' &
 import http.server, json, sys
+IDLE_S = 30
+MORE = " The value follows from the ratio of the two quantities given in the question, taken in the usual way." * 7
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        last = body["messages"][-1]["content"]
-        if "The complaint:" in last: text = "Give the unit with every number."
-        else: text = "yes" if "volts" in last else "no"
-        out = json.dumps({"choices": [{"message": {"content": text}}]}).encode()
+        msgs = body["messages"]
+        last, system = msgs[-1]["content"], (msgs[0]["content"] if msgs[0]["role"] == "system" else "")
+        if system.startswith("You read a person's feedback"):
+            text = ("UNDERSTANDING: The person wants the unit with every number they get.\n"
+                    "QUESTIONS:\n- What is 2 A through 3 Ohm?\n- What is 9 V over 3 Ohm?")
+        elif system.startswith("You write questions"): text = "- What is 12 V over 4 Ohm?\n- What is 1 A through 6 Ohm?"
+        elif system.startswith("You rewrite an assistant's answer"):
+            text = last.split("characters):\n", 1)[1].replace("It is 5.", "It is 5 volts.")
+        elif "Reply:" in last: text = "yes" if "volts" in last.split("Reply:")[-1] else "no"
+        elif msgs[0]["role"] == "user": text = "It is 5." + MORE
+        else: text = ""
+        out = json.dumps({"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out)
     def log_message(self, *a): pass
 s = http.server.HTTPServer(("127.0.0.1", 0), H)
+s.timeout = IDLE_S
+s.handle_timeout = lambda: sys.exit(0)
 open(sys.argv[1], "w").write(str(s.server_port))
-s.serve_forever()
+while True: s.handle_request()
 PY
   FAKE_SERVER=$!
   local i; for i in $(seq 50); do [ -s "$TMP/port" ] && break; sleep 0.1; done
   export QWEN_PORT; QWEN_PORT=$(cat "$TMP/port")
 }
 
-t_cos_train_turns_a_bad_note_into_a_rule_tested_on_its_question() {
+t_cos_train_judges_a_rule_without_a_regex_on_its_own_question() {
   train_setup; fake_model_server
-  mkdir -p "$HOME/.local/share/cos/training"
-  printf '{"v":1,"id":"fb-1","rating":"bad","note":"no unit on the number","prompt":"What is 5 V across 1 kOhm?","reply":"It is 5.","profile":"abl","session":"s"}\n' \
-    >"$HOME/.local/share/cos/training/feedback.jsonl"
   local out
-  out=$("$CT" status); has "$out" "1 /bad notes not yet a rule"
-  out=$("$CT" feedback); has "$out" '- fb-1 (COS): "no unit on the number" on "What is 5 V across 1 kOhm?"'
-  out=$("$CT" rules from-feedback); has "$out" "rule-1 from fb-1: Give the unit with every number."
+  out=$("$CT" rules propose "Give the unit with every number." --prompt "What is 5 V across 1 kOhm?")
+  has "$out" "rule-1 proposed"
   out=$("$CT" rules test rule-1 --no-eval) || { kill "$FAKE_SERVER"; echo "the rule should pass: $out"; return 1; }
   kill "$FAKE_SERVER"
-  has "$out" "PASS  What is 5 V across 1 kOhm?  (judged)"                 # the question the note was about, first
-  has "$out" "before: It is 5."
-  has "$out" "after:  It is 5 volts."
+  has "$out" "PASS  What is 5 V across 1 kOhm?  (judged)"
   has "$out" "rule-1: PASSED (score 1.0)"
-  eq "$(grep -c '^cos --no-session --mode json -- ' "$TRAIN_LOG")" 4      # that question and three everyday ones
+  eq "$(grep -c '^cos --no-session --mode json -- ' "$TRAIN_LOG")" 4      # its question, then three of small talk
   "$CT" rules activate rule-1 >/dev/null
   has "$("$CT" rules note)" "- Give the unit with every number."
-  out=$("$CT" status); has "$out" "0 /bad notes not yet a rule"
+}
+
+t_cos_train_synthesizes_examples_then_runs_in_the_background() {
+  train_setup; fake_model_server
+  mkdir -p "$HOME/.local/share/cos/training"
+  printf '{"v":1,"id":"fb-1","rating":"bad","note":"no unit on the number","prompt":"What is 5 V across 1 kOhm?","reply":"It is 5.%s","profile":"abl","session":"s"}\n' \
+    " The value follows from the ratio of the two quantities given in the question, taken in the usual way." \
+    >"$HOME/.local/share/cos/training/feedback.jsonl"
+  local out i
+  out=$("$CT" status); has "$out" "1 questions rated with your words have no examples yet"
+  out=$("$CT" review next --slot abl --count 3)
+  has "$out" "What I understood (pr-1, from fb-1):"
+  has "$out" "3 of the 3 examples asked for (3 with the original answer to learn against;"
+  has "$out" "1. What is 5 V across 1 kOhm?"
+  has "$out" "It is 5 volts."
+  ! has "$out" "Rule:"                                                      # the review proposes no rule
+  out=$("$CT" review approve pr-1); has "$out" "pr-1 approved: 3 examples (3 pairs) kept for the next cos-train run start."
+  eq "$("$CT" rules list)" "no rules yet"
+  eq "$("$CT" --json review next --slot abl)" '{
+ "proposal": null,
+ "text": "",
+ "blocks": [],
+ "waiting": 0
+}'
+  "$CT" rules propose "Give the unit with every number." >/dev/null
+  out=$("$CT" review next --slot abl --count 1 --feedback fb-1)             # the same feedback again, on a new question
+  has "$out" "What I understood (pr-2, from fb-1):"
+  has "$out" "1 of the 1 examples asked for"
+  ! has "$out" "1. What is 5 V across 1 kOhm?"                              # its pair is not written twice
+  has "$("$CT" review groups)" "fb-1             2 proposals  What is 5 V across 1 kOhm?"
+  fails "$CT" review next --slot abl --feedback fb-9                        # no such record
+  "$CT" review discard pr-2 >/dev/null
+  out=$("$CT" run plan --slot abl); has "$out" "No adapter can be trained: an adapter needs at least 20 examples"
+  out=$("$CT" --in-cos run start --slot abl --yes); has "$out" "run-1 started: /train status shows its progress"
+  for i in $(seq 100); do out=$("$CT" run status); case "$out" in *"run-1 for COS: stopped"*) break ;; esac; sleep 0.2; done
+  kill "$FAKE_SERVER"
+  has "$out" "run-1 for COS: stopped"
+  ! has "$out" "rules"                                                      # a run has no rules stage
+  has "$out" "No adapter was trained"
+  has "$out" "3 approved examples"
+  eq "$("$CT" --json rules list | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["status"])')" "proposed"
+  fails "$CT" cancel                                                       # nothing is going
 }

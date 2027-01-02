@@ -73,6 +73,12 @@ export default function (pi: ExtensionAPI) {
   pi.on("before_agent_start", async (event) => {
     if (event.messageType === "user") asked = event.prompt ?? "";
   });
+  pi.on("message_start", async (event) => {                     // a prompt that joined a running run (typed meanwhile)
+    const m = event.message as { role?: string; content?: unknown };
+    if (m?.role === "user" && typeof m.content === "string") asked = m.content;
+    else if (m?.role === "user" && Array.isArray(m.content))
+      asked = m.content.map((p: { type?: string; text?: string }) => (p.type === "text" ? p.text ?? "" : "")).join("\n");
+  });
 
   pi.on("input", async (event, ctx) => {
     const text = (event.text ?? "").trim();

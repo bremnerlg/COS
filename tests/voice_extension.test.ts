@@ -313,13 +313,25 @@ test("what ends dictation (/voice until) is a saved setting passed to the engine
   await commands.get("voice")!.handler("until pause", ctx);
 });
 
-test("/voice alone opens a menu of every setting; each choice is saved as the default", async () => {
+test("/voice alone opens the Voice settings page of Options; each change there is saved as the default", async () => {
   const v = commands.get("voice")!;
   const saved = () => JSON.parse(readFileSync(join(home, ".config/cos/voice.json"), "utf8"));
-  picks.push("Long replies", "Speed", "200", "Dictated words", undefined);
+  const offers: any[] = [], opened: any[] = [];
+  pi.events.on("cos:options-page", (d) => offers.push(d));
+  pi.events.on("cos:options-open", (d) => opened.push(d));
+  await emit("session_start", {});
   await v.handler("", ctx);
-  assert.ok(menus[0].some((o) => o.startsWith("Spoken replies:")) && menus[0].some((o) => o.startsWith("Wake word: off")));
+  assert.equal(opened.at(-1).id, "voice.settings");
+  const page = offers.find((o) => o.id === "voice.settings").page(ctx);
+  const row = (label: string) => page.rows().find((r: any) => r.label === label);
+  assert.ok(["on", "off"].includes(row("Spoken replies").value));
+  assert.equal(row("Wake word").value, "off");
+  row("Long replies").cycle(1);                                          // a toggle changes in place
+  picks.push("200");
+  await row("Speed").run();                                              // a value is asked for
+  row("Dictated words").cycle(1);
   assert.equal(saved().brief, true); assert.equal(saved().speed, 200); assert.equal(saved().autosend, !false);
+  assert.equal(row("Speed").value, "200 words a minute");
   await v.handler("brief", ctx); assert.equal(saved().brief, false);       // typed shortcuts still work: toggle
   await v.handler("autosend off", ctx); assert.equal(saved().autosend, false);
   await v.handler("speed", ctx); assert.match(notes.at(-1)!, /speed: 200 words a minute/);   // no argument: show

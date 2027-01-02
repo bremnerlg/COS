@@ -5,6 +5,7 @@
 #   ./install.sh --config F      install from a saved answers file (written by the wizard)
 #   ./install.sh --dry-run       show what would happen
 #   ./install.sh --seed DIR      copy model/ZIM files from DIR instead of downloading when names match
+#   ./install.sh --no-probe      choose the models from the detected hardware, without measuring its speed
 #   ./install.sh check           hardware report only
 #   The wizard can reuse an existing Kiwix folder and index chosen books instead of downloading everything,
 #   and can add voice: push-to-talk dictation and a robot voice for replies (docs/VOICE.md).
@@ -106,15 +107,22 @@ slot_name() {
   case "$1" in core) echo Normal ;; fast) echo "Normal (fast)" ;; abl) echo Abliterated ;; uabl) echo Ultra-abliterated ;; *) echo "$1" ;; esac
 }
 
-# ask_models: tick the assistants for Pi's /model picker; each gets the best model that fits, unless chosen by hand
+# est_label ID VRAM: ", ~N tok/s here" once this machine's speed probe ran ("" before)
+est_label() {
+  local r g c; r=$(probe_result); [ -n "$r" ] || return 0
+  read -r g c <<<"$r"; printf ', ~%s tok/s here' "$(est_tps "$1" "$2" "$g" "$c")"
+}
+
+# ask_models: tick the assistants for Pi's /model picker; each gets the best model for this machine ("auto": chosen
+# when the models step runs, after the speed probe), unless chosen by hand; and the speed the defaults should reach
 ask_models() {
-  local vram ram slot id args=() chosen i margs mid ms mlabel msize mneed fit_m m def exact
+  local vram ram slot id args=() chosen i margs mid ms mlabel msize mneed fit_m m def exact t
   local -A prev=()
   vram=$(cfg VRAM_MIB); ram=$(ram_mib)
   for slot in core fast abl uabl; do
     prev[$slot]=$(kv_get "$ENCY_CONFIG" "SLOT_$slot")
     id=$(default_for "$slot" "$vram" "$ram"); [ "$id" != skip ] || continue
-    args+=("$slot" "$(slot_name "$slot"): $(cat_field "$id" 3) [$(human "$(cat_field "$id" 4)"), $(fit_label "$(fit "$(cat_field "$id" 4)" "$(cat_field "$id" 5)" "$vram" "$ram")")]" \
+    args+=("$slot" "$(slot_name "$slot"): $(cat_field "$id" 3) [$(human "$(cat_field "$id" 4)"), $(fit_label "$(fit "$(cat_field "$id" 4)" "$(cat_field "$id" 5)" "$vram" "$ram")")$(est_label "$id" "$vram")]" \
       "$([ "${prev[$slot]:-}" = skip ] && echo off || echo on)")
   done
   for i in 1 2 3; do
@@ -123,7 +131,10 @@ ask_models() {
     ui_msg "Pick at least one assistant."; chosen=core
   done
   for slot in core fast abl uabl; do kv_set "$ENCY_CONFIG" "SLOT_$slot" skip; done
-  for slot in $chosen; do kv_set "$ENCY_CONFIG" "SLOT_$slot" "$(default_for "$slot" "$vram" "$ram")"; done
+  for slot in $chosen; do kv_set "$ENCY_CONFIG" "SLOT_$slot" auto; done
+  t=$(ui_input "Prefer speed: at least how many tokens a second? (the defaults are the strongest models that reach it here)" "$(speed_target)")
+  case "$t" in ''|*[!0-9]*|0) t=$SPEED_TARGET_DEFAULT ;; esac
+  kv_set "$ENCY_CONFIG" SPEED_TARGET "$t"
   # seed "choose the exact model" from a previous hand-picked model that still fits this machine
   exact=n
   for slot in $chosen; do
@@ -136,7 +147,7 @@ ask_models() {
     margs=()
     while IFS=$'\t' read -r mid ms mlabel msize mneed _; do
       fit_m=$(fit "$msize" "$mneed" "$vram" "$ram"); [ "$fit_m" = no ] && continue
-      margs+=("$mid" "$mlabel [$(human "$msize"), $(fit_label "$fit_m")]")
+      margs+=("$mid" "$mlabel [$(human "$msize"), $(fit_label "$fit_m")$(est_label "$mid" "$vram")]")
     done < <(cat_rows)
     def=${prev[$slot]:-}
     [ -n "$def" ] && [ -n "$(cat_field "$def" 1)" ] && [ "$(fit "$(cat_field "$def" 4)" "$(cat_field "$def" 5)" "$vram" "$ram")" != no ] || def=$(cfg "SLOT_$slot")
@@ -200,7 +211,8 @@ ask_voice() {
   kv_set "$ENCY_CONFIG" VOICE_STT "$stt"
 }
 
-# ask_options: building the search indexes now, and desktop control (ticked by default on an Omarchy desktop)
+# ask_options: building now the search indexes that do not come prebuilt, and desktop control (ticked by default on an
+# Omarchy desktop)
 ask_options() {
   local o idx=off desk dev
   local prev_desk; prev_desk=$(kv_get "$ENCY_CONFIG" DESKTOP)
@@ -208,7 +220,7 @@ ask_options() {
   [ "$(kv_get "$ENCY_CONFIG" LOOKUP_BUILD)" = yes ] && idx=on
   dev=$([ "$(cfg DEVTOOLS)" = yes ] && echo on || echo off)
   o=$(ui_checklist "Options" \
-    index "Build the search indexes now (Wikipedia can take hours; can run later)" "$idx" \
+    index "Build now the search indexes that do not come prebuilt (a Wikipedia without one takes hours; can run later)" "$idx" \
     desktop "Desktop control on Omarchy: open apps, media, volume, brightness, reminders, video and web searches" "$desk" \
     devtools "Developer tools: ESP-IDF v$IDF_VERSION for ESP32 boards, QEMU, ngspice, nasm, cppcheck, RISC-V tools (~4 GB; adds you to the serial-port group)" "$dev") || return 1
   kv_set "$ENCY_CONFIG" LOOKUP_BUILD "$(ticked "$o" index && echo yes || echo no)"
@@ -232,20 +244,46 @@ answers_summary() {
 # voice_default_model: tiny on small machines (under 4 cores or 4 GB RAM), else base
 voice_default_model() { if [ "$(cpu_cores)" -lt 4 ] || [ "$(ram_mib)" -lt 4096 ]; then echo tiny; else echo base; fi; }
 
-# default_for SLOT VRAM RAM: the catalogue entry the wizard picks for a slot: the slot's tuned 4 GB model when it fits
-# the GPU; else the largest that fits; else the smallest (CPU or partial offload). Larger models than the tuned one are
-# only chosen by hand ("Choose the exact model"), so every machine starts from the tested setup.
+# default_for SLOT VRAM RAM [GPU_TPS CPU_TPS]: the catalogue entry the wizard picks for a slot on this machine.
+# The slot's tuned model is the heaviest default; larger ones are only chosen by hand ("Choose the exact model").
+# With this machine's speed probe (step_probe; or the rates given), each model up to the tuned one that runs here is
+# estimated (est_tps): the strongest (largest) that reaches the speed target is chosen, an MTP build before one the
+# same size without; when none reaches it, the fastest; when none runs here or none can be estimated, the smallest.
+# Without a probe (offline, --no-probe, or before llama.cpp is installed) the rule is the detected hardware alone: the
+# tuned model when it fits the GPU, else the largest that fits the GPU, else the smallest.
 default_for() {
-  local tuned="" tfit=0 best="" bsize=0 small="" ssize=0 id s size need tpl file url
-  while IFS=$'\t' read -r id s _ size need _ file url _ tpl; do
+  local tuned="" tsize=0 best="" bsize=0 small="" ssize=0 id s size need tpl file url mtp rates g c target est
+  local reach="" rsize=0 rmtp="" fast="" fest=-1
+  rates=${4:+$4 ${5:-0}}; [ -n "$rates" ] || rates=$(probe_result)
+  while IFS=$'\t' read -r id s _ size need _ file url _ tpl _ _; do
     [ "$s" = "$1" ] || continue
     [ "$url" != - ] || [ -f "${ENCY_SEED_DIR:-/nonexistent}/$(basename "$file")" ] || continue   # seed-only models need --seed
-    if [ -z "$small" ] || [ "$size" -lt "$ssize" ]; then small=$id; ssize=$size; fi
-    [ "$(fit "$size" "$need" "$2" "$3")" = gpu ] || continue
-    [ "$tpl" = "profiles/$1" ] && { tuned=$id; tfit=1; }
-    if [ "$size" -gt "$bsize" ]; then best=$id; bsize=$size; fi
+    [ "$tpl" = "profiles/$1" ] && [ "$(fit "$size" "$need" "$2" "$3")" != no ] && { tuned=$id; tsize=$size; }
   done < <(cat_rows)
-  if [ "$tfit" = 1 ]; then echo "$tuned"; else echo "${best:-${small:-skip}}"; fi
+  [ -n "$rates" ] && target=$(speed_target)
+  while IFS=$'\t' read -r id s _ size need _ file url _ tpl _ mtp; do
+    [ "$s" = "$1" ] || continue
+    [ "$url" != - ] || [ -f "${ENCY_SEED_DIR:-/nonexistent}/$(basename "$file")" ] || continue
+    if [ -z "$small" ] || [ "$size" -lt "$ssize" ]; then small=$id; ssize=$size; fi   # the last resort, either rule
+    if [ -z "$rates" ]; then                                # the rule without a probe
+      [ "$(fit "$size" "$need" "$2" "$3")" = gpu ] || continue
+      if [ "$size" -gt "$bsize" ]; then best=$id; bsize=$size; fi
+      continue
+    fi
+    [ "$(fit "$size" "$need" "$2" "$3")" != no ] || continue
+    [ -z "$tuned" ] || [ "$size" -le "$tsize" ] || continue  # no default heavier than the tuned model
+    read -r g c <<<"$rates"; est=$(est_tps "$id" "$2" "$g" "$c") || continue
+    if [ "$est" -gt "$fest" ]; then fast=$id; fest=$est; fi
+    [ "$est" -ge "$target" ] || continue
+    # sizes within a tenth of each other count as the same model: an MTP build wins
+    if [ -z "$reach" ] || [ "$((size * 10))" -gt "$((rsize * 11))" ] \
+      || { [ "$((size * 11))" -ge "$((rsize * 10))" ] && [ "$mtp" = yes ] && [ "$rmtp" != yes ]; }; then
+      reach=$id; rsize=$size; rmtp=$mtp
+    fi
+  done < <(cat_rows)
+  if [ -n "$rates" ]; then echo "${reach:-${fast:-${small:-skip}}}"
+  elif [ -n "$tuned" ] && [ "$(fit "$tsize" "$(cat_field "$tuned" 5)" "$2" "$3")" = gpu ]; then echo "$tuned"
+  else echo "${best:-${small:-skip}}"; fi
 }
 
 # expand_path PATH: expand a leading ~ (and ~/...); leave every other path as typed
@@ -478,14 +516,14 @@ main() {
   ENCY_CONFIG=${ENCY_CONFIG:-$HOME/.config/cos/answers.env}; local cmd=wizard given="" idx sidecar
   while [ $# -gt 0 ]; do
     case "$1" in
-      --yes|-y) ENCY_YES=1 ;; --dry-run|-n) ENCY_DRY_RUN=1 ;; --plain) ENCY_PLAIN=1 ;;
+      --yes|-y) ENCY_YES=1 ;; --dry-run|-n) ENCY_DRY_RUN=1 ;; --plain) ENCY_PLAIN=1 ;; --no-probe) ENCY_NO_PROBE=1 ;;
       --config) [ $# -ge 2 ] || die "--config needs a file"; ENCY_CONFIG=$2; given=1; shift ;;
       --seed) [ $# -ge 2 ] || die "--seed needs a directory"; ENCY_SEED_DIR=$2; shift ;;
-      check|wizard|install) cmd=$1 ;; -h|--help) sed -n 2,10p "$ENCY_REPO/install.sh"; exit 0 ;;
+      check|wizard|install) cmd=$1 ;; -h|--help) sed -n 2,11p "$ENCY_REPO/install.sh"; exit 0 ;;
       *) die "unknown option: $1 (see --help)" ;;
     esac; shift
   done
-  export ENCY_YES ENCY_DRY_RUN ENCY_PLAIN ENCY_SEED_DIR
+  export ENCY_YES ENCY_DRY_RUN ENCY_PLAIN ENCY_SEED_DIR ENCY_NO_PROBE
   migrate_old_names                                       # before anything is created under the new names
   ENCY_LOG=$HOME/.local/state/cos/install.log; mkdir -p "$(dirname "$ENCY_LOG")" "$(dirname "$ENCY_CONFIG")"
   need awk sed grep tar uname df

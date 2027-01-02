@@ -47,9 +47,9 @@ the model, so it works the same with every model in the `/model` picker (`tests/
     and "0x3FF4" becomes "hex 3 F F 4".
 
 ### Settings
-`/voice` on its own opens a menu of every setting. Pick one to change it; each change is saved as the default in
-`~/.config/cos/voice.json` and lasts across sessions. Esc closes the menu. The menu also says when speech
-recognition or espeak-ng is missing.
+Options › Voice › Voice settings (or `/voice` on its own) lists every setting. Enter changes one; each change is saved
+as the default in `~/.config/cos/voice.json` and lasts across sessions. Esc goes back. Opened with `/voice`, the page
+also says when speech recognition or espeak-ng is missing.
 
 Spoken replies and the wake word start on. Turning either off (`/voice off`, `/voice wake`) is saved and kept for
 later sessions; the installer leaves the wake word off when dictation was not installed.
