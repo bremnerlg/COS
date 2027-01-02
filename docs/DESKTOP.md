@@ -44,12 +44,23 @@ speaks or listens for its name, whatever the voice settings.
 |---|---|
 | Enter | Send; on an answer, a new question (typing a letter starts a follow-up too) |
 | Esc | Stop an answer being written (the text so far stays); otherwise close |
-| Ctrl+N | A new conversation |
+| Alt+N, Ctrl+N | A new conversation (Alt+N only in Emacs mode, where Ctrl+N is a line down) |
 | Ctrl+C | Copy the answer |
-| Ctrl+T | Continue the conversation in a terminal (`cos --session FILE`); the panel starts a new one |
-| Ctrl+B | Research the typed question in the background (`cos-job`): a notification says when its note is ready |
-| Ctrl+G / Ctrl+X | On COS's answer: it was good, or it was not (`/train good` or `/train bad` in the panel's conversation, for [training](TRAINING.md)); the note under the answer says whether it was noted, and a desktop command's result is not rated |
+| Ctrl+T | On an answer: continue the conversation in a terminal (`cos --session FILE`); the panel starts a new one |
+| Alt+Enter | Research the typed question in the background (`cos-job`): a notification says when its note is ready |
+| Ctrl+G / Ctrl+X | On COS's answer: it was good, or it was not (`/train good` or `/train bad` in the panel's conversation, for [training](TRAINING.md)); the note under the answer says whether it was noted, and a desktop command's result is not rated. Alt+G / Alt+X in Emacs mode |
+| PgUp/PgDn, Home/End | Move through a long answer |
+| ↓, Alt+O | The Options bar under the question (↓ on its last line), and the Options panel from anywhere |
 | Y / N | Answer a confirmation COS asks for, such as flashing a board |
+
+The question is edited with the same keys as COS's prompt in the terminal, in the key mode chosen under Options ›
+Interface › Editing keys ([the key table](CHEATSHEET.md#editing-keys-options--interface--editing-keys)), and the
+Options bar and panel move with the same keys as the TUI's. On an answer, each mode adds its own:
+
+| Mode | On an answer |
+|---|---|
+| Emacs | Ctrl+G closes (keyboard-quit; it stops an answer being written too), Alt+G / Alt+X rate it, Alt+W copies, Ctrl+N/P a line, Ctrl+V/Alt+V a window, Alt+< Alt+> the ends |
+| Vim | Ctrl+F/B a window, Ctrl+D/U half of one, Ctrl+E/Y a line |
 
 **SUPER + ALT + E** opens the panel with the selected text attached (the primary selection, else the clipboard), and
 **SUPER + ALT + R** with the text of a screen region you drag (`slurp`, `grim`, then `tesseract` reads it). Type a

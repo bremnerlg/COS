@@ -13,6 +13,10 @@
   cos-desktop new | abort             start a new conversation; stop the answer being written
   cos-desktop feedback good|bad       rate the warm conversation's last answer (/train good or bad in it; the panel's
                                       Ctrl+G and Ctrl+X)
+  cos-desktop options [set ID VALUE | reset [ID ...] | assistant PROVIDER/ID | thinking LEVEL | used]
+                                      COS's Options for the panel: every setting with its value, the assistants and
+                                      Pi's defaults (JSON, in "options"); a change first (VALUE as JSON; "" for the
+                                      default), then the settings after it
   cos-desktop grab selection|screen   open the panel with the selected text, or the text read off a screen region the
                                       user drags, attached (the panel's SUPER + ALT + E and SUPER + ALT + R)
   cos-desktop open TARGET             an installed app or web app, by name (never a web address or a file)
@@ -214,6 +218,12 @@ def main(argv):
         return chat_command(cmd, a)
     if cmd == "feedback":
         return feedback(a)
+    if cmd == "options":
+        from . import options
+        error, note = options.command(a)
+        if error.startswith("usage:"): return usage(error[7:])
+        return emit(actions.result("options", " ".join(a[:2]), ok=not error, verified=not error, observation=note, error=error),
+                    {"options": options.snapshot()})
     if cmd == "grab":
         if a not in (["selection"], ["screen"]): return usage("grab takes selection or screen")
         from . import grab
