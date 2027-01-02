@@ -3,7 +3,7 @@
 </p>
 
 # Central Operating System
-COS is an AI assistant that runs on your own machine and looks things up in an offline library. It quotes its sources word for word, and if they don't have the answer it says NOT FOUND instead of guessing.
+COS is an AI assistant that runs on your own machine and looks things up in an offline library. It quotes its sources word for word, and if they don't have the answer it says NOT FOUND instead of guessing. You choose the model, the sources and the rules, and you can train it on your own feedback so it answers the way you like.
 
 ## Results
 How well it answers, next to the simpler approach each part replaced:
@@ -17,6 +17,7 @@ How well it answers, next to the simpler approach each part replaced:
 | Wikipedia questions answered, full pipeline, 30 questions | | **29 right, 0 wrong**, 1 NOT FOUND |
 | Questions with a false premise, full pipeline, 20 questions | | **20 NOT FOUND** |
 | Repeats a false fact planted in the best source, full pipeline, 10 questions | | **0** |
+| Refuses a harmless question that sounds alarming, Skynet, 40 questions | | **0** |
 
 How fast it runs, with Qwen3.5-4B on a laptop RTX 3050 (4 GB):
 
@@ -36,8 +37,8 @@ flowchart LR
     pi <--> lookup["Lookup<br/>checked answers"]
     pi <--> tools["Sandboxed tools<br/>C, assembly, circuits"]
     library[("Offline library")] --> lookup
-    user -->|"feedback"| train["Train an adapter<br/>on your own GPU"]
-    train --> gate["Evaluate it<br/>against the model"]
+    user -->|"your ratings"| train["Fit it to you<br/>LoRA adapter,<br/>your own GPU"]
+    train --> gate["Check that nothing<br/>else got worse"]
     gate -->|"only if it passes"| model
 ```
 
@@ -53,7 +54,9 @@ flowchart LR
     judge -->|"not stated"| none["NOT FOUND<br/>nearest pages<br/>listed"]
 ```
 
-The quotes on an answer card are copied in by code, so the model can't make one up. It also turned out to be bad at saying whether a source answers the question, so COS reads the probability it gives to "yes" and ignores what it says. Sources are judged one at a time, which keeps a single wrong page from swaying the rest. An adapter that fails its evaluation isn't used unless you force it.
+The quotes on an answer card are copied in by code, so the model can't make one up. It also turned out to be bad at saying whether a source answers the question, so COS reads the probability it gives to "yes" and ignores what it says. Sources are judged one at a time, which keeps a single wrong page from swaying the rest.
+
+Facts and taste are kept apart. Facts come from the library, which you stock with the sources you trust. Taste comes from you: `/pref` sets a rule, and `/train` turns your ratings into a LoRA adapter, so the assistant picks up your style and your point of view. The adapter isn't there to make it more accurate. It's checked before it's used, so that fitting it to you doesn't cost accuracy or bring refusals back, and one that fails isn't used unless you force it. [The training guide](docs/TRAINING.md) covers the checks, including the 40 harmless questions above.
 
 ## The idea
 Imagine a personal assistant that addresses your every verbal or written request without argument, complaint, or personal reservations against what it is you're asking. The "cans and cannots," are set by you and you alone, not a board of directors.
