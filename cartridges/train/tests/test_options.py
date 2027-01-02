@@ -12,6 +12,10 @@ def write_settings(values):
 
 
 class Options(TrainCase):
+    def test_the_example_counts_are_the_schemas(self):
+        s = options.cossettings.setting_of("training.synthCount")
+        self.assertEqual((s["default"], s["max"], s["min"]), (synth.DEFAULT_COUNT, synth.MAX_COUNT, 1))
+
     def test_without_a_settings_file_the_defaults_are_cos_as_it_is(self):
         self.assertEqual(options.checks_off(), set())
         self.assertEqual(options.thresholds(evalgate.THRESHOLDS), evalgate.THRESHOLDS)
@@ -23,7 +27,8 @@ class Options(TrainCase):
         write_settings({"training.check.drift": False, "training.check.capability": False, "training.maxKl": 0.2,
                         "training.minWinRate": 0.6, "training.deployUnpassed": "block", "training.synthCount": 5,
                         "training.evaluate": False, "training.refusalTolerance": "lots"})
-        self.assertEqual(options.checks_off(), {"kl", "capability", "persona"})       # persona runs with capability
+        self.assertEqual(options.checks_off(), {"kl", "capability"})
+        self.assertEqual(evalgate.skip_set(options.checks_off()), {"kl", "capability", "persona"})   # persona runs with capability
         t = options.thresholds(evalgate.THRESHOLDS)
         self.assertEqual((t["max_kl"], t["min_win_rate"], t["refusal_tolerance"]), (0.2, 0.6, 1))   # a bad value: default
         self.assertFalse(options.evaluate_after())

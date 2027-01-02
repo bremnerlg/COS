@@ -149,7 +149,7 @@ printf '{"ok":true,"adapter":"%s/adapter/a.gguf","steps":2,"seconds_per_step":0.
 
     def test_review_run_and_cancel_commands(self):
         code, out, _ = self.call(["--json", "review", "next", "--slot", "abl"])
-        self.assertEqual((code, json.loads(out)), (0, {"proposal": None, "text": "", "waiting": 0}))
+        self.assertEqual((code, json.loads(out)), (0, {"proposal": None, "text": "", "blocks": [], "waiting": 0}))
         code, out, _ = self.call(["--json", "review", "approve", "pr-1"])
         self.assertEqual(code, 1); self.assertIn("pr-1 is not waiting for review", json.loads(out)["error"])
         self.feedback({"rating": "good"})

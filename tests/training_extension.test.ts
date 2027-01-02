@@ -394,7 +394,7 @@ function reviewScript(plan: any = { will_train: true, why_not: "", text: "The ru
     const j = (o: any) => ({ stdout: JSON.stringify(o) });
     if (a[0] === "review" && a[1] === "next") {
       const skip = a.includes("--skip") ? a.slice(a.indexOf("--skip") + 1) : [];
-      if (!skip.length && !reviewScript.approved) return j({ proposal: { id: "pr-1", examples: [EXAMPLE] }, text: "You want units.", waiting: 2 });
+      if (!skip.length && !reviewScript.approved) return j({ proposal: { id: "pr-1", examples: [EXAMPLE] }, text: "You want units.", blocks: UNITS_BLOCKS, waiting: 2 });
       if (!skip.includes("pr-2")) return j({ proposal: { id: "pr-2", examples: [EXAMPLE] }, text: "You want brevity.", waiting: 1 });
       return j({ proposal: null, text: "", waiting: 0 });
     }
@@ -702,6 +702,9 @@ test("/train forget user all and forget synthetic ask first, and delete only the
   removeExampleState();
 });
 
+/** The labelled parts cos-train sends with the fake review's proposal, which the pager draws in colour. */
+const UNITS_BLOCKS = [{ kind: "understanding", label: "", body: "You want units." }];
+
 test("with a pager, the review asks in it in the terminal UI and in the select dialog elsewhere (RPC)", async () => {
   const asked: any[] = [];
   const pagerAsk = async (_ctx: any, page: any) => { asked.push(page); return logic.CHOICES.stop; };
@@ -712,7 +715,7 @@ test("with a pager, the review asks in it in the terminal UI and in the select d
   ui.ctx.mode = "tui";
   ui.ctx.ui.select = async () => { throw new Error("the terminal UI asks in the pager"); };
   await f.train("synthesize", ui.ctx);
-  assert.deepEqual(asked, [{ text: "You want units.", question: "Keep these examples?", options: Object.values(logic.CHOICES) }]);
+  assert.deepEqual(asked, [{ text: "You want units.", blocks: UNITS_BLOCKS, question: "Keep these examples?", options: Object.values(logic.CHOICES) }]);
   assert.equal(ui.notes.at(-1), "Stopped. /train synthesize carries on where you left off.");
   f = fakePi(reviewScript());
   logic.wire(f.pi, pagerAsk);
@@ -836,7 +839,7 @@ test("deployChoice follows Options' policy: allow deploys the newest without ask
 test("the Runs and deployments page: the newest run, then /train's actions as rows", async () => {
   const dir = mkdtempSync(join(home, "runs-page-"));
   const acted: string[] = [];
-  const page = logic.runsPage({}, async (sub: string) => { acted.push(sub); }, dir);
+  const page = logic.runsPage(async (sub: string) => { acted.push(sub); }, dir);
   assert.deepEqual(page.rows().map((r: any) => r.id), ["train:status", "train:run", "train:deploy", "train:undo", "train:list"]);
   assert.equal(page.rows()[0].value, "no run yet");
   mkdirSync(join(dir, "run-7"), { recursive: true });
@@ -845,4 +848,20 @@ test("the Runs and deployments page: the newest run, then /train's actions as ro
   assert.equal(page.rows()[1].id, "train:cancel");                           // a run that is going can be cancelled
   for (const r of page.rows()) await r.run();
   assert.deepEqual(acted, ["status", "cancel", "deploy", "undo", "list"]);
+});
+
+test("the example counts /train synthesize offers are the schema's (cartridges/lib/settings.json)", () => {
+  const schema = JSON.parse(readFileSync(new URL("../cartridges/lib/settings.json", import.meta.url), "utf8"));
+  const s = schema.settings.find((x: any) => x.id === "training.synthCount");
+  assert.deepEqual([s.default, s.max, s.min], [logic.DEFAULT_COUNT, logic.MAX_COUNT, 1]);
+});
+
+test("goingRun is the newest run while it goes, and none once it ended", () => {
+  const dir = mkdtempSync(join(tmpdir(), "going-"));
+  mkdirSync(join(dir, "run-2"), { recursive: true });
+  writeFileSync(join(dir, "run-2", "run.json"), JSON.stringify({ id: "run-2", stage: "train" }));
+  assert.equal(logic.goingRun(dir)?.id, "run-2");
+  writeFileSync(join(dir, "run-2", "run.json"), JSON.stringify({ id: "run-2", stage: "done" }));
+  assert.equal(logic.goingRun(dir), null);
+  rmSync(dir, { recursive: true, force: true });
 });

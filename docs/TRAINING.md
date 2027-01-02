@@ -136,11 +136,20 @@ trained from.
 COS shows the understanding and every example in full: its question, its answer and the original it is
 learned against, each with its length in characters. In the terminal the dialog is never taller than the screen
 (`pi-agent/extensions/training/pager.ts`): the question and its choices stay at the bottom, and the text above them
-scrolls with PgUp/PgDn, Shift+Up/Down, Home/End or the mouse wheel, with a line saying which lines are shown. Up/Down
-pick a choice, Enter takes it and Esc stops reviewing. The choices:
+scrolls with PgUp/PgDn, Shift+Up/Down, Home/End or the mouse wheel, with a line saying which example and lines are
+shown. Each example sits under a rule naming it ("Example 2 of 3"); its new answer, the one COS learns to give, is
+behind a bar in the theme's diff-added colour (green by default), and the original it replaces behind one in the
+diff-removed colour (red), its text dimmed. Your latest correction shows in the warning colour under the
+understanding. Tab and Shift+Tab jump to the next and previous example. `cos-train review next --json` sends the
+proposal's labelled parts (`blocks`, from `ct/synth.py blocks`) with its plain text, which the select dialog outside
+the terminal UI shows. Up/Down pick a choice, Enter takes it and Esc stops reviewing. The choices:
 - **Keep them:** the examples go to `synthetic.jsonl`, which every later dataset for that assistant reads.
-- **Correct it:** you say what is wrong; the model writes the understanding and the examples again (as many), and
-  COS asks again.
+- **Correct it:** you say what should change in the answers shown. The model revises those same answers, with the
+  same questions and originals, reading only the question, the answer and your correction, and writes its
+  understanding again with your correction shown under it. A revision that fails a check is written afresh from the
+  same original, and new questions are asked only for examples still missing. Each answer stays about as long as its
+  original, so a correction that only makes answers shorter or longer cannot be kept: say what to change instead
+  ("give the command first", "name the flag"). COS then asks again.
 - **Skip for now:** the next `/train synthesize` with the same assistant shows it again.
 - **Discard:** no examples; the feedback is not read again (it stays in the datasets as rated).
 - **Stop reviewing:** the next `/train synthesize` carries on where you left off.

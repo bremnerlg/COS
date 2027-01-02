@@ -63,6 +63,15 @@ def save_json(path, doc):
     os.replace(path + ".tmp", path)
 
 
+def refusal(gate, force):
+    """Whether Options' policy refuses an adapter whose evaluation gate ("passed", "failed" or "" for none) is not a
+    pass (options.deploy_policy): "block" (refused even with force), "ask" (refused without force) or "" (it may be
+    deployed: it passed, the policy allows it, or force)."""
+    if gate == "passed": return ""
+    policy = options.deploy_policy()
+    return "block" if policy == "block" else "ask" if policy == "ask" and not force else ""
+
+
 def deploy(jid, name, switch=True, force=False):
     """Deploy a job's trained adapter as a tuned assistant. Refuses when the job has no trained adapter, its evaluation
     has not passed (unless force), the slot's model is no longer the one the adapter was trained on, or the name is
@@ -73,10 +82,10 @@ def deploy(jid, name, switch=True, force=False):
     if not adapter or not os.path.exists(adapter):
         raise ValueError(f"{jid} has not been trained yet: {hints.cmd('run', jid)}")
     gate = job.get("gate", "")
-    policy = options.deploy_policy()
-    if gate != "passed" and (policy == "block" or (policy == "ask" and not force)):
+    refused = refusal(gate, force)
+    if refused:
         why = "failed its evaluation (see its report in evals/)" if gate == "failed" else "has not been evaluated"
-        if policy == "block":
+        if refused == "block":
             raise ValueError(f"{jid} {why}, and Options blocks deploying an adapter that did not pass "
                              "(Training & evaluation › Deploying an adapter that did not pass)")
         raise ValueError(f"{jid} {why}: {hints.cmd('eval', jid)} (about half an hour), or deploy --force to use it anyway")

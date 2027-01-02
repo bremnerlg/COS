@@ -33,3 +33,8 @@ LIVE_PORT = int(os.environ.get("QWEN_PORT", 9931))       # the model server COS 
 
 DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")   # prompts shipped with COS
 SLOTS = {"core": "C3P0", "fast": "WALL-E", "abl": "COS", "uabl": "Skynet"}
+
+
+def check_slot(slot):
+    """ValueError unless slot is an assistant training knows (SLOTS)."""
+    if slot not in SLOTS: raise ValueError(f"unknown assistant {slot!r}: one of {', '.join(SLOTS)}")

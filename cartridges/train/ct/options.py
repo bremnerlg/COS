@@ -16,7 +16,6 @@ CHECK_SETTING = {"preference": "training.check.preference", "refusals": "trainin
                  "kl": "training.check.drift", "capability": "training.check.capability", "persona": "training.check.persona"}
 THRESHOLD_SETTING = {"min_win_rate": "training.minWinRate", "refusal_tolerance": "training.refusalTolerance",
                      "max_kl": "training.maxKl", "capability_tolerance": "training.capabilityTolerance"}
-DEPLOY_POLICIES = ("ask", "allow", "block")
 
 
 def value(sid):
@@ -25,10 +24,8 @@ def value(sid):
 
 
 def checks_off():
-    """The checks Options turns off, by evalgate's names (persona is off too when capability is, as it runs with it)."""
-    off = {c for c in CHECKS if value(CHECK_SETTING[c]) is False}
-    if "capability" in off: off.add("persona")
-    return off
+    """The checks Options turns off, by evalgate's names (evalgate.skip_set adds persona to capability)."""
+    return {c for c in CHECKS if value(CHECK_SETTING[c]) is False}
 
 
 def thresholds(base):
@@ -46,12 +43,11 @@ def evaluate_after():
 
 
 def deploy_policy():
-    """What deploying an adapter that did not pass does: "ask" (needs force), "allow" or "block"."""
-    v = value("training.deployUnpassed")
-    return v if v in DEPLOY_POLICIES else "ask"
+    """What deploying an adapter that did not pass does: "ask" (needs force), "allow" or "block" (cossettings gives
+    only a value the schema allows; "ask" without a schema)."""
+    return value("training.deployUnpassed") or "ask"
 
 
 def synth_count(default):
-    """How many examples a synthesis asks for when the person names no number."""
-    v = value("training.synthCount")
-    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else default
+    """How many examples a synthesis asks for when the person names no number (default without a schema)."""
+    return int(value("training.synthCount") or default)

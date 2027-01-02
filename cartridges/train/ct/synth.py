@@ -34,6 +34,13 @@ the person wants is the person's call in the review, not the model's: asked as a
 answers does more of it), the served 4B model gave a verdict no steadier than the text it was shown, and dropped
 rewrites that did what was asked.
 
+A correction (revise) is about the examples the person was shown, so it refines them: each keeps its question and
+original, and the model revises its answer reading only the question, that answer and the correction, so nothing
+weighs against the correction. The understanding is written again from the earlier one and the correction, and every
+later step (the length fit, the checks) reads it with the correction after it, word for word, as the latest word. A
+revision that fails a check rewrites the same original afresh with the correction; only the examples still missing are
+written for new questions.
+
 A group whose understanding the model cannot write, twice, becomes an unreadable proposal (its reason in
 "unreadable", no understanding or examples): the person can skip it, discard it, or correct it, which asks the model
 again with their words; it cannot be approved. So one group the model cannot read never blocks the ones after it.
@@ -54,6 +61,7 @@ An approved proposal adds its examples to synthetic.jsonl ({"proposal", "slot", 
 approved nor discarded is shown again by the next /train synthesize of the same source and assistant.
 """
 import re
+from collections import Counter
 
 from . import cos_run, dataset, deploy, feedback, lint, paths, server, store
 
@@ -65,7 +73,6 @@ PARAGRAPH_GAP = 150           # characters off above which a whole paragraph is 
 MIN_UNIT = 40                 # characters a passage needs to be edited: shorter ones have nothing to give
 ATTEMPTS = 3                  # new questions tried per example asked for, before the proposal holds fewer
 SPARE_QUESTIONS = 2           # questions asked for beyond the ones needed, to replace those that fail
-SHOWN_RATINGS = ("bad", "better", "good")
 REPLACED_RATINGS = ("bad", "better")   # a rating whose rated reply is the original an example replaces
 MAX_FIELD = 1500              # characters of a question, reply or note the model reads about the feedback
 ANSWER_TOKENS = 2400          # the longest answer written (a verbose answer must not be cut off)
@@ -73,7 +80,7 @@ UNIT_TOKENS = 600             # the longest passage an edit writes
 UNDERSTAND_TOKENS = 700       # the longest understanding and questions the model writes
 MIN_ORIGINAL = 600            # characters under which a new question's original is asked for again, longer
 ANSWER_TEMPERATURE = 0.6
-FIT_TEMPERATURE = 0.3         # a correction changes little, so it is asked cooler
+FIT_TEMPERATURE = 0.3         # an edit that must change little (a length fit, a phrase asked out) is asked cooler
 UNDERSTAND_TEMPERATURES = (0.2, 0.7)   # a second try, warmer, when the first reply cannot be read
 WORD_CHARS = 6                # characters of an English word and its space, to say a length in words
 UNDERSTAND_SYSTEM = (
@@ -90,7 +97,7 @@ QUESTIONS_ASK = ("Write {n} new questions, each on a different topic, where an a
                  "unasked.{avoid}")
 QUESTIONS_AVOID = "\nDo not repeat or reword these questions:\n{listed}"
 RULE_UNDERSTANDING = "The person's rule for every answer it applies to: {rule}"
-CORRECTED = "{understanding} In the person's words: {correction}"
+CORRECTED = "{understanding} Their latest correction, which wins over anything above: {correction}"
 SAID = {"bad": "They rated it bad and said why", "better": "They wrote the reply they wanted instead",
         "good": "They rated it good and said why"}
 REWRITE_SYSTEM = ("You rewrite an assistant's answer so it does what the person wants, and keep everything else it says "
@@ -107,6 +114,10 @@ PASSAGE_SYSTEM = ("You rewrite one passage of an answer so the answer does what 
                   "instructions. Reply with the rewritten passage only.")
 PASSAGE_ASK = ("What the person wants: {understanding}{said}\n\nThe question: {prompt}\n\nRewrite this passage of the answer "
                "so it does that, in about {n} characters, as long as it is now:\n{passage}")
+REFINE_SYSTEM = ("You revise an answer after the person's correction of it. Make every change the correction asks for and "
+                 "keep the rest. The answer stays {n} characters long (about {words} words). Never mention the correction "
+                 "or these instructions. Reply with the revised answer only.")
+REFINE_ASK = "The question: {prompt}\n\nThe answer ({n} characters):\n{answer}\n\nThe person's correction: {correction}"
 PASSAGE_SHARE = 0.3           # a passage rewritten further than this share from its length keeps its old text
 MAX_PASSAGES = 24             # the most passages by_passage rewrites (the longest ones)
 UNIT_SHORTER = "say the same more briefly"
@@ -148,17 +159,22 @@ def words_of(record):
     return " ".join((text or "").split())
 
 
-def groups():
-    """The feedback not yet synthesized from, by question, oldest first: [[record, ...], ...]. A record counts when it
-    has the person's words and is in no proposal. Records on the same question, after the same earlier turn, make one
-    group (a follow-up such as "why?" asked in two conversations is two questions). Feedback on any assistant counts:
-    what the person wants does not depend on the model."""
-    taken = {i for p in state().values() for i in p.get("feedback", [])}
+def grouped(skip=()):
+    """The feedback records with the person's words, by question, oldest first: [[record, ...], ...], leaving out the
+    ids in skip. Records on the same question, after the same earlier turn, make one group (a follow-up such as "why?"
+    asked in two conversations is two questions). Feedback on any assistant counts: what the person wants does not
+    depend on the model."""
     out = {}
     for r in feedback.records():
-        if r["rating"] not in SHOWN_RATINGS or not words_of(r) or r.get("id") in taken: continue
+        if not words_of(r) or r.get("id") in skip: continue
         out.setdefault(" ".join(cos_run.standalone(r).split()), []).append(r)
     return list(out.values())
+
+
+def groups(proposals=None):
+    """The feedback not yet synthesized from (grouped): records in no proposal (of proposals, state's, read when not
+    given)."""
+    return grouped({i for p in (proposals if proposals is not None else state()).values() for i in p.get("feedback", [])})
 
 
 def waiting():
@@ -277,9 +293,9 @@ def units(text, sentences):
     return [(a, b) for a, b in spans if b - a >= MIN_UNIT and not any(a < ce and cs < b for cs, ce in code)]
 
 
-def tolerance(original_length, share=LENGTH_SHARE):
-    """How many characters an answer may differ from an original of original_length: share of it, at least one."""
-    return max(1, round(original_length * share))
+def tolerance(original_length):
+    """How many characters an answer may differ from an original of original_length: LENGTH_SHARE of it, at least one."""
+    return max(1, round(original_length * LENGTH_SHARE))
 
 
 def fit(text, target, understanding, chat):
@@ -320,10 +336,10 @@ def echo(text, understanding):
 
 def redo(msgs, text, ask, target, understanding, chat):
     """text written again after ask (a hedge or an echo of the instructions), then fitted to target's length ("" when the model
-    writes nothing)."""
+    writes nothing, or the new text still hedges: it is not worth fitting)."""
     again = chat(msgs + [{"role": "assistant", "content": text}, {"role": "user", "content": ask}],
                  max_tokens=ANSWER_TOKENS, temperature=FIT_TEMPERATURE).strip()
-    return fit(again, target, understanding, chat) if again else ""
+    return fit(again, target, understanding, chat) if again and not lint.findings(again) else ""
 
 
 def by_passage(prompt, original, understanding, said, chat):
@@ -354,9 +370,17 @@ def replacement(prompt, original, understanding, said, chat):
                                                            said=REWRITE_SAID.format(words=said) if said else "")}]
     chosen = chat(msgs, max_tokens=ANSWER_TOKENS, temperature=ANSWER_TEMPERATURE).strip()
     refused = lint.refuses(chosen)
-    if chosen: chosen = fit(chosen, n, understanding, chat)
+    if chosen and not refused: chosen = fit(chosen, n, understanding, chat)        # a refusal is rewritten by passage
     if not chosen or abs(off_by(chosen, n)) > tolerance(n) or refused:
         chosen = fit(by_passage(prompt, original, understanding, said, chat), n, understanding, chat)
+    return checked(msgs, chosen, original, understanding, chat, refused)
+
+
+def checked(msgs, chosen, original, understanding, chat, refused=False):
+    """(chosen, why) for a rewrite chosen of original, written by msgs: the checks after the length fit (the module's
+    docstring), hedges and echoes of understanding asked out once; chosen is "" and why names the check that failed.
+    refused says an earlier draft refused, which names a rewrite left unchanged a refusal."""
+    n = len(original)
     if lint.refuses(chosen): return "", "refusal"
     if chosen.strip() == original.strip(): return "", "refusal" if refused else "no change"
     hedges = [phrase for kind, phrase in lint.findings(chosen) if kind == "hedge"]
@@ -366,8 +390,47 @@ def replacement(prompt, original, understanding, said, chat):
     if phrase: chosen = redo(msgs, chosen, ECHO_ASK.format(phrase=phrase), n, understanding, chat)
     if not chosen or lint.findings(chosen): return "", "hedging"
     if echo(chosen, understanding): return "", "it repeats what the person wants"
-    if abs(off_by(chosen, n)) > tolerance(n, dataset.PAIR_LENGTH_SHARE): return "", "length"
+    if not dataset.near_in_length(chosen, original): return "", "length"
     return chosen, ""
+
+
+def refine(example, correction, understanding, chat):
+    """(chosen, why): example's chosen answer revised after the person's correction, for the same question and
+    original: the model reads only the question, that answer and the correction (the latest word, nothing to weigh it
+    against), and the revision is fitted to the original's length with understanding (which holds the correction) and
+    goes through the same checks as a new rewrite. A revision that changes nothing fails as "no change"."""
+    original, earlier = example.get("rejected") or "", example.get("chosen") or ""
+    if not original or not earlier: return "", "no earlier answer"
+    n = len(original)
+    msgs = [{"role": "system", "content": REFINE_SYSTEM.format(n=n, words=round(n / WORD_CHARS))},
+            {"role": "user", "content": REFINE_ASK.format(prompt=cos_run.standalone(example), n=len(earlier), answer=earlier,
+                                                          correction=correction)}]
+    chosen = chat(msgs, max_tokens=ANSWER_TOKENS, temperature=ANSWER_TEMPERATURE).strip()
+    if not chosen: return "", "no answer"
+    if lint.refuses(chosen): return "", "refusal"                  # before the fit: checked would give it up after it
+    chosen = fit(chosen, n, understanding, chat)
+    if " ".join(chosen.split()) == " ".join(earlier.split()): return "", "no change"
+    return checked(msgs, chosen, original, understanding, chat)
+
+
+def revised(earlier, correction, understanding, count, chat, questions=(), said=""):
+    """(examples, failures) after the person's correction: each of the earlier examples (up to count) refined for the
+    same question and original (refine), else that original rewritten afresh with the correction (replacement), and
+    only the examples still missing written for new questions (examples, none of the earlier questions). understanding
+    holds the correction (CORRECTED), so every later step, the length fit included, reads it; said is the person's
+    words from the feedback."""
+    out, failures = [], Counter()
+    for e in earlier[:count]:
+        chosen, why = refine(e, correction, understanding, chat)
+        if not chosen and e.get("rejected"):
+            chosen, why = replacement(cos_run.standalone(e), e["rejected"], understanding, said, chat)
+        if chosen: out.append({**e, "chosen": chosen})
+        else: failures[why] += 1
+    if len(out) < count:
+        more, missed = examples(understanding, count - len(out), chat, None, questions, [e["prompt"] for e in earlier], said)
+        out += more
+        failures.update(missed)
+    return out, dict(failures)
 
 
 def examples(understanding, count, chat, rated=None, questions=(), avoid=(), said=""):
@@ -376,14 +439,14 @@ def examples(understanding, count, chat, rated=None, questions=(), avoid=(), sai
     example replaces first (the served model's own answer when its "reply" is empty, rated_of), or None; questions are
     new questions to start with, and more are asked for (none in avoid, or repeated) until count examples pass or
     count * ATTEMPTS questions were tried."""
-    out, failures, tried = [], {}, []
+    out, failures, tried = [], Counter(), []
     if rated:
         prompt = cos_run.standalone(rated)
         original = (rated.get("reply") or "").strip() or original_answer(prompt, chat)
         chosen, why = replacement(prompt, original, understanding, said, chat) if original else ("", "no original answer")
         if chosen: out.append({"prompt": rated["prompt"], "context": rated.get("context") or [], "chosen": chosen,
                                "rejected": original})
-        else: failures[why] = failures.get(why, 0) + 1
+        else: failures[why] += 1
         tried.append(rated["prompt"])
     pool = [q for q in questions if q not in avoid]
     while len(out) < count and len(tried) < count * ATTEMPTS:
@@ -394,14 +457,14 @@ def examples(understanding, count, chat, rated=None, questions=(), avoid=(), sai
         tried.append(prompt)
         original = original_answer(prompt, chat)
         if not original:
-            failures["no original answer"] = failures.get("no original answer", 0) + 1
+            failures["no original answer"] += 1
             continue
         chosen, why = replacement(prompt, original, understanding, said, chat)
         if not chosen:
-            failures[why] = failures.get(why, 0) + 1
+            failures[why] += 1
             continue
         out.append({"prompt": prompt, "context": [], "chosen": chosen, "rejected": original})
-    return out, failures
+    return out, dict(failures)
 
 
 def model_calls(chat):
@@ -447,7 +510,7 @@ def named_group(ids):
     for i in dict.fromkeys(ids):
         r = by_id.get(i)
         if not r: raise KeyError(f"there is no feedback {i} (/train list)")
-        if r["rating"] not in SHOWN_RATINGS or not words_of(r):
+        if not words_of(r):
             raise ValueError(f"{i} has none of your words to learn from: rate with a reason (/train bad WHY, /train good WHY)")
         out.append(r)
     return out
@@ -457,15 +520,9 @@ def all_groups():
     """Every group of feedback with the person's words, synthesized from or not, oldest first, as
     [{"feedback": [ids], "question", "proposals": how many were written from any of them}] (/train synthesize all and
     its menu)."""
-    made = {}
-    for p in state().values():
-        for i in p.get("feedback", []): made[i] = made.get(i, 0) + 1
-    out = {}
-    for r in feedback.records():
-        if r["rating"] not in SHOWN_RATINGS or not words_of(r): continue
-        out.setdefault(" ".join(cos_run.standalone(r).split()), []).append(r)
+    made = Counter(i for p in state().values() for i in p.get("feedback", []))
     return [{"feedback": [r["id"] for r in g], "question": g[0].get("prompt", ""),
-             "proposals": max(made.get(r["id"], 0) for r in g)} for g in out.values()]
+             "proposals": max(made[r["id"]] for r in g)} for g in grouped()]
 
 
 def rated_of(group, slot):
@@ -484,10 +541,10 @@ def said_of(group):
     return "; ".join(w for w in (words_of(r) for r in group) if w)[:MAX_FIELD]
 
 
-def write(event, understanding, count, chat, rated=None, questions=(), avoid=(), said=""):
-    """Fill event with the understanding and the examples written for it, log it and return the proposal."""
-    made, failures = examples(understanding, count, chat, rated, questions, avoid, said)
-    event.update(understanding=understanding, count=count, examples=made, failures=failures)
+def logged(event, understanding, count, made, failures):
+    """event filled with the understanding the person reads (a correction is shown on its own, text), its examples
+    (made) and why the others failed, logged; the proposal."""
+    event.update(understanding=understanding, count=count, examples=made, failures=failures)   # an unreadable one: "", [], {}
     store.append(paths.PROPOSALS, event)
     return {**event, "id": event["proposal"], "status": "open"}
 
@@ -501,70 +558,80 @@ def next_proposal(slot, skip=(), count=DEFAULT_COUNT, feedback_ids=(), chat=None
     model's reply cannot be read for becomes an unreadable proposal. None when there is nothing left. Raises
     RuntimeError when the model server does not answer, KeyError for a record that is not there, and ValueError for an
     unknown slot, a count out of range, a record without the person's words, or a server that runs another model."""
-    if slot not in paths.SLOTS: raise ValueError(f"unknown assistant {slot!r}: one of {', '.join(paths.SLOTS)}")
+    paths.check_slot(slot)
     check_count(count)
     named = named_group(feedback_ids) if feedback_ids else None
     want = {r["id"] for r in named} if named else None
-    for p in state().values():
+    proposals = state()
+    for p in proposals.values():
         if p["status"] != "open" or p["id"] in skip or p.get("slot") != slot or p["source"] != FEEDBACK: continue
         if want is None or set(p.get("feedback", [])) == want: return p
-    pending = [named] if named else groups()
+    pending = [named] if named else groups(proposals)
     if not pending: return None
     if not chat: check_writer(slot)
     chat = model_calls(chat)
-    event = {"proposal": store.new_id("pr", state().keys()), "event": "proposed", "slot": slot, "time": store.now()}
     group = pending[0]
-    asked = [e["prompt"] for p in state().values() if want and want & set(p.get("feedback", [])) for e in p.get("examples", [])]
-    event.update(source=FEEDBACK, feedback=[r.get("id", "") for r in group], question=group[0].get("prompt", ""))
+    event = {"proposal": store.new_id("pr", proposals.keys()), "event": "proposed", "slot": slot, "time": store.now(),
+             "source": FEEDBACK, "feedback": [r.get("id", "") for r in group], "question": group[0].get("prompt", "")}
+    asked = [e["prompt"] for p in proposals.values() if want and want & set(p.get("feedback", [])) for e in p.get("examples", [])]
     try:
         u = understand(feedback_text(group), chat, count)
     except ValueError as e:
-        event.update(understanding="", count=count, examples=[], unreadable=str(e))
-        store.append(paths.PROPOSALS, event)
-        return {**event, "id": event["proposal"], "status": "open"}
+        event["unreadable"] = str(e)
+        return logged(event, "", count, [], {})
     rated = rated_of(group, slot)
     if rated and rated["prompt"] in asked: rated = None               # its pair was written already: new questions only
-    return write(event, u["understanding"], count, chat, rated, u["questions"], avoid=asked, said=said_of(group))
+    made, failures = examples(u["understanding"], count, chat, rated, u["questions"], asked, said_of(group))
+    return logged(event, u["understanding"], count, made, failures)
 
 
 def revise(pid, correction, chat=None):
-    """Write an open proposal again after the person's correction, with as many examples as it asked for: for feedback
-    a new understanding (for an unreadable proposal, a first try with the person's words), for a rule the rule with
-    the correction added. Returns the proposal. Raises KeyError for an unknown or decided proposal, and ValueError for
-    an empty correction, a server that runs another model, or a reply that still cannot be read (the proposal stays as
-    it was)."""
-    p = state().get(pid)
-    if not p or p["status"] != "open": raise KeyError(f"{pid} is not waiting for review")
+    """Write an open proposal again after the person's correction, with as many examples as it asked for. The
+    correction is about the examples shown, so each is refined for the same question and original (revised), and new
+    questions are asked only for the ones missing. The understanding is written again from the earlier one and the
+    correction (for an unreadable proposal, a first try with the person's words; for a rule, the rule), and the
+    correction follows it word for word as the latest word (CORRECTED). Returns the proposal. Raises KeyError for an
+    unknown or decided proposal, and ValueError for an empty correction, a server that runs another model, or a reply
+    that still cannot be read (the proposal stays as it was)."""
+    p = open_proposal(pid)
     correction = " ".join((correction or "").split())
     if not correction: raise ValueError("say what to correct")
     if not chat: check_writer(p["slot"])
     chat = model_calls(chat)
     count = int(p.get("count") or DEFAULT_COUNT)
+    earlier = [e for e in p.get("examples", []) if e.get("prompt")]
     event = {k: p[k] for k in ("proposal", "slot", "source", "feedback", "question") if k in p}
     event.update(event="revised", correction=correction, time=store.now(), feedback=p.get("feedback", []))
     if p["source"] == RULE:
         event.update(rule_id=p["rule_id"], rule_text=p["rule_text"])
-        understanding = CORRECTED.format(understanding=RULE_UNDERSTANDING.format(rule=p["rule_text"]), correction=correction)
-        return write(event, understanding, count, chat)
+        understood = RULE_UNDERSTANDING.format(rule=p["rule_text"])
+        made, failures = revised(earlier, correction, CORRECTED.format(understanding=understood, correction=correction), count, chat)
+        return logged(event, understood, count, made, failures)
     group = [r for r in feedback.records() if r.get("id") in p["feedback"]] or [{"rating": "bad", "note": "", "prompt": p["question"]}]
     u = understand(feedback_text(group), chat, count, earlier=None if p.get("unreadable") else p, correction=correction)
-    said = "; ".join(x for x in (said_of(group), correction) if x)
-    return write(event, u["understanding"], count, chat, rated_of(group, p["slot"]), u["questions"], said=said)
+    working = CORRECTED.format(understanding=u["understanding"], correction=correction)
+    if earlier: made, failures = revised(earlier, correction, working, count, chat, u["questions"], said=said_of(group))
+    else: made, failures = examples(working, count, chat, rated_of(group, p["slot"]), u["questions"], said=said_of(group))
+    return logged(event, u["understanding"], count, made, failures)
+
+
+def open_proposal(pid):
+    """The proposal pid names, in its latest form; KeyError unless it is waiting for review (unknown or decided)."""
+    p = state().get(pid)
+    if not p or p["status"] != "open": raise KeyError(f"{pid} is not waiting for review")
+    return p
 
 
 def approve(pid):
     """The person agreed: add the proposal's examples to synthetic.jsonl (redacted) and mark it approved. Returns
     {"proposal", "examples", "pairs"}. KeyError for an unknown or decided proposal, ValueError for an unreadable one
     (it has nothing to approve)."""
-    p = state().get(pid)
-    if not p or p["status"] != "open": raise KeyError(f"{pid} is not waiting for review")
+    p = open_proposal(pid)
     if p.get("unreadable"): raise ValueError(f"{pid} has nothing to approve: correct it, skip it or discard it")
     now = store.now()
     for e in p.get("examples", []):
-        context = [{"role": m["role"], "content": dataset.redact(m.get("content", ""))} for m in e.get("context") or []
-                   if isinstance(m, dict) and m.get("role") in dataset.CONTEXT_ROLES]
         store.append(paths.SYNTHETIC, {"proposal": pid, "slot": p.get("slot", ""), "prompt": dataset.redact(e["prompt"]),
-                                       "context": context, "chosen": dataset.redact(e["chosen"]),
+                                       "context": dataset.context_messages(e), "chosen": dataset.redact(e["chosen"]),
                                        "rejected": dataset.redact(e.get("rejected", "")), "time": now})
     store.append(paths.PROPOSALS, {"proposal": pid, "event": "approved", "time": now})
     return {"proposal": pid, "examples": len(p.get("examples", [])),
@@ -574,8 +641,7 @@ def approve(pid):
 def discard(pid):
     """The person declined: the proposal is closed without examples, and its feedback is not read again (it stays in
     the datasets as rated). KeyError for an unknown or decided proposal."""
-    p = state().get(pid)
-    if not p or p["status"] != "open": raise KeyError(f"{pid} is not waiting for review")
+    p = open_proposal(pid)
     store.append(paths.PROPOSALS, {"proposal": pid, "event": "discarded", "time": store.now()})
     return {"proposal": pid}
 
@@ -591,27 +657,45 @@ def whole(answer):
     return "\n".join(line.rstrip() for line in answer.strip().splitlines())
 
 
-def text(p):
-    """A proposal as the person reads it in the review: where it came from, the understanding and every example in full
-    (its question, the answer it teaches and, for a pair, the original it replaces: the person approves both, with
-    their lengths); for an unreadable one, the question and why (never the model's unreadable reply)."""
+def blocks(p):
+    """A proposal as the review shows it, in labelled parts, so the terminal can set each apart (the pager colours the
+    answer COS learns and the original it replaces): [{"kind", "label", "body"}, ...], where kind is one of heading,
+    understanding, correction, summary, question (with its "index" and the examples' "of"), chosen, original, failures,
+    unreadable and help, and label or body may be "". For an unreadable proposal: why, the question and what can be
+    done (never the model's unreadable reply). text joins them into the plain text."""
+    part = lambda kind, body, label="", **more: {"kind": kind, "label": label, "body": body, **more}
     if p.get("unreadable"):
-        return "\n".join([f"COS could not write what it understood from this feedback ({p['id']}, from {', '.join(p.get('feedback', []))}): "
-                          f"{p['unreadable']}.", "", f"The question: {' '.join((p.get('question') or '').split())}", "",
-                          "Correct it to say what you meant, skip it for now, or discard it."])
-    if p.get("source") == RULE:
-        lines = [f"Examples of {p['rule_id']} ({p['id']}): {p['rule_text']}"]
-        if p.get("correction"): lines.append(f"With your correction: {p['correction']}")
-    else:
-        lines = [f"What I understood ({p['id']}, from {', '.join(p.get('feedback', []))}):", p["understanding"]]
+        return [part("unreadable", f"COS could not write what it understood from this feedback ({p['id']}, from "
+                                   f"{', '.join(p.get('feedback', []))}): {p['unreadable']}."),
+                part("question", " ".join((p.get("question") or "").split()), "The question:"),
+                part("help", "Correct it to say what you meant, skip it for now, or discard it.")]
+    if p.get("source") == RULE: out = [part("heading", f"Examples of {p['rule_id']} ({p['id']}): {p['rule_text']}")]
+    else: out = [part("heading", f"What I understood ({p['id']}, from {', '.join(p.get('feedback', []))}):"),
+                 part("understanding", p["understanding"])]
+    if p.get("correction"): out.append(part("correction", p["correction"], "With your correction:"))
     shown, asked = p.get("examples", []), int(p.get("count") or len(p.get("examples", [])))
     pairs = sum(1 for e in shown if e.get("rejected"))
-    lines += ["", f"{len(shown)} of the {asked} examples asked for ({pairs} with the original answer to learn against; each "
-              "answer is about as long as the original it replaces):"]
+    out.append(part("summary", f"{len(shown)} of the {asked} examples asked for ({pairs} with the original answer to learn "
+                               "against; each answer is about as long as the original it replaces):"))
     for i, e in enumerate(shown, 1):
-        lines += ["", f"{i}. {e['prompt']}", f"Answer ({len(e['chosen'])} characters):", whole(e["chosen"])]
-        if e.get("rejected"): lines += [f"Original answer, learned against ({len(e['rejected'])} characters):", whole(e["rejected"])]
+        out.append(part("question", e["prompt"], f"{i}.", index=i, of=len(shown)))
+        out.append(part("chosen", whole(e["chosen"]), f"Answer ({len(e['chosen'])} characters):"))
+        if e.get("rejected"):
+            out.append(part("original", whole(e["rejected"]), f"Original answer, learned against ({len(e['rejected'])} characters):"))
     if len(shown) < asked:
         why = ", ".join(f"{w} ({n})" for w, n in (p.get("failures") or {}).items()) or "their checks"
-        lines += ["", f"The other questions tried failed: {why}. Correct it to try again, or approve these."]
+        out.append(part("failures", f"The other questions tried failed: {why}. Correct it to try again, or approve these."))
+    return out
+
+
+def text(p):
+    """A proposal as the person reads it in the review, as plain text (blocks joined): where it came from, the
+    understanding, the person's latest correction, and every example in full (its question, the answer it teaches and,
+    for a pair, the original it replaces: the person approves both, with their lengths); for an unreadable one, the
+    question and why."""
+    lines = []
+    for b in blocks(p):
+        if b["kind"] in ("summary", "question", "failures", "help"): lines.append("")
+        if b["kind"] in ("correction", "question"): lines.append(f"{b['label']} {b['body']}")
+        else: lines += [x for x in (b["label"], b["body"]) if x]
     return "\n".join(lines)

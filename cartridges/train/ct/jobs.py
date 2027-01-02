@@ -129,9 +129,14 @@ def make_venv(log=log_stderr):
     return bool(venv_python())
 
 
+def lock_path():
+    """The queue's lock file: the worker training a job holds it (run_queue, pipeline.training_lock)."""
+    return os.path.join(paths.JOBS, "worker.lock")
+
+
 def worker_running():
     """True when a queue worker holds the lock (a job marked running is really training)."""
-    path = os.path.join(paths.JOBS, "worker.lock")
+    path = lock_path()
     if not os.path.exists(path): return False
     with open(path, "a") as lock:
         try:
@@ -175,7 +180,7 @@ def run_queue():
     """Work through the queued jobs one at a time; a second worker exits at once (a lock file guards the queue). With
     the queue empty the lock is let go and the queue read once more, so a job queued meanwhile is not left waiting."""
     os.makedirs(paths.JOBS, mode=0o700, exist_ok=True)
-    lock = open(os.path.join(paths.JOBS, "worker.lock"), "w")
+    lock = open(lock_path(), "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:

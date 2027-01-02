@@ -167,7 +167,7 @@ def model_id(slot):
 def run(jid, skip=(), log=print):
     """Evaluate a trained job (the caller asked the person: the model server is switched and briefly stopped), with
     the checks in skip and those Options turns off left out. Writes evals/<job>.json and .md and returns the report."""
-    skip = skip_set(skip) | options.checks_off()
+    skip = skip_set(set(skip) | options.checks_off())
     t = options.thresholds(THRESHOLDS)
     job = jobs.load(jid)
     if job["status"] not in ("trained", "evaluated") or not os.path.exists(job.get("adapter", "")):

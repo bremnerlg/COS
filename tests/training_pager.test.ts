@@ -64,6 +64,84 @@ test("a proposal longer than the screen fits it, with the question and every cho
   assert.ok(lines.some((l: string) => l.includes("→ Keep them")));
 });
 
+/** A theme that writes each colour as a tag, so a test can tell which colour a row is in. */
+const tagged = { fg: (c: string, t: string) => `<${c}>${t}</${c}>`, bold: (t: string) => `*${t}*` };
+const ANSWER = (what: string) => Array.from({ length: 12 }, (_, i) => `${what} line ${i + 1}.`).join("\n");
+/** A proposal's labelled parts (ct/synth.py blocks) with two examples, each a pair. */
+const BLOCKS = [
+  { kind: "heading", label: "", body: "What I understood (pr-1, from fb-1):" },
+  { kind: "understanding", label: "", body: "They want the command first." },
+  { kind: "correction", label: "With your correction:", body: "name the flag" },
+  { kind: "summary", label: "", body: "2 of the 2 examples asked for:" },
+  ...[1, 2].flatMap((i) => [
+    { kind: "question", label: `${i}.`, body: `Question ${i}?`, index: i, of: 2 },
+    { kind: "chosen", label: "Answer:", body: ANSWER(`new ${i}`) },
+    { kind: "original", label: "Original answer:", body: ANSWER(`old ${i}`) },
+  ]),
+];
+
+test("a proposal's parts: the answer COS learns behind the diff-added bar, the original behind the diff-removed bar", { skip }, () => {
+  const { rows, anchors } = pager.drawBlocks(BLOCKS, WIDTH, tagged);
+  const row = (text: string) => rows.find((r: string) => r.includes(text))!;
+  assert.match(row("new 1 line 1."), /^<toolDiffAdded>▌ <\/toolDiffAdded><text>new 1 line 1\.<\/text>$/);
+  assert.match(row("old 1 line 1."), /^<toolDiffRemoved>▌ <\/toolDiffRemoved><muted>old 1 line 1\.<\/muted>$/);
+  assert.match(row("New answer"), /^<toolDiffAdded>\*▌ New answer\*<\/toolDiffAdded><dim>/);
+  assert.match(row("Original"), /^<toolDiffRemoved>\*▌ Original\*<\/toolDiffRemoved><dim>/);
+  const words = pager.drawBlocks(BLOCKS, WIDTH, plain).rows;                   // what the headers say, without colour tags
+  assert.ok(words.includes(`▌ New answer · what COS learns to say · ${ANSWER("new 1").length} characters`));
+  assert.ok(words.includes(`▌ Original · what it replaces · ${ANSWER("old 1").length} characters`));
+  assert.ok(words.includes("▌ the answer COS learns to give   ▌ the original it replaces"));          // the legend
+  assert.match(row("name the flag"), /^<warning>✎ Your correction: name the flag<\/warning>$/);
+  assert.deepEqual(anchors.map((a: number) => rows[a].includes(`Example ${anchors.indexOf(a) + 1} of 2`)), [true, true]);
+  for (const r of pager.drawBlocks(BLOCKS, 24, plain).rows) assert.ok(tuiLib.visibleWidth(r) <= 24, `wider than 24: ${r}`);
+});
+
+test("Tab and Shift+Tab jump between examples, and the position line names the example in view", { skip }, () => {
+  const state = { choices: [] as (string | undefined)[] };
+  const tui = { terminal: { rows: ROWS }, requestRender: () => {} };
+  const view = pager.pagerView({ text: "plain", blocks: BLOCKS, question: "Keep these examples?", options: OPTIONS }, tui, plain,
+    new tuiLib.KeybindingsManager(tuiLib.TUI_KEYBINDINGS), (c: any) => state.choices.push(c));
+  const screen = () => view.render(WIDTH).map((l: string) => l.replaceAll(tuiLib.CURSOR_MARKER, ""));
+  assert.ok(!screen().some((l: string) => l.includes("plain")));            // the parts are drawn, not the plain text
+  assert.ok(screen().some((l: string) => l.includes("tab/shift+tab example")));
+  view.handleInput("\t");
+  assert.match(screen()[1], /── Example 1 of 2 ─/);                          // the rule at the top of the window
+  assert.ok(screen().some((l: string) => /^ Example 1 of 2 · lines \d+-\d+ of \d+ · more below$/.test(l)));
+  view.handleInput("\t");
+  assert.ok(screen().some((l: string) => /── Example 2 of 2 ─/.test(l)));     // near the end: as far up as the text allows
+  assert.ok(screen().some((l: string) => /^ Example 2 of 2 · /.test(l)));    // and named, though its rule is not at the top
+  const last = screen().join("\n");
+  view.handleInput("\t");                                                    // no example after the last: nothing moves
+  assert.equal(screen().join("\n"), last);
+  view.handleInput("\x1b[Z");                                                // Shift+Tab
+  assert.match(screen()[1], /── Example 1 of 2 ─/);
+  view.handleInput("\x1b[Z");
+  assert.match(screen()[1], /What I understood/);                             // back to the start
+  assert.deepEqual(state.choices, []);
+});
+
+test("the Emacs and Vim keys move the text and stop in every key mode", { skip }, () => {
+  const { view, state, screen } = open(LONG);
+  screen();                                                                  // drawn once: the window's height is known
+  view.handleInput("\x16");                                                  // Ctrl+V: a window down
+  const paged = rowsShown(screen())[0];
+  assert.ok(paged > 1);
+  view.handleInput("\x1bv");                                                 // Alt+V: back up
+  assert.equal(rowsShown(screen())[0], 1);
+  view.handleInput("\x04");                                                  // Ctrl+D: half a window
+  const half = rowsShown(screen())[0];
+  assert.ok(half > 1 && half < paged);
+  view.handleInput("\x15");                                                  // Ctrl+U
+  assert.equal(rowsShown(screen())[0], 1);
+  view.handleInput("G");
+  assert.equal(rowsShown(screen()).at(-1), 80);
+  view.handleInput("g");
+  assert.equal(rowsShown(screen())[0], 1);
+  view.handleInput("q");
+  view.handleInput("\x07");                                                  // Ctrl+G after the dialog closed: ignored
+  assert.deepEqual(state.choices, [undefined]);
+});
+
 test("PgDn, Shift+Down, End, Home, PgUp and the wheel move the text, within its start and end", { skip }, () => {
   const { view, state, screen } = open(LONG);
   const page = rowsShown(screen()).length;

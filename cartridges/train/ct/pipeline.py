@@ -55,10 +55,7 @@ def load(rid):
 
 def save(run):
     """Write a run's state at once (never half written)."""
-    path = os.path.join(run_dir(run["id"]), RUN_FILE)
-    with open(path + ".tmp", "w", encoding="utf8") as f:
-        json.dump(run, f, indent=1)
-    os.replace(path + ".tmp", path)
+    deploy.save_json(os.path.join(run_dir(run["id"]), RUN_FILE), run)
 
 
 def all_runs():
@@ -126,7 +123,7 @@ def plan(slot):
     """What a run for slot would do, without starting one: {"slot", "examples", "pairs",
     "holdout", "warnings", "will_train", "method", "why_not", "venv", "waiting" (feedback still to review),
     "running" (the run going now, or "")}."""
-    if slot not in paths.SLOTS: raise ValueError(f"unknown assistant {slot!r}: one of {', '.join(paths.SLOTS)}")
+    paths.check_slot(slot)
     counts = dataset.preview(slot)
     method, why = choose(counts)
     going = active()
@@ -149,7 +146,7 @@ def start(slot, worker=None):
     """Start a run for slot in a new session that outlives the caller (the caller asked the person). Returns its
     state. ValueError when a run is going already, RuntimeError when its worker cannot be started (the run is then
     failed, never left starting). worker(rid) replaces the detached process (tests)."""
-    if slot not in paths.SLOTS: raise ValueError(f"unknown assistant {slot!r}: one of {', '.join(paths.SLOTS)}")
+    paths.check_slot(slot)
     going = active()
     if going: raise ValueError(f"{going['id']} is still going: {hints.cmd('status')}, or {hints.cmd('cancel')}")
     os.makedirs(paths.RUNS, mode=0o700, exist_ok=True)
@@ -180,7 +177,7 @@ def training_lock():
     """Hold the training queue's lock while the run trains, so a job started from a terminal waits its turn and a job
     left running is known to be stale (jobs.fail_stale). RuntimeError when another worker trains now."""
     os.makedirs(paths.JOBS, mode=0o700, exist_ok=True)
-    with open(os.path.join(paths.JOBS, "worker.lock"), "w") as lock:
+    with open(jobs.lock_path(), "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -262,7 +259,7 @@ def worker(rid, trainer=None, evaluate=None):
         return finish(run, DONE, f"{job['id']} did not pass its evaluation: "
                                  + "; ".join(report.get("reasons") or ["no reason given"]) + ".")
     except Cancelled:
-        cleanup(run, restore=True)
+        cleanup(run)
         return finish(run, CANCELLED, "Cancelled: what this run made was removed. Your approved examples are kept.")
     except Exception as e:                                           # a failed step ends the run; its files stay to look at
         return finish(run, FAILED, f"Failed in the {run['stage']} stage: {e}")
@@ -289,9 +286,9 @@ def restore_server(run):
     elif now != before: server.qwen("switch", before)
 
 
-def cleanup(run, restore=False):
-    """Remove what a run made: delete its job, adapter, evaluation, candidate profile and dataset. restore also puts the model server back (restore_server). Proposals and approved
-    examples are kept."""
+def cleanup(run):
+    """Remove what a run made: delete its job, adapter, evaluation, candidate profile and dataset, and put the model
+    server back (restore_server). Proposals and approved examples are kept."""
     a = run["artifacts"]
     jid = a.get("job") or ""
     if jid:
@@ -300,7 +297,7 @@ def cleanup(run, restore=False):
                      os.path.join(paths.EVALS, f"{jid}.md"), server.profile_path(f"cand-{jid}")):
             with contextlib.suppress(OSError): os.remove(path)
     if a.get("dataset"): shutil.rmtree(os.path.join(paths.DATASETS, a["dataset"]), ignore_errors=True)
-    if restore: restore_server(run)
+    restore_server(run)
 
 
 def cancel(wait_s=CANCEL_WAIT_S):
@@ -318,7 +315,7 @@ def cancel(wait_s=CANCEL_WAIT_S):
             with contextlib.suppress(ProcessLookupError): os.killpg(pid, signal.SIGKILL)
     run = load(run["id"])
     if run["stage"] != CANCELLED:                                    # the worker was gone or did not stop: clean up for it
-        cleanup(run, restore=True)
+        cleanup(run)
         run.update(stage=CANCELLED, detail="", finished=store.now(),
                    outcome="Cancelled: what this run made was removed. Your approved examples are kept.")
         save(run)
@@ -330,11 +327,8 @@ def progress(run):
     progress.json, or None (another stage, or no step logged yet). left_s is the time left at the pace so far."""
     jid = (run or {}).get("artifacts", {}).get("job")
     if not run or run["stage"] != "train" or not jid: return None
-    try:
-        with open(os.path.join(jobs.job_dir(jid), PROGRESS_FILE), encoding="utf8") as f:
-            p = json.load(f)
-    except (OSError, ValueError):
-        return None
+    p = deploy.load_json(os.path.join(jobs.job_dir(jid), PROGRESS_FILE), None)
+    if not isinstance(p, dict): return None
     step, total = int(p.get("step") or 0), int(p.get("max_steps") or 0)
     left = round(p["elapsed"] / step * (total - step)) if step and total >= step and p.get("elapsed") else None
     return {**p, "left_s": left}
@@ -408,7 +402,7 @@ def deployable():
 def deploy_run(name="", rid="", force=False):
     """Deploy a run's adapter as a tuned assistant (the caller asked the person), named name or the run's id: run rid,
     else the newest that passed its evaluation. force deploys one that failed or was not evaluated (the entry says
-    "forced"); Options' policy for such an adapter decides first (options.deploy_policy: ask needs force, allow does
+    "forced"); Options' policy for such an adapter decides first (deploy.refusal: ask needs force, allow does
     not, block refuses even with force). Returns the deployment entry. ValueError when there is no such run, rid is not
     deployable (see deployable), the policy refuses it, or deploy.deploy refuses it."""
     runs = deployable()
@@ -416,15 +410,12 @@ def deploy_run(name="", rid="", force=False):
     if not run:
         if rid: raise ValueError(f"{rid} has no trained adapter that is not deployed now ({hints.cmd('status')})")
         raise ValueError(f"no run has an adapter that passed its evaluation ({hints.cmd('status')})")
-    policy = options.deploy_policy()
-    if run["verdict"] != "passed":
-        why = "failed its evaluation" if run["verdict"] == "failed" else "was not evaluated"
-        if policy == "block":
-            raise ValueError(f"{run['id']}'s adapter {why}, and Options blocks deploying one that did not pass "
-                             "(Training & evaluation › Deploying an adapter that did not pass)")
-        if policy == "ask" and not force:
-            raise ValueError(f"{run['id']}'s adapter {why}: deploy it with --force to use it anyway")
-        force = True
+    refused = deploy.refusal(run["verdict"] if run["verdict"] in ("passed", "failed") else "", force)
+    why = "failed its evaluation" if run["verdict"] == "failed" else "was not evaluated"
+    if refused == "block":                                   # said of the run; deploy.deploy decides the same of its job
+        raise ValueError(f"{run['id']}'s adapter {why}, and Options blocks deploying one that did not pass "
+                         "(Training & evaluation › Deploying an adapter that did not pass)")
+    if refused == "ask": raise ValueError(f"{run['id']}'s adapter {why}: deploy it with --force to use it anyway")
     name = name or run["id"]
     entry = deploy.deploy(run["job"], name, force=force)
     record = load(run["id"])

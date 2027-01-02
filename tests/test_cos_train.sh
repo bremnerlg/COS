@@ -216,6 +216,7 @@ t_cos_train_synthesizes_examples_then_runs_in_the_background() {
   eq "$("$CT" --json review next --slot abl)" '{
  "proposal": null,
  "text": "",
+ "blocks": [],
  "waiting": 0
 }'
   "$CT" rules propose "Give the unit with every number." >/dev/null

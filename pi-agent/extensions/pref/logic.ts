@@ -21,15 +21,14 @@
  * COS's own).
  */
 import { existsSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { remind } from "../persona/index.ts";
+import { COS_TRAIN, cosTrainCalls, piExec, ruleIdOf, TRAIN_HOME, type Exec } from "../training/costrain.ts";
 import type { Page, Row } from "../options/menu.ts";
 import { PAGE_EVENT } from "../options/panel.ts";
 
-export const TRAIN_HOME = process.env.COS_TRAIN_HOME || join(homedir(), ".local/share/cos/training");
+export { COS_TRAIN, ruleIdOf, TRAIN_HOME, type Exec };
 export const RULES_FILE = join(TRAIN_HOME, "rules.jsonl");
-export const COS_TRAIN = join(homedir(), ".local/bin/cos-train");
 export const NOTE_TYPE = "training-rules";                           // the custom message type older sessions hold the rules in
 const RULES_TAG = "training_rules";                                  // the system prompt section that holds the active rules
 export const RULES_REMINDER = "Training rules:";                     // starts the rules' line beside each question
@@ -38,8 +37,6 @@ const NOTE_MS = 15_000;                                              // cos-trai
 export const TEST_MS = 3_600_000;                                    // a rule's test: its prompts, small talk and the quick eval
 const UNTESTED = "has not passed a test yet";                        // cos-train's refusal to turn on an untested rule
 
-/** Runs a program with arguments for at most timeout ms; out is stdout, err stderr. */
-export type Exec = (cmd: string, args: string[], timeout: number) => Promise<{ code: number; out: string; err?: string }>;
 
 /** The /pref subcommands: [name, usage, what it does]. */
 export const SUBCOMMANDS: Array<[string, string, string]> = [
@@ -63,12 +60,6 @@ export function completions(prefix: string): Array<{ value: string; label: strin
   if (/\s/.test(typed)) return null;
   return SUBCOMMANDS.filter(([name]) => name.startsWith(typed.toLowerCase()))
     .map(([name, u, what]) => ({ value: name, label: name, description: `${u}: ${what}` }));
-}
-
-/** The rule id an argument names: "rule-3" or "3"; "" when it names none. */
-export function ruleIdOf(arg: string): string {
-  const m = /^(?:rule-)?(\d+)$/i.exec(arg.trim());
-  return m ? `rule-${m[1]}` : "";
 }
 
 /** The system prompt with the active rules added as their own section ("" rules leave it as it is). */
@@ -140,30 +131,8 @@ export function rulesPage(list: () => Promise<RuleEntry[]>, toggle: (id: string,
 export function wire(pi: any): void {
   let note = "";                                                    // the active rules, as the system prompt holds them
   let rulesChangedAt = -1;                                          // rules.jsonl's change time when note was read
-  const exec: Exec = async (cmd, args, timeout) => {
-    try {
-      const r = await pi.exec(cmd, args, { timeout });
-      return { code: r.code ?? 1, out: r.stdout ?? "", err: r.stderr ?? "" };
-    } catch (e) {
-      return { code: 127, out: "", err: `${cmd} failed to run: ${e instanceof Error ? e.message : String(e)}` };
-    }
-  };
-  /** Run cos-train with --json --in-cos: its parsed output, or { error } with why it failed. */
-  const cosTrain = async (args: string[], timeout: number): Promise<any> => {
-    if (!existsSync(COS_TRAIN)) return { error: "cos-train is not installed: run install.sh" };
-    const r = await exec(COS_TRAIN, ["--json", "--in-cos", ...args], timeout);
-    let doc: any = null;
-    try { doc = JSON.parse(r.out); } catch { /* reported below */ }
-    if (r.code === 0 && doc && typeof doc === "object") return doc;
-    return { error: doc?.error || [r.out, r.err].filter(Boolean).join("\n").trim().slice(0, 300) || `cos-train exited ${r.code}` };
-  };
-  /** Run cos-train for the text a person reads (no --json): its output and whether it succeeded. */
-  const cosTrainText = async (args: string[], timeout: number): Promise<{ ok: boolean; text: string }> => {
-    if (!existsSync(COS_TRAIN)) return { ok: false, text: "cos-train is not installed: run install.sh" };
-    const r = await exec(COS_TRAIN, ["--in-cos", ...args], timeout);
-    const text = (r.code === 0 ? r.out : [r.out, r.err].filter(Boolean).join("\n")).trim();
-    return { ok: r.code === 0, text: text || `cos-train exited ${r.code}` };
-  };
+  const exec = piExec(pi);
+  const { cosTrain, cosTrainText } = cosTrainCalls(exec);            // cos-train for its JSON, or for text to read
   // the rules are read again whenever rules.jsonl changed: by /pref here or in another conversation (the panel's warm
   // one stays open for hours)
   const refreshNote = async (force = false) => {

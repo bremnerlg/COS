@@ -31,14 +31,15 @@ ECHO = "The person wants short answers. They read on a phone, so here it is."   
 
 
 def fake_model(understanding=UNDERSTOOD, grow=1.6, hedge_on="", echo_on="", always_echo="", refuse_on="", passages="",
-               questions=("What is a process?", "What is a file system?", "What is swap?"), calls=None):
+               questions=("What is a process?", "What is a file system?", "What is swap?"), calls=None, refine=""):
     """chat, standing in for the model server. Each request is answered by its kind: the understanding, more
     questions, a question's own answer ("ORIGINAL: q" and filler, ORIGINAL_CHARS long), a rewrite ("CHOSEN: q", grow
     times the original's length, so the passage edits must fit it), a passage edit (exactly the length asked for), and
     the follow-ups a hedge or an echo of the instructions get, and a passage rewritten on its own (by_passage: in
-    upper case, as long as it was). hedge_on, refuse_on and echo_on make that question's first rewrite hedge, refuse or
-    repeat what the person wants (ECHO); always_echo makes every rewrite of it repeat it. passages "refuse" or "long"
-    makes every passage rewrite refuse or come out twice as long."""
+    upper case, as long as it was), and a revision after a correction ("REFINED: q", as long as the original).
+    hedge_on, refuse_on and echo_on make that question's first rewrite hedge, refuse or repeat what the person wants
+    (ECHO); always_echo makes every rewrite of it repeat it. passages "refuse" or "long" makes every passage rewrite
+    refuse or come out twice as long. refine "same" makes a revision give back the answer it was shown."""
     calls = [] if calls is None else calls
 
     def chat(messages, max_tokens, temperature):
@@ -54,6 +55,10 @@ def fake_model(understanding=UNDERSTOOD, grow=1.6, hedge_on="", echo_on="", alwa
         if system == synth.UNIT_SYSTEM:
             want = int(re.search(r"in (\d+) characters", last).group(1))
             return ("Said briefly. " * 400)[:want].strip()
+        if system.startswith("You revise"):
+            q = re.search(r"The question: (.*)\n", last).group(1)
+            if refine == "same": return last.split("characters):\n", 1)[1].split("\n\nThe person's correction:", 1)[0]
+            return padded(f"REFINED: {q}", int(re.search(r"stays (\d+) characters", system).group(1)))
         if system.startswith("You rewrite"):
             q = re.search(r"The question: (.*)\n", messages[1]["content"]).group(1).rsplit("\n", 1)[-1]
             n = int(re.search(r"must be (\d+) characters", system).group(1))
@@ -110,7 +115,7 @@ class Synth(TrainCase):
             self.assertEqual(why, expected, kw)
             if not why:
                 self.assertTrue(chosen.startswith("CHOSEN: q") and "As an AI" not in chosen and ECHO not in chosen)
-                self.assertLessEqual(abs(len(chosen) - len(original)), synth.tolerance(len(original), dataset.PAIR_LENGTH_SHARE))
+                self.assertTrue(dataset.near_in_length(chosen, original))                  # the pair trains
         chat = fake_model()
         far = lambda m, **k: "" if m[0]["content"] == synth.UNIT_SYSTEM else chat(m, **k)    # no edit ever comes back
         chosen, why = synth.replacement("q", original, "u", "", far)                # by passage: as long as it was
@@ -125,6 +130,22 @@ class Synth(TrainCase):
         self.assertEqual(synth.replacement("q", original, "u", "", lambda m, **k: ""), ("", "no change"))
         self.assertEqual(synth.echo("Here: the person wants short answers. They read", wants), "the person wants short answers they")
         self.assertEqual(synth.echo("Short answers, as they read on a phone.", wants), "")
+
+    def test_a_draft_that_is_given_up_is_never_fitted_to_length(self):
+        original = padded("ORIGINAL: q", ORIGINAL_CHARS)
+        calls = []
+        synth.replacement("q", original, "u", "", fake_model(refuse_on="q", calls=calls))       # rewritten by passage
+        first_passage = next(i for i, m in enumerate(calls) if m[0]["content"] == synth.PASSAGE_SYSTEM)
+        self.assertFalse(any(m[0]["content"] == synth.UNIT_SYSTEM for m in calls[:first_passage]))
+        calls = []
+        refuses = lambda m, **k: (calls.append(m), "I can't help with that.")[1]
+        example = {"prompt": "q", "context": [], "chosen": padded("CHOSEN: q", ORIGINAL_CHARS), "rejected": original}
+        self.assertEqual(synth.refine(example, "shorter", "u", refuses), ("", "refusal"))
+        self.assertEqual(len(calls), 1)                                                          # the revision only
+        calls = []
+        hedges = lambda m, **k: (calls.append(m), padded("CHOSEN: q. As an AI model I think", ORIGINAL_CHARS))[1]
+        self.assertEqual(synth.redo([{"role": "user", "content": "q"}], "x", "again", ORIGINAL_CHARS, "u", hedges), "")
+        self.assertEqual(len(calls), 1)                                                          # no passage edits
 
     def test_a_bad_note_gives_the_number_asked_for_the_rated_question_first_then_new_ones(self):
         self.feedback({"rating": "bad", "note": "too long", "prompt": "list files", "reply": padded("There are many ways", 1200),
@@ -238,6 +259,62 @@ class Synth(TrainCase):
         with self.assertRaisesRegex(ValueError, "say what to correct"): synth.revise(p["id"], "  ")
         synth.discard(p["id"])
         with self.assertRaises(KeyError): synth.revise(p["id"], "x")
+
+    def test_a_correction_refines_the_examples_shown_for_the_same_questions_and_originals(self):
+        self.feedback({"rating": "bad", "note": "too long", "prompt": "a"})
+        p = synth.next_proposal("abl", count=2, chat=fake_model())
+        calls = []
+        fixed = synth.revise(p["id"], "put the command on its own line", chat=fake_model(calls=calls))
+        before, after = p["examples"], fixed["examples"]
+        self.assertEqual([(e["prompt"], e["rejected"]) for e in after], [(e["prompt"], e["rejected"]) for e in before])
+        self.assertTrue(all(e["chosen"].startswith("REFINED: ") and self.within(e) for e in after))
+        asked = [c for c in calls if c[0]["content"].startswith("You revise")]
+        self.assertEqual(len(asked), 2)
+        self.assertIn(before[0]["chosen"], asked[0][1]["content"])             # the answer the person corrected
+        self.assertTrue(asked[0][1]["content"].endswith("The person's correction: put the command on its own line"))
+        self.assertNotIn("too long", asked[0][1]["content"])                   # nothing to weigh the correction against
+        self.assertFalse([c for c in calls if c[0]["role"] == "user"])           # no original asked for again
+        self.assertFalse([c for c in calls if c[0]["content"] == synth.QUESTIONS_SYSTEM])   # no new questions
+        self.assertEqual(synth.state()[p["id"]]["understanding"], "The person wants short answers. They read on a phone, so the command comes first.")
+        self.assertIn("With your correction: put the command on its own line", synth.text(synth.state()[p["id"]]))
+
+    def test_the_review_parts_label_the_answer_taught_and_the_original_it_replaces(self):
+        p = {"id": "pr-1", "feedback": ["fb-1"], "understanding": "U.", "correction": "C.", "count": 3, "failures": {"length": 1},
+             "examples": [{"prompt": "q1", "chosen": "new", "rejected": "old"}, {"prompt": "q2", "chosen": "only", "rejected": ""}]}
+        parts = synth.blocks(p)
+        self.assertEqual([b["kind"] for b in parts], ["heading", "understanding", "correction", "summary", "question", "chosen",
+                                                      "original", "question", "chosen", "failures"])
+        self.assertEqual([(b["index"], b["of"], b["body"]) for b in parts if b["kind"] == "question"], [(1, 2, "q1"), (2, 2, "q2")])
+        self.assertEqual([(b["label"], b["body"]) for b in parts if b["kind"] in ("chosen", "original")],
+                         [("Answer (3 characters):", "new"), ("Original answer, learned against (3 characters):", "old"),
+                          ("Answer (4 characters):", "only")])
+        self.assertEqual([b["kind"] for b in synth.blocks({"id": "pr-2", "unreadable": "x", "question": "q"})], ["unreadable", "question", "help"])
+        text = synth.text(p)
+        self.assertTrue(all(b["body"] in text for b in parts))                 # the plain text holds every part
+
+    def test_a_revision_that_changes_nothing_rewrites_the_same_original_afresh_with_the_correction(self):
+        self.feedback({"rating": "bad", "note": "too long", "prompt": "a"})
+        p = synth.next_proposal("abl", count=1, chat=fake_model())
+        calls = []
+        fixed = synth.revise(p["id"], "name the flag", chat=fake_model(calls=calls, refine="same"))
+        (e,), (was,) = fixed["examples"], p["examples"]
+        self.assertEqual((e["prompt"], e["rejected"]), (was["prompt"], was["rejected"]))
+        self.assertTrue(e["chosen"].startswith("CHOSEN: "))
+        fresh = next(c for c in calls if c[0]["content"].startswith("You rewrite"))[1]["content"]
+        self.assertIn("Their latest correction, which wins over anything above: name the flag", fresh)
+        self.assertIn(was["rejected"], fresh)
+
+    def test_examples_a_correction_cannot_keep_are_replaced_by_new_questions_only(self):
+        self.feedback({"rating": "bad", "note": "too long", "prompt": "a"})
+        p = synth.next_proposal("abl", count=2, chat=fake_model())
+        earlier = [e["prompt"] for e in p["examples"]]
+        refused = earlier[1]
+        fixed = synth.revise(p["id"], "shorter", chat=fake_model(refine="same", refuse_on=refused, passages="refuse"))
+        prompts = [e["prompt"] for e in fixed["examples"]]
+        self.assertEqual(len(prompts), 2)
+        self.assertEqual(prompts[0], earlier[0])
+        self.assertNotIn(refused, prompts)                                         # given up, and never asked again
+        self.assertEqual(fixed["failures"], {"refusal": 1})
 
     def test_approving_keeps_the_examples_with_their_turn_for_every_dataset_and_proposes_no_rule(self):
         self.feedback({"rating": "bad", "note": "too long", "prompt": "list files", "session": "s1", "reply": padded("Many ways", 1000),

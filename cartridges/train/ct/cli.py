@@ -253,14 +253,15 @@ def main(argv=None):
         elif a.cmd == "review":
             if a.action == "next":
                 p = synth.next_proposal(a.slot, skip=a.skip, count=a.count, feedback_ids=a.feedback)
-                emit({"proposal": p, "text": synth.text(p) if p else "", "waiting": synth.waiting()}, js,
-                     synth.text(p) if p else "nothing waiting for review")
+                shown = synth.text(p) if p else ""
+                emit({"proposal": p, "text": shown, "blocks": synth.blocks(p) if p else [], "waiting": synth.waiting()}, js,
+                     shown or "nothing waiting for review")
             elif a.action == "groups":
                 g = synth.all_groups()
                 emit(g, js, "\n".join(f"{' '.join(x['feedback']):16s} {x['proposals']} proposals  {x['question'][:60]}" for x in g)
                      or "no feedback with your words")
             elif a.action == "revise":
-                p = synth.revise(a.id, a.correction); emit({"proposal": p, "text": synth.text(p)}, js, synth.text(p))
+                p = synth.revise(a.id, a.correction); emit({"proposal": p, "text": synth.text(p), "blocks": synth.blocks(p)}, js, synth.text(p))
             elif a.action == "approve":
                 r = synth.approve(a.id)
                 emit(r, js, f"{a.id} approved: {r['examples']} examples ({r['pairs']} pairs) kept for the next "

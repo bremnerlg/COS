@@ -22,18 +22,18 @@
  */
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { get as getSetting } from "../options/settings.ts";
+import { COS_TRAIN, cosTrainCalls, piExec, ruleIdOf, TRAIN_HOME, type Exec } from "./costrain.ts";
 import type { Page, Row } from "../options/menu.ts";
+import type { Block } from "./pager.ts";
 import { PAGE_EVENT } from "../options/panel.ts";
 
-export const TRAIN_HOME = process.env.COS_TRAIN_HOME || join(homedir(), ".local/share/cos/training");
+export { COS_TRAIN, ruleIdOf, TRAIN_HOME, type Exec };
 export const FEEDBACK_FILE = join(TRAIN_HOME, "feedback.jsonl");
 export const PROPOSALS_FILE = join(TRAIN_HOME, "proposals.jsonl");    // cos-train's review of the feedback (ct/paths.py PROPOSALS)
 export const SYNTHETIC_FILE = join(TRAIN_HOME, "synthetic.jsonl");    // the examples approved in that review (ct/paths.py SYNTHETIC)
 export const FORGET_ALL = "all";                                     // /train forget all
-export const COS_TRAIN = join(homedir(), ".local/bin/cos-train");
 const MODE_EVENT = "cos:mode";                                      // the cartridges extension's mode for each prompt
 export const SHOWN = 10;                                             // records /train list shows
 const MAX_TEXT = 8000;                                               // characters kept of a prompt or reply
@@ -52,9 +52,6 @@ export type FeedbackRecord = {
   reply: string; model: string; profile: string; mode: string; packs: string[]; session: string; tools: string[];
   searched: boolean; context?: Turn[]; revises?: string;
 };
-/** Runs a program with arguments for at most timeout ms, cancelled by signal when given; out is stdout, err stderr. */
-export type Exec = (cmd: string, args: string[], timeout: number, signal?: AbortSignal) =>
-  Promise<{ code: number; out: string; err?: string }>;
 
 export const SEARCH_TOOLS = new Set(["lookup", "lookup_open", "kb_search", "kb_page", "web_search", "web_fetch"]);
 
@@ -175,8 +172,7 @@ export function forgetProposalsOf(ids: string[], file = PROPOSALS_FILE): number 
   const kept = events.filter((e) => !drop.has(String(e?.proposal ?? "")))
     .map((e) => (fromIds.has(String(e?.proposal ?? "")) && (e?.event === "proposed" || e?.event === "revised")
       ? { ...e, question: "", examples: [], ...("correction" in e ? { correction: "" } : {}) } : e));
-  writeFileSync(file + ".tmp", kept.map((e) => JSON.stringify(e) + "\n").join(""));
-  renameSync(file + ".tmp", file);
+  rewriteJsonl(file, kept);
   return drop.size;
 }
 
@@ -188,9 +184,14 @@ export function forgetFeedback(n: number, shownIds: string[], file = FEEDBACK_FI
   const all = readFeedback(file);
   const kept = all.filter((r) => r.id !== id);
   if (kept.length === all.length) return `${id} is already gone.`;
-  writeFileSync(file + ".tmp", kept.map((r) => JSON.stringify(r) + "\n").join(""));
-  renameSync(file + ".tmp", file);
+  rewriteJsonl(file, kept);
   return forgetProposalsOf([id], proposals) ? `Deleted ${id}, and the review's open proposal made from it.` : `Deleted ${id}.`;
+}
+
+/** Write rows to a JSON-lines file at once (a .tmp file renamed over it), as cos-train's store.rewrite does. */
+function rewriteJsonl(file: string, rows: unknown[]): void {
+  writeFileSync(file + ".tmp", rows.map((r) => JSON.stringify(r) + "\n").join(""));
+  renameSync(file + ".tmp", file);
 }
 
 /** The number of records in a JSON-lines file (0 when it is missing). */
@@ -224,12 +225,6 @@ export function proposalSources(proposals = PROPOSALS_FILE): Map<string, string>
   return out;
 }
 
-/** The rule id a /train forget synthetic argument names: "rule-3" or "3"; "" when it names none. */
-export function ruleIdOf(arg: string): string {
-  const m = /^(?:rule-)?(\d+)$/i.exec(arg.trim());
-  return m ? `rule-${m[1]}` : "";
-}
-
 /** The approved examples /train forget synthetic TARGET deletes, as a test of a synthetic.jsonl row: every row
  *  ("all"), those written from feedback ("feedback") or those of the rule TARGET; a string says why it names none. */
 export function syntheticRowsFor(target: string, proposals = PROPOSALS_FILE): ((row: any) => boolean) | string {
@@ -248,8 +243,7 @@ export function forgetUserData(ids: string[], feedback = FEEDBACK_FILE, proposal
   const all = readFeedback(feedback);
   const kept = all.filter((r) => !forgotten.has(r.id));
   if (kept.length === all.length) return 0;
-  writeFileSync(feedback + ".tmp", kept.map((r) => JSON.stringify(r) + "\n").join(""));
-  renameSync(feedback + ".tmp", feedback);
+  rewriteJsonl(feedback, kept);
   forgetProposalsOf(ids, proposals);
   return all.length - kept.length;
 }
@@ -260,8 +254,7 @@ export function forgetSyntheticData(matches: (row: any) => boolean, synthetic = 
   const all = readFeedback(synthetic) as any[];
   const kept = all.filter((row) => !matches(row));
   if (kept.length === all.length) return 0;
-  writeFileSync(synthetic + ".tmp", kept.map((row) => JSON.stringify(row) + "\n").join(""));
-  renameSync(synthetic + ".tmp", synthetic);
+  rewriteJsonl(synthetic, kept);
   return all.length - kept.length;
 }
 
@@ -332,11 +325,13 @@ export function deployChoice(runs: Deployable[], policy = "ask"): { question: st
 /** The review's choices for each proposal. */
 export const CHOICES = { approve: "Keep them", correct: "Correct it", skip: "Skip for now", discard: "Discard", stop: "Stop reviewing" };
 export const RUN_STAGES = new Set(["starting", "dataset", "train", "eval"]);   // a run that is still going
+const STILL_GOING = (id: string) => `${id} is still going: /train status, or /train cancel.`;
+const ON_FEEDBACK = (id: string) => `${id} is training on your feedback: /train cancel it first.`;
 export const POLL_MS = 15_000;                                       // how often the status line follows a run
 const QUICK_MS = 30_000;                                             // a cos-train command that answers at once
 const REVIEW_MS = 300_000;                                           // the model writing an understanding, before its examples
 const EXAMPLE_MS = 300_000;                                          // the model writing and fitting one example
-export const DEFAULT_COUNT = 3;                                      // examples /train synthesize asks for (ct/synth.py DEFAULT_COUNT)
+export const DEFAULT_COUNT = 3;                                      // examples /train synthesize asks for (the schema's training.synthCount; a test pins it)
 export const MAX_COUNT = 20;                                         // the most it asks for at once (ct/synth.py MAX_COUNT)
 export const SELECT = "select";                                      // /train synthesize N select: pick the feedback from a menu
 export const EVERY_GROUP = "all";                                    // /train synthesize N all: every piece of feedback in turn
@@ -389,6 +384,12 @@ export function completions(prefix: string): Array<{ value: string; label: strin
     .map(([name, u, what]) => ({ value: name, label: name, description: `${u}: ${what}` }));
 }
 
+/** The newest run when it is still going (a stage in RUN_STAGES), else null. */
+export function goingRun(dir = RUNS_DIR): any | null {
+  const r = latestRun(dir);
+  return r && RUN_STAGES.has(r.stage) ? r : null;
+}
+
 /** The newest run's state (cos-train's runs/run-N/run.json), or null when there is none or it cannot be read. */
 export function latestRun(dir = RUNS_DIR): any | null {
   let ids: number[] = [];
@@ -425,8 +426,9 @@ export function runLine(run: any, jobsDir = JOBS_DIR): string {
   return `train: ${run.stage}${step}`;
 }
 
-/** Asks the person about a page (text, question, choices) and returns the choice, or undefined when they stopped. */
-export type AskPage = (ctx: any, page: { text: string; question: string; options: string[] }) => Promise<string | undefined>;
+/** Asks the person about a page (text, question, choices, and the text's labelled parts when cos-train sent them, which
+ *  the pager draws in colour) and returns the choice, or undefined when they stopped. */
+export type AskPage = (ctx: any, page: { text: string; question: string; options: string[]; blocks?: Block[] }) => Promise<string | undefined>;
 
 /** The Runs and deployments page's id and words. */
 export const RUNS_PAGE = "training.runs";
@@ -446,14 +448,14 @@ export const RUNS_WORDS = {
  * @param act runs a /train subcommand in that context (its dialogs ask as /train's do)
  * @param runs where the runs are
  */
-export function runsPage(_ctx: any, act: (sub: string) => Promise<void>, runs = RUNS_DIR): Page {
+export function runsPage(act: (sub: string) => Promise<void>, runs = RUNS_DIR): Page {
   const row = (id: string, label: string, help: string, value = ""): Row => ({ id: `train:${id}`, label, value, help, run: () => act(id) });
   return {
     id: RUNS_PAGE,
     title: RUNS_WORDS.title,
     rows: () => {
       const r = latestRun(runs);
-      const going = !!r && RUN_STAGES.has(r.stage);
+      const going = !!goingRun(runs);
       return [
         row("status", RUNS_WORDS.status, RUNS_WORDS.statusHelp, r ? `${r.id} · ${r.stage}${r.outcome ? " · " + String(r.outcome).slice(0, 60) : ""}` : RUNS_WORDS.none),
         ...(going ? [row("cancel", RUNS_WORDS.cancel, RUNS_WORDS.cancelHelp)] : [row("run", RUNS_WORDS.run, RUNS_WORDS.runHelp)]),
@@ -480,31 +482,14 @@ export function wire(pi: any, pager?: AskPage): void {
   // a captured context goes stale after /new; a notice is then dropped, never thrown
   const report = (text: string, kind: "info" | "warning") => { try { uiCtx?.ui.notify(text, kind); } catch { /* stale */ } };
   const showStatus = (text: string | undefined) => { try { uiCtx?.ui.setStatus?.("training", text); } catch { /* stale */ } };
-  const exec: Exec = async (cmd: string, args: string[], timeout: number, signal?: AbortSignal) => {
-    try {
-      const r = await pi.exec(cmd, args, { timeout, ...(signal ? { signal } : {}) });
-      return { code: r.code ?? 1, out: r.stdout ?? "", err: r.stderr ?? "" };
-    } catch (e) {
-      if (signal?.aborted) return { code: 130, out: "", err: `${cmd}: aborted` };
-      return { code: 127, out: "", err: `${cmd} failed to run: ${e instanceof Error ? e.message : String(e)}` };
-    }
+  const exec = piExec(pi);
+  /** Whether a run that is still going stops what the person asked, told why (why: the run's id in a sentence). */
+  const stoppedBy = (ctx: any, why: (id: string) => string): boolean => {
+    const run = goingRun();
+    if (run) ctx.ui.notify(why(run.id), "warning");
+    return !!run;
   };
-  /** Run cos-train with --json --in-cos: its parsed output, or { error } with why it failed. */
-  const cosTrain = async (args: string[], timeout: number): Promise<any> => {
-    if (!existsSync(COS_TRAIN)) return { error: "cos-train is not installed: run install.sh" };
-    const r = await exec(COS_TRAIN, ["--json", "--in-cos", ...args], timeout);
-    let doc: any = null;
-    try { doc = JSON.parse(r.out); } catch { /* reported below */ }
-    if (r.code === 0 && doc && typeof doc === "object") return doc;
-    return { error: doc?.error || [r.out, r.err].filter(Boolean).join("\n").trim().slice(0, 300) || `cos-train exited ${r.code}` };
-  };
-  /** Run cos-train for the text a person reads (no --json): its output, or why it failed. */
-  const cosTrainText = async (args: string[], timeout: number): Promise<{ ok: boolean; text: string }> => {
-    if (!existsSync(COS_TRAIN)) return { ok: false, text: "cos-train is not installed: run install.sh" };
-    const r = await exec(COS_TRAIN, ["--in-cos", ...args], timeout);
-    const text = (r.code === 0 ? r.out : [r.out, r.err].filter(Boolean).join("\n")).trim();
-    return { ok: r.code === 0, text: text || `cos-train exited ${r.code}` };
-  };
+  const { cosTrain, cosTrainText } = cosTrainCalls(exec);            // cos-train for its JSON, or for text to read
   // the status line follows the newest run while it goes, and its outcome is shown once when it ends; a run whose
   // worker is gone (the computer restarted) is named once, and no longer followed
   const follow = () => {
@@ -619,13 +604,13 @@ export function wire(pi: any, pager?: AskPage): void {
       showStatus(undefined);
       if (r.error) { ctx.ui.notify(`The review stopped: ${r.error}`, "warning"); return stopped(); }
       if (!r.proposal) return { finished: true, shown };
-      let p = r.proposal, text = r.text;
+      let p = r.proposal, text = r.text, blocks = r.blocks;
       shown += 1;
       for (;;) {
         const nothing = p.unreadable || !(p.examples?.length);          // approved, its feedback would never be read again
         const choice = nothing
-          ? await ask(ctx, { text, question: "What should COS do with it?", options: Object.values(CHOICES).filter((c) => c !== CHOICES.approve) })
-          : await ask(ctx, { text, question: "Keep these examples?", options: Object.values(CHOICES) });
+          ? await ask(ctx, { text, blocks, question: "What should COS do with it?", options: Object.values(CHOICES).filter((c) => c !== CHOICES.approve) })
+          : await ask(ctx, { text, blocks, question: "Keep these examples?", options: Object.values(CHOICES) });
         if (choice === CHOICES.approve) {
           const a = await cosTrain(["review", "approve", p.id], QUICK_MS);
           if (a.error) { ctx.ui.notify(`Not approved: ${a.error}`, "warning"); return stopped(); }
@@ -633,13 +618,13 @@ export function wire(pi: any, pager?: AskPage): void {
           break;
         }
         if (choice === CHOICES.correct) {
-          const correction = (await ctx.ui.editor("What did COS get wrong? It writes the examples again.", ""))?.trim();
+          const correction = (await ctx.ui.editor("What should change in these answers? COS revises the same examples: say it as plainly as you would to a person (\"name the flag\", \"give the command first\").", ""))?.trim();
           if (!correction) continue;
           showStatus(`train: writing it again`);
           const v = await cosTrain(["review", "revise", p.id, "--correction", correction], reviewTimeout(Number(p.count) || count));
           showStatus(undefined);
           if (v.error) { ctx.ui.notify(`Not rewritten: ${v.error}`, "warning"); continue; }
-          p = v.proposal; text = v.text;
+          p = v.proposal; text = v.text; blocks = v.blocks;
           continue;
         }
         if (choice === CHOICES.skip) { skipped.push(p.id); break; }
@@ -670,8 +655,7 @@ export function wire(pi: any, pager?: AskPage): void {
     if (typeof args === "string") { ctx.ui.notify(args, "warning"); return; }
     const slot = profileOf(ctx.model?.id ?? "");
     if (!slot) { ctx.ui.notify("Pick one of COS's assistants first (/model): its model writes the examples.", "warning"); return; }
-    const going = latestRun();
-    if (going && RUN_STAGES.has(going.stage)) { ctx.ui.notify(`${going.id} is still going: /train status, or /train cancel.`, "warning"); return; }
+    if (stoppedBy(ctx, STILL_GOING)) return;
     const stoppedNote = () => ctx.ui.notify("Stopped. /train synthesize carries on where you left off.", "info");
     const done = () => ctx.ui.notify("Done: the examples you approved are kept. /train run trains on them.", "info");
     if (args.ids.length) {
@@ -713,8 +697,7 @@ export function wire(pi: any, pager?: AskPage): void {
   /** /train forget user all, or forget synthetic all|feedback|RULE: what there is of that kind, or delete it after a
    *  confirm. */
   const forgetKind = async (kind: "user" | "synthetic", target: string, ctx: any) => {
-    const run = latestRun();
-    if (run && RUN_STAGES.has(run.stage)) { ctx.ui.notify(`${run.id} is training on your feedback: /train cancel it first.`, "warning"); return; }
+    if (stoppedBy(ctx, ON_FEEDBACK)) return;
     if (!target) { ctx.ui.notify(forgetKindList(kind), "info"); return; }
     const all = target.toLowerCase() === FORGET_ALL;
     if (kind === "user") {
@@ -747,8 +730,7 @@ export function wire(pi: any, pager?: AskPage): void {
     if (!ctx.hasUI) { ctx.ui.notify("/train run asks you first: run it in cos.", "warning"); return; }
     const slot = profileOf(ctx.model?.id ?? "");
     if (!slot) { ctx.ui.notify("Pick one of COS's assistants first (/model): the run trains the one you use.", "warning"); return; }
-    const going = latestRun();
-    if (going && RUN_STAGES.has(going.stage)) { ctx.ui.notify(`${going.id} is still going: /train status, or /train cancel.`, "warning"); return; }
+    if (stoppedBy(ctx, STILL_GOING)) return;
     const plan = await cosTrain(["run", "plan", "--slot", slot], QUICK_MS);
     if (plan.error) { ctx.ui.notify(`No run: ${plan.error}`, "warning"); return; }
     if (!plan.will_train) { ctx.ui.notify(plan.text, "info"); return; }
@@ -776,8 +758,8 @@ export function wire(pi: any, pager?: AskPage): void {
         ctx.ui.notify(r.text, r.ok ? "info" : "warning"); return;
       }
       if (sub === "cancel") {
-        const run = latestRun();
-        if (!run || !RUN_STAGES.has(run.stage)) { ctx.ui.notify("No run is going.", "info"); return; }
+        const run = goingRun();
+        if (!run) { ctx.ui.notify("No run is going.", "info"); return; }
         if (ctx.hasUI && !(await ctx.ui.confirm("COS training", `Stop ${run.id} and remove what it made? Your approved examples are kept.`))) return;
         showStatus("train: cancelling");
         const r = await cosTrain(["cancel"], CANCEL_MS);
@@ -786,8 +768,7 @@ export function wire(pi: any, pager?: AskPage): void {
         ctx.ui.notify(r.error ? `Not cancelled: ${r.error}` : `${r.id}: ${r.outcome}`, r.error ? "warning" : "info"); return;
       }
       if (sub === "deploy" || sub === "undo") {                    // both switch the model server a run uses
-        const run = latestRun();
-        if (run && RUN_STAGES.has(run.stage)) { ctx.ui.notify(`${run.id} is still going: /train status, or /train cancel.`, "warning"); return; }
+        if (stoppedBy(ctx, STILL_GOING)) return;
       }
       if (sub === "deploy") {
         if (!ctx.hasUI) { ctx.ui.notify("/train deploy asks you first: run it in cos.", "warning"); return; }
@@ -826,8 +807,7 @@ export function wire(pi: any, pager?: AskPage): void {
       const kind = /^(user|synthetic)(?:\s+(.*))?$/i.exec(rest);
       if (sub === "forget" && kind) { await forgetKind(kind[1].toLowerCase() as "user" | "synthetic", (kind[2] ?? "").trim(), ctx); return; }
       if (sub === "forget" && rest.toLowerCase() === FORGET_ALL) {
-        const run = latestRun();
-        if (run && RUN_STAGES.has(run.stage)) { ctx.ui.notify(`${run.id} is training on your feedback: /train cancel it first.`, "warning"); return; }
+        if (stoppedBy(ctx, ON_FEEDBACK)) return;
         const records = countRecords(FEEDBACK_FILE);
         const examples = countRecords(SYNTHETIC_FILE);
         if (!records && !examples && !countRecords(PROPOSALS_FILE)) { ctx.ui.notify("There is no feedback to forget.", "info"); return; }
@@ -841,8 +821,7 @@ export function wire(pi: any, pager?: AskPage): void {
       }
       if (sub === "forget") {
         if (!/^\d+$/.test(rest)) { ctx.ui.notify("usage: /train forget N (a number from /train list), /train forget all, /train forget user all, or /train forget synthetic all|feedback|RULE", "warning"); return; }
-        const run = latestRun();
-        if (run && RUN_STAGES.has(run.stage)) { ctx.ui.notify(`${run.id} is training on your feedback: /train cancel it first.`, "warning"); return; }
+        if (stoppedBy(ctx, ON_FEEDBACK)) return;
         const result = forgetFeedback(Number(rest), shownIds);
         ctx.ui.notify(result, "info");
         if (result.startsWith("Deleted ")) shownIds = [];
@@ -855,7 +834,7 @@ export function wire(pi: any, pager?: AskPage): void {
 
   // Options › Training & evaluation › Runs and deployments: the same actions as /train's, from rows
   pi.on("session_start", () => {
-    pi.events?.emit?.(PAGE_EVENT, { id: RUNS_PAGE, page: (ctx: any) => runsPage(ctx, (sub) => trainCommand.handler(sub, ctx)),
+    pi.events?.emit?.(PAGE_EVENT, { id: RUNS_PAGE, page: (ctx: any) => runsPage((sub) => trainCommand.handler(sub, ctx)),
       value: () => { const r = latestRun(); return r ? `${r.id} ${r.stage}` : RUNS_WORDS.none; } });
   });
 }
