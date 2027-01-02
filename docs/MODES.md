@@ -92,7 +92,9 @@ checkpoints (6 with less than 14 GiB of RAM), at least 1,024 tokens apart, for f
 or Absolute certainty. The rule on checking facts is not in the system prompt: AGENTS.md says to follow the latest
 hidden `[Checking: ...]` note, and `cartridges.ts` sends the level's note (`cartridges/checking/LEVEL.md`) with the
 first prompt, again after compaction, and the new level's note after a change. It is sent with mode notes off too, so
-the system prompt and the tool list never change with the level.
+the system prompt and the tool list never change with the level. It is the one place that says how much to search:
+the mode notes say what a reply looks like and where to search, and the tool descriptions say what each tool does,
+so no two instructions disagree about checking.
 
 | Level | The note says | Searches per prompt | Final checks (`lookup/index.ts`) | The library's engine (`lk/conf.py` `LEVELS`) |
 |---|---|---|---|---|

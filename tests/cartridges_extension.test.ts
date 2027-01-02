@@ -49,6 +49,7 @@ before(async () => {
   process.env.HOME = home;
   process.env.XDG_STATE_HOME = join(home, ".local/state");
   process.env.CART_ROOT = join(import.meta.dirname, "..", "cartridges");
+  process.env.COS_SETTINGS_FILE = join(home, "settings.json");                 // its own, as CI runs each file alone
   process.env.CART_NO_CASEBOOK = "1";
   process.env.COS_REQUEST_LOG = requestLog;
   const mod = await import("../pi-agent/extensions/cartridges.ts");
@@ -463,7 +464,7 @@ test("the strictness note: sent with the first prompt, again after a change or c
   try {
     await emit("session_start", {}, undefined);
     const first = await ask("What is the capital of Peru?");
-    assert.match(first.message.content, /\[Checking: medium\] You are a small model: facts/);
+    assert.match(first.message.content, /\[Checking: medium\] Facts \(names/);
     assert.equal(await ask("and of Chile?"), undefined);                                  // sent already
     level("absolute");
     const r = await ask("and of Bolivia?");

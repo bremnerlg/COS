@@ -84,14 +84,15 @@ test("without a Reminder: line, messages are not touched", async () => {
   assert.equal(await emit("context", { messages: [{ role: "user", content: "q" }] }), undefined);
 });
 
-test("the identity comes before the user's rules: name and formal British English by default", () => {
+test("the identity comes before the user's rules: the name it answers to, and a style only when one is set", () => {
+  assert.equal(DEFAULT_STYLE, "");
   const { prompt } = placeRules(PROMPT(RULES), { name: "Skynet", style: DEFAULT_STYLE, aliases: [] });
-  assert.ok(prompt.indexOf("<identity>\nYour name is Skynet.") < prompt.indexOf("<user_rules>"));
-  assert.match(prompt, /formal British English with British spelling/);
-  assert.match(prompt, /no slang/);
-  const unnamed = placeRules(PROMPT(""), { name: "", style: DEFAULT_STYLE, aliases: [] }).prompt;
-  assert.match(placeRules(PROMPT(""), { name: "C3P0", style: DEFAULT_STYLE, aliases: ["Seethreepeeoh", "Protocol"] }).prompt, /Your name is C3P0 \(also called Seethreepeeoh or Protocol\)\./);
-  assert.ok(!unnamed.includes("Your name is") && unnamed.endsWith(`${DEFAULT_STYLE}\n</identity>`));
+  assert.ok(prompt.includes("<identity>\nYour name is Skynet: a message addressed to Skynet is addressed to you.\n</identity>"));
+  assert.ok(prompt.indexOf("<identity>") < prompt.indexOf("<user_rules>"));
+  assert.match(placeRules(PROMPT(""), { name: "C3P0", style: DEFAULT_STYLE, aliases: ["Seethreepeeoh", "Protocol"] }).prompt, /Your name is C3P0 \(also called Seethreepeeoh or Protocol\):/);
+  assert.ok(!placeRules(PROMPT(""), { name: "", style: DEFAULT_STYLE, aliases: [] }).prompt.includes("<identity>"));
+  const styled = placeRules(PROMPT(""), { name: "", style: "Write in British English.", aliases: [] }).prompt;
+  assert.ok(styled.endsWith("<identity>\nWrite in British English.\n</identity>"));
 });
 
 test("each model has its own name; /name renames the one in use and keeps the others", async () => {
@@ -107,7 +108,7 @@ test("each model has its own name; /name renames the one in use and keeps the ot
   assert.equal(loadIdentity("qwen3.5-4b").name, "C3P0");
   assert.deepEqual(loadIdentity("qwen3.5-4b-uabl").aliases, []);                 // a renamed model drops the old aliases
   const r = await emit("before_agent_start", { messageType: "user", prompt: "hi", systemPrompt: PROMPT("") });
-  assert.match(r.systemPrompt, /Your name is Mother\./);
+  assert.match(r.systemPrompt, /Your name is Mother:/);
   await name.handler("Skynet", ctx);
 });
 

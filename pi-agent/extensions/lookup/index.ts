@@ -141,7 +141,7 @@ export default function (pi: ExtensionAPI) {
       "German / Spanish Stack Exchange, the user's books and the ESP-IDF v6.1 docs. Every answer is checked against the sources and " +
       "comes with verbatim quotes and numbered sources; if the sources do not state it, the result is NOT FOUND. Ask one " +
       "self-contained question per call (no pronouns that refer to the conversation). Takes 15-60 s." +
-      " Use lookup for factual questions (names, dates, numbers, definitions, how something works, how to do something in a language, library or tool) before answering from memory." +
+      " It suits factual questions: names, dates, numbers, definitions, how something works, how to do something in a language, library or tool (the [Checking] note says when to search)." +
       " Report lookup's answer with its [n] sources and their links. If lookup says NOT FOUND or THE SOURCES DISAGREE, say so plainly; never fill the gap from memory.",
     promptSnippet: "Checked answers with quotes from Wikipedia, Stack Overflow/Exchange and the user's books",
     parameters: Type.Object({

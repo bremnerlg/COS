@@ -195,7 +195,7 @@ PY
   eq "$(grep -c 'Address the user as Sir' "$a/AGENTS.md")" 1; eq "$(ls "$a"/AGENTS.md.bak-* | wc -l)" 1
   ENCY_DRY_RUN=1; has "$(install_pi_agent 2>&1)" "keep your settings"; }
 t_install_pi_agent_keeps_the_users_persona() { setup_cfg; local a="$HOME/.local/share/cos/agent"; mkdir -p "$a"
-  install_pi_agent 2>/dev/null; has "$(cat "$a/AGENTS.md")" "You are an assistant in COS (Central Operating System)"
+  install_pi_agent 2>/dev/null; has "$(cat "$a/AGENTS.md")" "You are the assistant in COS, on this computer."
   [ "$(grep -c '<!-- library-map' "$a/AGENTS.md")" = 0 ]                                     # generated per machine, never shipped
   python3 - "$a/AGENTS.md" <<'PY'
 import sys
@@ -205,7 +205,7 @@ open(f, "w").write(t[:a] + "<!-- persona: mine -->\n# Identity\nYou are AM. Addr
 PY
   install_pi_agent 2>/dev/null
   has "$(cat "$a/AGENTS.md")" "You are AM. Address me as Sir."
-  eq "$(grep -c 'You are an assistant in COS (Central Operating System)' "$a/AGENTS.md")" 0; eq "$(grep -c '<!-- persona:' "$a/AGENTS.md")" 1
+  eq "$(grep -c 'You are the assistant in COS, on this computer.' "$a/AGENTS.md")" 0; eq "$(grep -c '<!-- persona:' "$a/AGENTS.md")" 1
   has "$(cat "$a/AGENTS.md")" "Build and calculate with tools"; }
 t_install_pi_agent_ignores_lines_of_older_repo_versions() { setup_cfg; local a="$HOME/.local/share/cos/agent" first; mkdir -p "$a"
   first=$(git -C "$ENCY_REPO" log --reverse --format=%H -- pi-agent/AGENTS.md 2>/dev/null || true); first=${first%%$'\n'*}   # no pipe: head would SIGPIPE git

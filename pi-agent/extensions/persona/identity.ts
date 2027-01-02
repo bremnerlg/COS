@@ -1,18 +1,17 @@
 /**
- * identity: each model's name and the language style, kept in ~/.config/cos/agent.json ({"names": {model id: name},
- * "style": "..."}; /name in Pi renames the model in use). Every model in the picker ships with a name, so the
+ * identity: each model's name and an optional language style, kept in ~/.config/cos/agent.json ({"names": {model id:
+ * name}, "style": "..."}; /name in Pi renames the model in use; there is no style unless the file sets one). Every model in the picker ships with a name, so the
  * assistant answers to the name of the model that is loaded. The persona extension tells the model its name and the
  * style; the voice extension listens for the name as the wake word. A missing or broken file means the shipped names
- * and the default style.
+ * and no style.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 export const IDENTITY_FILE = process.env.COS_AGENT_FILE || join(homedir(), ".config/cos/agent.json");
-export const DEFAULT_STYLE =
-  "Write in formal British English with British spelling (colour, organise, metre, programme). Use no slang, " +
-  "colloquialisms or street talk.";
+// no style by default: the user's request decides how a reply reads; a "style" in the file is told to the model
+export const DEFAULT_STYLE = "";
 // the shipped names of the models in the /model picker (pi-agent/models.json)
 export const DEFAULT_NAMES: Record<string, string> = {
   "qwen3.5-4b": "C3P0", "qwen3.5-4b-fast": "WALL-E", "qwen3.5-4b-abl": "COS", "qwen3.5-4b-uabl": "Skynet",
@@ -59,12 +58,10 @@ export function saveName(model: string, name: string, file = IDENTITY_FILE): voi
 /** a name the user can say: letters, digits, spaces, hyphens and apostrophes, 1 to 30 characters */
 export const validName = (name: string) => /^[\p{L}\p{N}][\p{L}\p{N} '’-]{0,29}$/u.test(name.trim());
 
-/** what the model is told about itself */
+/** what the model is told about itself: its name, as the name it answers to, and the style when one is set ("" for
+ *  neither) */
 export function identityText(id: Identity): string {
   const also = id.aliases?.length ? ` (also called ${id.aliases.slice(0, 2).join(" or ")})` : "";
-  const who = id.name
-    ? `Your name is ${id.name}${also}. Give it when asked who you are, and treat a message addressed to ${id.name} as addressed to you. ` +
-      "Answer what was asked without introducing yourself or describing your role.\n"
-    : "";
-  return who + id.style;
+  const who = id.name ? `Your name is ${id.name}${also}: a message addressed to ${id.name} is addressed to you.` : "";
+  return [who, id.style].filter(Boolean).join("\n");
 }

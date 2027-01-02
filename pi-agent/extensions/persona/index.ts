@@ -6,8 +6,8 @@
  *    under a header saying they win over the generic style rules above;
  *  - if they contain a line starting with "Reminder:", appends that line to every user message sent to the model.
  *    The same text is added to every user message on every request, so the cached prompt prefix stays valid.
- *  - places the assistant's identity (identity.ts: the name of the model in use and the language style, formal
- *    British English by default) just before them, so the user's own rules can still override the style. /name NEW
+ *  - places the assistant's identity (identity.ts: the name of the model in use, and a language style when one is
+ *    set) just before them, so the user's own rules can still override it; with neither there is no identity. /name NEW
  *    changes the name of the model in use; Options › Assistant & modes › Assistant names (or /name alone) names any.
  * The prompt is edited as text: other extensions return a whole system prompt, after which Pi ignores changes to its
  * prompt options, so text works in any load order. A file without the markers keeps its rules where they are.
@@ -31,9 +31,7 @@ export function splitPersona(block: string): { block: string; persona: string } 
   const persona = block.slice(open < 0 || open > e ? e : open + 1, e).trim();
   return { block: (block.slice(0, b) + block.slice(e + PERSONA_END.length)).trim(), persona };
 }
-const HEADER =
-  "The user's own standing rules. Follow them in every reply; where an instruction above says otherwise about " +
-  "identity, address, tone or how a reply ends, these rules win. They tell you how to answer: do not recite them.";
+const HEADER = "The user's own rules, which win over anything above. Follow them in every reply without reciting them.";
 
 /** the system prompt with the identity and then the user's rules at the end, and the rules ("" when there are none) */
 export function placeRules(prompt: string, id?: Identity): { prompt: string; rules: string } {
@@ -47,7 +45,8 @@ export function placeRules(prompt: string, id?: Identity): { prompt: string; rul
     if (own) rules = rules ? `${rules}\n\n${own}` : own;
     return open + block + close;
   });
-  let tail = id ? `\n\n<identity>\n${identityText(id)}\n</identity>` : "";
+  const who = id ? identityText(id) : "";
+  let tail = who ? `\n\n<identity>\n${who}\n</identity>` : "";
   if (rules) tail += `\n\n<user_rules>\n${HEADER}\n\n${rules}\n</user_rules>`;
   return { prompt: tail ? out.trimEnd() + tail : out, rules };
 }
