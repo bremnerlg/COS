@@ -31,7 +31,7 @@ offers to install one with winget. It then runs `lib/cos_setup/windows.py`, whic
 | `git_bash` | Git Bash for Pi's `bash` tool: found where Pi looks (Program Files, PATH) or in a per-user Git for Windows (`%LOCALAPPDATA%\Programs\Git`, which Pi is pointed at with `shellPath` in COS's Pi settings); when there is none, Git for Windows is installed for the user with winget (asked first, unless `-Yes`) |
 | `models` | each slot's model (by default the core slot's Qwen3.5-4B) and its llama-server profile, rendered from the same templates and rules as on Linux; Pi's `/model` picker lists the slots that have one |
 | `env` | `~/.config/cos/env`: `LLAMA_DIR`, `COS_NODE`, `COS_AGENT_DIR`, `COS_TIER` |
-| `launchers` | `cos.exe`, `qwen-server.exe`, `cos-job.exe` and `cos-train.exe` in `~/.local/bin`, made the way pip makes its own commands (distlib's launcher from pip with a zipped `__main__.py`): each runs the script of the same name beside it, and `cos-train.exe` runs the training cartridge's CLI |
+| `launchers` | `cos.exe`, `qwen-server.exe`, `cos-job.exe`, `cos-hf.exe`, `cos-settings.exe` and `cos-train.exe` in `~/.local/bin`, made the way pip makes its own commands (distlib's launcher from pip with a zipped `__main__.py`): each runs the script of the same name beside it, and `cos-train.exe` runs the training cartridge's CLI |
 | `path` | adds `~/.local/bin` to the user's PATH |
 
 Options: `-Backend cpu|vulkan|cuda12|cuda13`, `-Model SLOT=ID,...` (IDs from `manifests/models.tsv`, or
@@ -63,7 +63,7 @@ Files go where the Linux installer puts them, under the user's home folder (`%US
 `cartridges/lib/cosplat.py` is the platform layer: file locks (`flock` or `msvcrt`), detached processes, process
 lookup and termination, free memory, the private runtime folder, local IPC (Unix sockets or named pipes),
 notifications (`notify-send` or a toast), and the paths and settings every command reads. The Python commands
-(`cos`, `qwen-server`, `cos-job`) and the training code use it instead of Linux-only calls. Windows has no `#!`
+(`cos`, `qwen-server`, `cos-job`, `cos-hf`, `cos-settings`) and the training code use it instead of Linux-only calls. Windows has no `#!`
 line, so each command has an `.exe` beside its script: people, Node (the extensions) and `cosplat.script_argv` all
 start that, and `script_argv` falls back to running the script through Python where there is none.
 

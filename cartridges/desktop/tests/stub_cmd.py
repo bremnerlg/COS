@@ -30,7 +30,7 @@ def new_window(st, cls, title):
     st["active"] = w
 
 
-lock = open(f"{S}/state.lock", "w")
+lock = open(f"{S}/state.json.lock", "a")                    # the lock fake.py's set_state and state take too
 fcntl.flock(lock, fcntl.LOCK_EX)                            # released when the stub exits
 with open(f"{S}/calls.log", "a") as f: f.write(json.dumps([NAME] + ARGS) + "\n")
 st = load()

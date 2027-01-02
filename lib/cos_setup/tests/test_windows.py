@@ -143,6 +143,12 @@ class Installer(unittest.TestCase):
         self.assertEqual(models["providers"]["local"]["models"][0]["contextWindow"], 16384)
         settings = json.load(open(os.path.join(self.paths["agent"], "settings.json"), encoding="utf8"))
         self.assertIn("local/qwen3.5-4b-uabl", settings["compaction"]["modelOverrides"])
+        # Options' context size (uabl.local.conf) is the one Pi is told, as the server runs it
+        with open(os.path.join(profiles, "uabl.local.conf"), "w", encoding="utf8") as f: f.write("ctx-size 8192\n")
+        quiet(windows.install_models, self.repo, self.paths, {"core": "skip", "uabl": "small"}, 0, 16384, 6)
+        models = json.load(open(os.path.join(self.paths["agent"], "models.json"), encoding="utf8"))
+        self.assertEqual(models["providers"]["local"]["models"][0]["contextWindow"], 8192)
+        os.remove(os.path.join(profiles, "uabl.local.conf"))
         # with the VRAM the tuned model needs, its tuned profile is used, its context grown with the VRAM beyond the
         # card the profile was made for (at most TUNED_CTX_MAX)
         quiet(windows.install_models, self.repo, self.paths, {"core": "tuned"}, 8192, 16384, 6)
@@ -208,7 +214,7 @@ class Installer(unittest.TestCase):
         launcher = open(real, "rb").read() if real else b"MZ launcher stand-in\n"
         windows.write_launchers(self.paths, sys.executable, launcher)
         self.assertEqual(sorted(f for f in os.listdir(self.paths["bin"]) if f.endswith(".exe")),
-                         ["cos-job.exe", "cos-train.exe", "cos.exe", "qwen-server.exe"])
+                         ["cos-hf.exe", "cos-job.exe", "cos-settings.exe", "cos-train.exe", "cos.exe", "qwen-server.exe"])
         self.assertFalse(os.path.exists(os.path.join(self.paths["bin"], "cos.cmd")))         # the old launcher goes
         exe = os.path.join(self.paths["bin"], "cos.exe")
         data = open(exe, "rb").read()

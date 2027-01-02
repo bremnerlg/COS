@@ -15,7 +15,7 @@ function Invoke-Checked([string]$Name, [string[]]$Arguments) {
     return $out
 }
 
-foreach ($name in @("cos", "qwen-server", "cos-job", "cos-train")) {
+foreach ($name in @("cos", "qwen-server", "cos-job", "cos-hf", "cos-settings", "cos-train")) {
     if (-not (Test-Path (Join-Path $bin "$name.exe"))) { throw "not installed: $name.exe" }
 }
 Invoke-Checked "cos" @("--version") | Out-Null

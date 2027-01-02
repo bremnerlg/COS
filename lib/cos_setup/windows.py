@@ -11,7 +11,8 @@ It lays COS out the way the Linux installer does, under the user's home folder:
   ~/.local/share/llm-models          the models and their llama-server profiles (profiles/SLOT.conf)
   ~/.local/opt/llama.cpp-TAG/FLAVOR  llama.cpp's Windows build (cpu, vulkan, cuda12 or cuda13)
   ~/.local/opt/node-vVERSION-win-ARCH  COS's own Node
-  ~/.local/bin                       cos, qwen-server, cos-job and cos-train: NAME.exe beside each script
+  ~/.local/bin                       cos, qwen-server, cos-job, cos-hf, cos-settings and cos-train: NAME.exe beside
+                                     each script
   ~/.config/cos/env                  KEY="value" settings the commands read (LLAMA_DIR, COS_NODE, ...)
   ~/.config/cos/windows-install.json the choices made, reused when the installer runs again
 
@@ -36,7 +37,7 @@ PI_PROMPT_TOKENS = 8000                                   # Pi's fixed prompt, a
 CHUNK = 1 << 20                                           # download and hashing block size
 TIER_OF_BACKEND = {"cpu": "cpu"}                          # COS_TIER: cpu, or gpu for any GPU build
 # the scripts of the repo's bin/ that run on Windows, each started by NAME.exe beside it in ~/.local/bin
-COMMANDS = ("cos", "qwen-server", "cos-job")
+COMMANDS = ("cos", "qwen-server", "cos-job", "cos-hf", "cos-settings")
 COS_TRAIN_DIR = ("cartridges", "train")                   # cos-train.exe runs python -m ct.cli from this folder
 GIT_WINGET_ID = "Git.Git"                                 # Git for Windows, which brings Git Bash for Pi's bash tool
 
@@ -238,7 +239,9 @@ def render_profile(repo, row, slot, vram, ram_mib, cores, models):
 
 def install_models(repo, paths, slots, vram, ram_mib, cores, dry_run=False):
     """Each chosen slot's model downloaded and its profile written to profiles/SLOT.conf; a skipped slot's profile
-    is removed. Then Pi's /model picker lists the slots that have a model (agent.pi_models)."""
+    is removed. Then Pi's /model picker lists the slots that have a model (agent.pi_models), each with the context
+    the server runs it at: SLOT.local.conf's ctx-size (Options' change) first, else the profile's, as lib/steps.sh's
+    pi_models reads them."""
     catalogue = {r[0]: r for r in read_tsv(os.path.join(repo, "manifests", "models.tsv")) if len(r) >= 10}
     profiles = os.path.join(paths["models"], "profiles")
     if dry_run:
@@ -259,7 +262,13 @@ def install_models(repo, paths, slots, vram, ram_mib, cores, dry_run=False):
         text = render_profile(repo, row, slot, vram, ram_mib, cores, paths["models"])
         with open(conf, "w", encoding="utf8") as f:
             f.write(text)
-        ctx = next((l.split()[1] for l in text.splitlines() if l.startswith("ctx-size ")), "8192")
+        try:
+            with open(os.path.join(profiles, f"{slot}.local.conf"), encoding="utf8") as f:
+                local = f.read()
+        except OSError:
+            local = ""
+        ctx = next((l.split()[1] for t in (local, text) for l in t.splitlines()
+                    if l.startswith("ctx-size ") and len(l.split()) > 1), "8192")
         pairs.append(f"{slot}={ctx}")
     if pairs:
         os.environ["COS_AGENT_FILE"] = os.path.join(paths["config"], "agent.json")
