@@ -18,7 +18,8 @@ until run.json names it, cancel_deferred, and a worker that finds its run cancel
 examples and proposals stay, so the next run does not ask again. A worker that does not stop in time, or is gone, is
 killed and cancel cleans up after it from run.json. The model server is never in the worker's process group
 (server.qwen starts it in a session of its own), so killing the worker leaves a server it restarted running. Windows
-has no signal to send another process: there cancel ends the worker at once and cleans up after it from run.json.
+has no signal to send another process: there cancel ends the worker and its trainer at once and cleans up after them
+from run.json.
 """
 import contextlib, json, os, shutil, signal, subprocess, sys, time
 
@@ -297,9 +298,13 @@ def cleanup(run):
 
 def stop_worker(pid, force=False):
     """Ask the run's worker to stop (SIGTERM to its process group, so the trainer it runs stops too), or kill the group
-    (force). Windows: the worker process is ended at once either way (cosplat.terminate), and cancel cleans up."""
+    (force). Windows: the worker and the processes it started (the trainer) are ended at once either way (taskkill /T),
+    and cancel cleans up; without taskkill, the worker alone (cosplat.terminate)."""
     if cosplat.WINDOWS:
-        cosplat.terminate(pid, force)
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            cosplat.terminate(pid, force=True)
         return
     with contextlib.suppress(ProcessLookupError): os.killpg(pid, signal.SIGKILL if force else signal.SIGTERM)
 

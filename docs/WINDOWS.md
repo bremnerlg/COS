@@ -50,6 +50,7 @@ Files go where the Linux installer puts them, under the user's home folder (`%US
 | The Ctrl+L model switch and `/train`, which the extensions start by path (`~/.local/bin/qwen-server`, `cos-train`) | yes: Windows finds the `.exe` of an extensionless path |
 | `qwen-server` (start, switch, stop, status, profiles, idle, log) | yes |
 | `cos-train`: feedback, rules, datasets, jobs and deployments | yes (its test suite runs on Windows) |
+| `/train run`'s background run and `/train cancel` | yes: cancel ends the run's worker and its trainer at once (`taskkill /T`: Windows has no signal to let them stop themselves) and removes what the run made |
 | `cos-train`: the trainer's environment (uv, PyTorch, Unsloth) and LoRA training | not tested on Windows |
 | `cos-job` (background research) | installed; its notes go to the library, which is Linux only |
 | The library (`lookup`, `books-index`, Kiwix) | Linux only |

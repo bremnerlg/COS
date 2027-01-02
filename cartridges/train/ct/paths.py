@@ -12,7 +12,7 @@ DATASETS = os.path.join(STATE, "datasets")
 JOBS = os.path.join(STATE, "jobs")
 ADAPTERS = os.path.join(STATE, "adapters")
 EVALS = os.path.join(STATE, "evals")
-WORKER_LOCK = os.path.join(JOBS, "worker.lock")     # held while a job trains on the GPU (the queue worker or /train)
+WORKER_LOCK = os.path.join(JOBS, "worker.lock")     # held while a job trains on the GPU (the queue worker or /train run)
 DEPLOYED = os.path.join(STATE, "deployed.json")      # tuned picker entries and the rollback pointer
 VENV = os.path.join(STATE, "venv")                    # the trainer's own Python (PyTorch, Unsloth), made on first use
 

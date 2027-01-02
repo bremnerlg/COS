@@ -220,15 +220,21 @@ class Pipeline(TrainCase):
         self.assertEqual((run["stage"], run["outcome"]), ("failed", "Failed to start: denied"))
         self.assertIsNone(pipeline.active())
 
-    def test_stopping_the_worker_signals_its_group_on_linux_and_ends_the_process_on_windows(self):
+    def test_stopping_the_worker_signals_its_group_on_linux_and_ends_its_process_tree_on_windows(self):
         with mock.patch.object(cosplat, "WINDOWS", False), mock.patch.object(pipeline.os, "killpg", create=True) as killpg:
             pipeline.stop_worker(4321)
             pipeline.stop_worker(4321, force=True)
         self.assertEqual(killpg.call_args_list, [mock.call(4321, signal.SIGTERM), mock.call(4321, signal.SIGKILL)])
-        with mock.patch.object(cosplat, "WINDOWS", True), mock.patch.object(cosplat, "terminate") as terminate:
+        with mock.patch.object(cosplat, "WINDOWS", True), mock.patch.object(pipeline.subprocess, "run") as run, \
+                mock.patch.object(cosplat, "terminate") as terminate:
+            pipeline.stop_worker(4321)                                   # the worker and the trainer it started
+        self.assertEqual(run.call_args.args[0], ["taskkill", "/T", "/F", "/PID", "4321"])
+        terminate.assert_not_called()
+        with mock.patch.object(cosplat, "WINDOWS", True), \
+                mock.patch.object(pipeline.subprocess, "run", side_effect=FileNotFoundError("taskkill")), \
+                mock.patch.object(cosplat, "terminate") as terminate:
             pipeline.stop_worker(4321)
-            pipeline.stop_worker(4321, force=True)
-        self.assertEqual(terminate.call_args_list, [mock.call(4321, False), mock.call(4321, True)])
+        terminate.assert_called_once_with(4321, force=True)            # no taskkill: the worker alone
 
     def test_a_deferred_cancel_needs_no_signal_mask_on_windows(self):
         with mock.patch.object(cosplat, "WINDOWS", True), \
